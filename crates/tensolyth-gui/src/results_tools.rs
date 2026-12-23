@@ -7,6 +7,7 @@
 //! - Contact Point Results / Resultants / Stage History inspector
 //! - Mesh Quality preflight diagnostic window
 
+use crate::stage_canvas::{paint_loads, MeshOutlines};
 use egui::Color32;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use tensolyth_core::{ElemType, Stress4};
@@ -607,10 +608,12 @@ pub fn show_mesh_quality_window(
     rw.show_mesh_quality = open;
 }
 
-/// Draw fixity symbols (pinned triangles / rollers) and stage edge-load arrows on the (deformed) mesh canvas.
+/// Draw fixity symbols (pinned triangles / rollers) and stage loads on the (deformed) mesh canvas,
+/// leaving out those on excavated ground.
 pub fn paint_bcs_and_loads(
     painter: &egui::Painter,
     model: &Model,
+    outlines: &MeshOutlines,
     stage_idx: usize,
     stage_opt: Option<&StageResult>,
     deform_scale: f64,
@@ -629,12 +632,15 @@ pub fn paint_bcs_and_loads(
         p
     };
 
-    // 1. Fixity symbols.
+    let stage_cfg = model.stages.get(stage_idx);
     let fix_col = Color32::from_rgb(130, 210, 255);
     for fx in &model.fixities {
         if let Some(nodes) = model.mesh.node_sets.get(&fx.node_set) {
             let stride = (nodes.len() / 24).max(1);
             for &nid in nodes.iter().step_by(stride) {
+                if !outlines.node_is_active(nid, stage_cfg) {
+                    continue;
+                }
                 let p = world_to_screen(deformed_coord(nid));
                 if fx.ux && fx.uy {
                     let tri = vec![
@@ -660,34 +666,10 @@ pub fn paint_bcs_and_loads(
         }
     }
 
-    // 2. Stage edge-load arrows.
-    let Some(st) = model.stages.get(stage_idx) else {
-        return;
-    };
-    let load_col = Color32::from_rgb(255, 110, 110);
-    for ld in &st.loads {
-        if let tensolyth_model::StageLoad::Edge(el) = ld {
-            if el.qn.abs() < 1e-12 {
-                continue;
-            }
-            if let Some(edges) = model.mesh.edge_sets.get(&el.edge_set) {
-                let stride = (edges.len() / 16).max(1);
-                for edge in edges.iter().step_by(stride) {
-                    let a = deformed_coord(edge[0]);
-                    let b = deformed_coord(edge[1]);
-                    let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-                    let tip = world_to_screen(mid);
-                    let dir = if el.qn > 0.0 {
-                        egui::vec2(0.0, -18.0)
-                    } else {
-                        egui::vec2(0.0, 18.0)
-                    };
-                    let tail = tip + dir;
-                    painter.line_segment([tail, tip], egui::Stroke::new(1.6_f32, load_col));
-                    painter.circle_filled(tip, 2.5_f32, load_col);
-                }
-            }
-        }
+    if let Some(stage) = stage_cfg {
+        paint_loads(painter, model, outlines, stage, |n| {
+            world_to_screen(deformed_coord(n))
+        });
     }
 }
 

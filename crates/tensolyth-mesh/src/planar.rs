@@ -4,6 +4,7 @@
 //! conforming planar graph whose minimal closed faces are the regions a mesh can be assigned to.
 
 use crate::mesher::{point_in_polygon, polygon_signed_area};
+use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::{Result, TensoLythError};
 
@@ -26,6 +27,34 @@ pub struct PlanarFace {
 impl PlanarFace {
     pub fn contains(&self, pt: [f64; 2]) -> bool {
         point_in_polygon(pt, &self.outline) && !self.holes.iter().any(|h| point_in_polygon(pt, h))
+    }
+
+    /// Triangles covering the face exactly, for drawing it filled.
+    pub fn triangulate(&self) -> Result<Vec<[[f64; 2]; 3]>> {
+        let mut cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::new();
+        for lp in std::iter::once(&self.outline).chain(&self.holes) {
+            let handles = lp
+                .iter()
+                .map(|p| {
+                    cdt.insert(Point2::new(p[0], p[1])).map_err(|e| {
+                        TensoLythError::Mesh(format!("face triangulation failed: {e}"))
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for (i, &a) in handles.iter().enumerate() {
+                cdt.add_constraint_and_split(a, handles[(i + 1) % handles.len()], |p| p);
+            }
+        }
+        Ok(cdt
+            .inner_faces()
+            .map(|f| f.positions().map(|p| [p.x, p.y]))
+            .filter(|t| {
+                self.contains([
+                    (t[0][0] + t[1][0] + t[2][0]) / 3.0,
+                    (t[0][1] + t[1][1] + t[2][1]) / 3.0,
+                ])
+            })
+            .collect())
     }
 }
 
@@ -451,6 +480,30 @@ mod tests {
         segs.extend(rect(4.0, 4.0, 6.0, 6.0));
         let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
         assert_areas(&arr, &[4.0, 32.0, 64.0]);
+    }
+
+    #[test]
+    fn triangulation_covers_concave_faces_and_skips_holes() {
+        let mut segs = closed(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 8.0],
+            [6.0, 8.0],
+            [6.0, 5.0],
+            [0.0, 5.0],
+        ]);
+        segs.extend(rect(1.0, 1.0, 3.0, 3.0));
+        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        assert_areas(&arr, &[4.0, 58.0]);
+        for face in &arr.faces {
+            let covered: f64 = face
+                .triangulate()
+                .unwrap()
+                .iter()
+                .map(|t| polygon_signed_area(t).abs())
+                .sum();
+            assert!((covered - face.area).abs() < 1e-9);
+        }
     }
 
     #[test]

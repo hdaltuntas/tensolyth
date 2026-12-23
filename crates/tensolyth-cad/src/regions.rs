@@ -20,6 +20,8 @@ pub struct RegionFace {
     pub region: i32,
     /// Index into `Drawing::regions` of the polygon the face belongs to.
     pub source: usize,
+    /// Region of the previous mesh whose assignments the face keeps or inherits.
+    pub previous: Option<i32>,
     pub face: PlanarFace,
 }
 
@@ -49,6 +51,7 @@ impl Drawing {
                 (!self.regions[source].hole).then_some(RegionFace {
                     region: 0,
                     source,
+                    previous: None,
                     face,
                 })
             })
@@ -122,14 +125,22 @@ impl Drawing {
         let used = previous.map(Mesh::regions).unwrap_or_default();
         let mut next = polygon_ids
             .into_iter()
-            .chain(used)
+            .chain(used.iter().copied())
             .max()
             .map_or(DERIVED_REGION_BASE, |m| (m + 1).max(DERIVED_REGION_BASE));
-        for (f, id) in faces.iter_mut().zip(ids) {
+        for ((f, id), by_region) in faces.iter_mut().zip(ids).zip(&overlap) {
             f.region = id.unwrap_or_else(|| {
                 next += 1;
                 next - 1
             });
+            f.previous = if used.contains(&f.region) {
+                Some(f.region)
+            } else {
+                by_region
+                    .iter()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(&region, _)| region)
+            };
         }
         Ok(faces)
     }
@@ -383,6 +394,21 @@ mod tests {
             d.next_region_id(),
             vec![[2.0, 6.0], [6.0, 6.0], [6.0, 8.0], [2.0, 8.0]],
             false,
+        );
+        let previous: BTreeMap<i32, Option<i32>> = d
+            .region_faces(Some(&old.mesh))
+            .unwrap()
+            .iter()
+            .map(|f| (f.region, f.previous))
+            .collect();
+        assert_eq!(
+            previous,
+            BTreeMap::from([
+                (1, Some(1)),
+                (2, Some(1)),
+                (1001, Some(1001)),
+                (1002, Some(1001))
+            ])
         );
         let new = transfer_model(&old, mesh(&d, Some(&old.mesh)));
         assert_eq!(new.mesh.regions(), [1, 2, 1001, 1002]);

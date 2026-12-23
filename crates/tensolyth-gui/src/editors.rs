@@ -1,12 +1,13 @@
 //! Full Material Library, RS2-style Stage Manager, Boundary/Load, and Structure Editors.
 
+use crate::stage_bar::add_stage;
 use std::collections::BTreeSet;
 use tensolyth_core::{Analysis, Drainage};
 use tensolyth_fem::materials::hoek_brown::hb_parameters;
 use tensolyth_model::{
     hoek_diederichs_ratio, BoltSpec, ConstitutiveParams, Displacement, DpMatch, EdgeLoad, Fixity,
     FluxBC, GaussOrder, HeadBC, InitialStressMode, InterfaceSpec, LinerSpec, MaterialSpec, Model,
-    NonlinearMethod, Stage, StageLoad, WaterCondition,
+    NonlinearMethod, StageLoad, WaterCondition,
 };
 
 pub struct EditorWindows {
@@ -21,7 +22,6 @@ pub struct EditorWindows {
     pub new_mat_kind: usize, // 0=Elastic, 1=MC, 2=HB, 3=MCC, 4=DP, 5=VM
     pub disturbance_d: f64,
 
-    pub selected_stage_idx: usize,
     pub new_stage_name: String,
     pub new_load_edge: String,
     pub new_load_qn: f64,
@@ -61,7 +61,6 @@ impl Default for EditorWindows {
             new_mat_name: "new_soil".into(),
             new_mat_kind: 1,
             disturbance_d: 0.7,
-            selected_stage_idx: 0,
             new_stage_name: "excavate".into(),
             new_load_edge: "top".into(),
             new_load_qn: 50.0,
@@ -365,6 +364,7 @@ pub fn show_stage_manager(
     ctx: &egui::Context,
     ed: &mut EditorWindows,
     model: &mut Model,
+    selected_stage: &mut usize,
 ) -> bool {
     if !ed.show_stages {
         return false;
@@ -418,34 +418,21 @@ pub fn show_stage_manager(
             ui.horizontal_wrapped(|ui| {
                 for (i, st) in model.stages.iter().enumerate() {
                     ui.selectable_value(
-                        &mut ed.selected_stage_idx,
+                        selected_stage,
                         i,
                         format!("{}. {}", i + 1, st.name),
                     );
                 }
                 ui.add(egui::TextEdit::singleline(&mut ed.new_stage_name).desired_width(90.0));
                 if ui.button("+ Add Stage").clicked() {
-                    let mut st = Stage::new(if ed.new_stage_name.trim().is_empty() {
-                        format!("stage_{}", model.stages.len() + 1)
-                    } else {
-                        ed.new_stage_name.trim().to_string()
-                    });
-                    // Forward-propagate active regions & structures from previous stage.
-                    if let Some(prev) = model.stages.last() {
-                        st.active_regions = prev.active_regions.clone();
-                        st.active_structures = prev.active_structures.clone();
-                    }
-                    model.stages.push(st);
-                    ed.selected_stage_idx = model.stages.len() - 1;
+                    add_stage(&mut model.stages, ed.new_stage_name.trim());
+                    *selected_stage = model.stages.len() - 1;
                     modified = true;
                 }
             });
             ui.separator();
 
-            if ed.selected_stage_idx >= model.stages.len() && !model.stages.is_empty() {
-                ed.selected_stage_idx = model.stages.len() - 1;
-            }
-            if let Some(st) = model.stages.get_mut(ed.selected_stage_idx) {
+            if let Some(st) = model.stages.get_mut(*selected_stage) {
                 ui.horizontal(|ui| {
                     ui.label("Stage Name:");
                     modified |= ui.text_edit_singleline(&mut st.name).changed();

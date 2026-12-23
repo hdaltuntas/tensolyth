@@ -94,12 +94,12 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - Yeni bir sınır çizgisi eklendiğinde veya bir köşe sürüklendiğinde, mevcut bölgelerin malzeme ve aşama kazı atamalarını iç tohum noktası (interior seed point) / alan örtüşmesi üzerinden yeni alt yüzlere otomatik miras aktar.
 
 ### P1.2 Kalıcı Alt Aşama Sekmeleri (Stage Tabs) ve Çözüm Öncesi Canlı Tuval
-*Hedef dosyalar:* `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-gui/src/editors.rs`
+*Dosyalar:* `crates/tensolyth-gui/src/stage_bar.rs`, `crates/tensolyth-gui/src/stage_canvas.rs`, `crates/tensolyth-gui/src/main.rs`
 
-- [ ] **Her Zaman Görünür Alt Aşama Çubuğu:**
+- [x] **Her Zaman Görünür Alt Aşama Çubuğu:**
   - `main.rs` içinde yalnızca `self.result.is_some()` iken görünen aşama sekmelerini pencerenin alt kısmında hem `CAD Modeler` hem `Mesh & Results` modlarında kalıcı hale getir (`+ Yeni Aşama`, sağ tıkla `Aşamayı Kopyala`, `Sil`, `Yeniden Adlandır`, `Sıra Değiştir`).
   - `app.selected_stage` ile `editors.selected_stage_idx` durumlarını tek bir global aktif aşama indeksinde birleştir.
-- [ ] **Çözüm Öncesi Aşamalı Tuval Görselleştirmesi:**
+- [x] **Çözüm Öncesi Aşamalı Tuval Görselleştirmesi:**
   - Aktif aşama sekmesi değiştiğinde çözüm beklenmeden tuval üzerinde:
     - Bölgelerin o aşamadaki malzeme dolgu renklerini ve malzeme/bölge etiketlerini göster.
     - O aşamada kazılmış (`active_regions` dışında kalan) bölgeleri boşluk veya kesikli hayalet sınır olarak çiz.

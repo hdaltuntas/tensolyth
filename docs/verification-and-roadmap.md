@@ -22,7 +22,7 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 
 ### Milestone P1 — RS2 Modeler & Planar Graph CAD Workflow
 - **Automatic PSLG / DCEL Planar Face Partitioning (done):** Intersect arbitrary *External*, *Material*, *Excavation*, *Stage*, and *Joint* boundaries into a half-edge planar graph that automatically extracts minimal closed regions (so split lines partition regions directly).
-- **Persistent Pre-Solve Stage Tabs & Live Canvas Styling:** Display bottom stage tabs in both CAD and Mesh views before solving, showing material fills, excavated voids, active supports, restraints, loads, and piezometric lines per stage.
+- **Persistent Pre-Solve Stage Tabs & Live Canvas Styling (done):** Display bottom stage tabs in both CAD and Mesh views before solving, showing material fills, excavated voids, active supports, restraints, loads, and piezometric lines per stage.
 - **Direct Pick-on-Canvas Assignment & Advanced Snapping:** Click/paint material and excavation assignments on regions, pick boundary segments on canvas for restraints/loads/seepage BCs, and add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
 - **Multi-Bench NATM & Unified CAD Tiebacks:** Wire `TunnelSection::{parts, heading_level, invert_level}` to auto-generate top-heading/bench/invert regions + perimeter liners, and author `TENDON3 + BOND4` grouted tiebacks directly from CAD.
 

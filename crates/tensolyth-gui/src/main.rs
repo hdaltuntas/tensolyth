@@ -3,6 +3,8 @@
 mod cad_tools;
 mod editors;
 mod results_tools;
+mod stage_bar;
+mod stage_canvas;
 mod workflow;
 
 use cad_tools::{
@@ -19,6 +21,12 @@ use results_tools::{
     paint_rulers, show_balance_audit_window, show_contact_window, show_interpret_window,
     show_mesh_quality_window, show_query_window, show_structures_window, DiagramKind,
     ResultsWindows,
+};
+use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
+use stage_canvas::{
+    cad_faces, corner_count, is_active, paint_cad_labels, paint_cad_regions, paint_cad_supports,
+    paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_piezo_line, region_color,
+    x_range, CadFace, MeshOutlines,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +60,9 @@ struct PostCache {
     spr_by_stage: BTreeMap<usize, Vec<Stress4>>,
     quality: Option<MeshQuality>,
     budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
+    outlines: Option<MeshOutlines>,
+    /// Regions of the drawing, with the drawing they were computed from.
+    cad_faces: Option<(Drawing, Vec<CadFace>)>,
 }
 
 impl PostCache {
@@ -64,6 +75,8 @@ impl PostCache {
     fn clear_all(&mut self) {
         self.clear_results();
         self.quality = None;
+        self.outlines = None;
+        self.cad_faces = None;
     }
 }
 
@@ -87,6 +100,8 @@ struct TensoLythApp {
     undo_stack: Vec<Drawing>,
     redo_stack: Vec<Drawing>,
     mesh_outdated: bool,
+    /// Whether `drawing` describes the geometry of `model`, unlike after opening an example.
+    mesh_from_drawing: bool,
 
     model: Option<Model>,
     result: Option<SolveResult>,
@@ -128,6 +143,8 @@ impl Default for TensoLythApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             mesh_outdated: false,
+            // The default drawing is the outline of the default model.
+            mesh_from_drawing: true,
             model: default_model,
             result: None,
             srf_result: None,
@@ -261,6 +278,7 @@ impl TensoLythApp {
                 self.post_cache.quality = Some(q);
                 self.model = Some(new_model);
                 self.mesh_outdated = false;
+                self.mesh_from_drawing = true;
                 self.invalidate_results();
                 self.mode = WorkspaceMode::MeshAndResults;
                 self.active_step = WorkflowStep::Mesh;
@@ -394,6 +412,42 @@ impl TensoLythApp {
         }
     }
 
+    fn show_stage_tabs(&mut self, ui: &mut egui::Ui) {
+        let Some(ref mut model) = self.model else {
+            ui.weak("Stages: generate a mesh first.");
+            return;
+        };
+        self.selected_stage = self
+            .selected_stage
+            .min(model.stages.len().saturating_sub(1));
+        let action = show_stage_tabs(ui, &model.stages, self.selected_stage, !self.solving);
+        let Some(action) = action else { return };
+        if let (StageAction::Rename(i, name), Some(res)) = (&action, &mut self.result) {
+            if let Some(st) = res.stages.get_mut(*i) {
+                st.name = name.clone();
+            }
+        }
+        if apply_stage_action(&mut model.stages, &mut self.selected_stage, action) {
+            self.invalidate_results();
+        }
+    }
+
+    /// Rebuild the cached region geometry the canvas is about to draw, if it changed.
+    fn refresh_canvas_cache(&mut self) {
+        let mesh = self.model.as_ref().map(|m| &m.mesh);
+        if self.post_cache.outlines.is_none() {
+            self.post_cache.outlines = mesh.map(MeshOutlines::new);
+        }
+        let current = self
+            .post_cache
+            .cad_faces
+            .as_ref()
+            .is_some_and(|(d, _)| *d == self.drawing);
+        if self.mode == WorkspaceMode::Cad && !current {
+            self.post_cache.cad_faces = Some((self.drawing.clone(), cad_faces(&self.drawing, mesh)));
+        }
+    }
+
     fn workflow_status(&self) -> WorkflowStatus {
         WorkflowStatus {
             has_geometry: !self.drawing.regions.is_empty() || self.model.is_some(),
@@ -518,6 +572,7 @@ impl eframe::App for TensoLythApp {
                                     self.post_cache.clear_all();
                                     self.undo_stack.clear();
                                     self.redo_stack.clear();
+                                    self.mesh_from_drawing = bundle.drawing.is_some();
                                     if let Some(d) = bundle.drawing {
                                         self.drawing = d;
                                     }
@@ -681,6 +736,8 @@ impl eframe::App for TensoLythApp {
                                     self.model = Some(m);
                                     self.invalidate_results();
                                     self.mesh_outdated = false;
+                                    self.mesh_from_drawing = false;
+                                    self.selected_stage = 0;
                                     self.mode = WorkspaceMode::MeshAndResults;
                                     self.active_step = WorkflowStep::Solve;
                                     self.need_fit = true;
@@ -1110,39 +1167,14 @@ impl eframe::App for TensoLythApp {
                         &mut self.results_win.show_principal_arrows,
                         "Principal stress arrows",
                     );
-
-                    if let Some(ref res) = self.result {
-                        ui.separator();
-                        ui.strong("Stages");
-                        for (i, st) in res.stages.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut self.selected_stage,
-                                i,
-                                format!("{}. {}", i + 1, st.name),
-                            );
-                        }
-                    }
                 }
             });
 
-        // Bottom Stage Tabs (RS2-style) + Status Bar + Drafting Aids + Log.
+        // Status Bar + Drafting Aids + Log.
         egui::TopBottomPanel::bottom("status_bar")
             .resizable(true)
             .default_height(88.0)
             .show(ctx, |ui| {
-                if let Some(ref res) = self.result {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.weak("Stages:");
-                        for (i, st) in res.stages.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut self.selected_stage,
-                                i,
-                                format!("{}. {}", i + 1, st.name),
-                            );
-                        }
-                    });
-                    ui.separator();
-                }
                 ui.horizontal(|ui| {
                     ui.strong(&self.status_text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1164,6 +1196,10 @@ impl eframe::App for TensoLythApp {
                     }
                 });
             });
+
+        // Stage tabs between the canvas and the status bar, in every mode.
+        egui::TopBottomPanel::bottom("stage_tabs").show(ctx, |ui| self.show_stage_tabs(ui));
+        self.refresh_canvas_cache();
 
         // Central Interactive Canvas.
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1277,7 +1313,14 @@ impl eframe::App for TensoLythApp {
                     }
                 }
 
-                // Render CAD regions, lines, bolts, refinement zones, and live draft preview.
+                // Render CAD regions, lines, bolts, refinement zones, and live draft preview, as
+                // they are in the selected stage.
+                let model = self.model.as_ref();
+                let stage = model.and_then(|m| m.stages.get(self.selected_stage));
+                let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
+                if let Some((drawing, faces)) = &self.post_cache.cad_faces {
+                    paint_cad_regions(&painter, drawing, faces, model, stage, to_screen);
+                }
                 for r in &self.drawing.regions {
                     if !r.visible || r.vertices.len() < 3 {
                         continue;
@@ -1300,31 +1343,31 @@ impl eframe::App for TensoLythApp {
                         painter.circle_filled(pt, 3.0_f32, egui::Color32::WHITE);
                     }
                 }
-                for l in &self.drawing.lines {
-                    if !l.visible || l.vertices.len() < 2 {
-                        continue;
-                    }
-                    let pts: Vec<egui::Pos2> = l
-                        .vertices
-                        .iter()
-                        .map(|&p| self.world_to_screen(rect, p))
-                        .collect();
-                    painter.add(egui::Shape::line(
-                        pts,
-                        egui::Stroke::new(2.5_f32, egui::Color32::YELLOW),
-                    ));
-                }
-                for b in &self.drawing.bolts {
-                    if !b.visible {
-                        continue;
-                    }
-                    painter.line_segment(
-                        [
-                            self.world_to_screen(rect, b.head),
-                            self.world_to_screen(rect, b.anchor),
-                        ],
-                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(120, 240, 140)),
+                paint_cad_supports(&painter, &self.drawing, model, stage, to_screen);
+                // Restraints and loads belong to mesh nodes, so they are only known while the mesh
+                // matches the drawing.
+                let show_bcs = self.results_win.show_bc_overlays
+                    && self.mesh_from_drawing
+                    && !self.mesh_outdated;
+                if let (Some(model), Some(outlines), true) =
+                    (model, &self.post_cache.outlines, show_bcs)
+                {
+                    paint_bcs_and_loads(
+                        &painter,
+                        model,
+                        outlines,
+                        self.selected_stage,
+                        None,
+                        0.0,
+                        to_screen,
                     );
+                }
+                let extent = x_range(self.drawing.regions.iter().flat_map(|r| &r.vertices));
+                if let (Some(stage), Some(extent)) = (stage, extent) {
+                    paint_piezo_line(&painter, &stage.water, extent, to_screen);
+                }
+                if let Some((drawing, faces)) = &self.post_cache.cad_faces {
+                    paint_cad_labels(&painter, drawing, faces, model, stage, to_screen);
                 }
                 for z in &self.drawing.refinement_zones {
                     let c = self.world_to_screen(rect, z.center);
@@ -1472,35 +1515,18 @@ impl eframe::App for TensoLythApp {
                     self.world_to_screen(rect, p)
                 };
 
-                let region_palette = [
-                    egui::Color32::from_rgb(58, 92, 126),
-                    egui::Color32::from_rgb(108, 88, 62),
-                    egui::Color32::from_rgb(66, 108, 82),
-                    egui::Color32::from_rgb(112, 74, 98),
-                    egui::Color32::from_rgb(88, 94, 118),
-                ];
-
+                let stage_cfg = model.stages.get(self.selected_stage);
                 for (_, b) in model.mesh.continuum_blocks() {
-                    if let Some(st) = stage_opt {
-                        if let Some(reg) = b.region {
-                            if !st.active_regions.contains(&reg) {
-                                continue;
-                            }
-                        }
-                    } else if let Some(st_cfg) = model.stages.get(self.selected_stage) {
-                        if let (Some(reg), Some(ref ar)) = (b.region, &st_cfg.active_regions) {
-                            if !ar.contains(&reg) {
-                                continue;
-                            }
-                        }
-                    }
-                    let n_corners = match b.etype {
-                        ElemType::T3 | ElemType::T6 => 3,
-                        ElemType::Q4 | ElemType::Q8 => 4,
-                        _ => continue,
+                    let Some(reg) = b.region else { continue };
+                    let active = match stage_opt {
+                        Some(st) => st.active_regions.contains(&reg),
+                        None => is_active(stage_cfg, reg),
                     };
-                    let base_reg_col =
-                        region_palette[(b.region.unwrap_or(1).max(1) as usize - 1) % region_palette.len()];
+                    if !active {
+                        continue;
+                    }
+                    let n_corners = corner_count(b.etype);
+                    let base_reg_col = region_color(model, stage_cfg, reg);
                     for e in 0..b.ne() {
                         let el = b.elem(e);
                         let pts: Vec<egui::Pos2> =
@@ -1531,20 +1557,21 @@ impl eframe::App for TensoLythApp {
                     }
                 }
 
-                // Draw structural beams/bars/tendons.
-                for (_, b) in model.mesh.structural_blocks() {
-                    if matches!(
-                        b.etype,
-                        ElemType::Beam2 | ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3
-                    ) {
-                        for e in 0..b.ne() {
-                            let el = b.elem(e);
-                            painter.line_segment(
-                                [node_pos(el[0]), node_pos(el[1])],
-                                egui::Stroke::new(2.5_f32, egui::Color32::YELLOW),
-                            );
-                        }
-                    }
+                // Without results, show how the stage is set up.
+                let setup = match stage_opt {
+                    Some(_) => None,
+                    None => self.post_cache.outlines.as_ref(),
+                };
+                let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
+                if let Some(outlines) = setup {
+                    paint_mesh_ghosts(&painter, &model.mesh, outlines, stage_cfg, to_screen);
+                }
+                paint_mesh_supports(&painter, &model.mesh, stage_cfg, node_pos);
+                if let (Some(stage), Some(extent)) = (stage_cfg, x_range(&model.mesh.coords)) {
+                    paint_piezo_line(&painter, &stage.water, extent, to_screen);
+                }
+                if let Some(outlines) = setup {
+                    paint_mesh_labels(&painter, model, outlines, stage_cfg, to_screen);
                 }
 
                 if let Some(st) = stage_opt {
@@ -1650,10 +1677,13 @@ impl eframe::App for TensoLythApp {
                 }
 
                 // Visual fixities & stage loads overlay (visible BOTH before and after solving!).
-                if self.results_win.show_bc_overlays {
+                if let (Some(outlines), true) =
+                    (&self.post_cache.outlines, self.results_win.show_bc_overlays)
+                {
                     paint_bcs_and_loads(
                         &painter,
                         model,
+                        outlines,
                         self.selected_stage,
                         stage_opt,
                         self.deform_scale as f64,
@@ -1713,7 +1743,7 @@ impl eframe::App for TensoLythApp {
             if let Some(ref mut m) = self.model {
                 let mut changed = false;
                 changed |= show_material_editor(ctx, &mut self.editors, m);
-                changed |= show_stage_manager(ctx, &mut self.editors, m);
+                changed |= show_stage_manager(ctx, &mut self.editors, m, &mut self.selected_stage);
                 changed |= show_boundary_editor(ctx, &mut self.editors, m);
                 changed |= show_structure_editor(ctx, &mut self.editors, m);
                 changed |= show_project_properties(ctx, &mut self.editors, m);
