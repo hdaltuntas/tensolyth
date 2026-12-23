@@ -1,0 +1,14 @@
+[package]
+name = "tensolyth-post"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth L4 post-processing: SPR stress recovery, principal stresses, query line profiles, equilibrium audits"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+tensolyth-fem = { workspace = true }
+nalgebra = { workspace = true }
+serde = { workspace = true }

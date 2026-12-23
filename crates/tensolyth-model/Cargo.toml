@@ -1,0 +1,11 @@
+[package]
+name = "tensolyth-model"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth L1 immutable model, mesh, material, boundary, and stage definitions"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+serde = { workspace = true }

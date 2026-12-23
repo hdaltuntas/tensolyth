@@ -1,0 +1,281 @@
+//! Remesh model transfer and automatic CAD structure/interface property wiring.
+
+use crate::regions::covering_old_regions;
+use std::collections::{BTreeMap, BTreeSet};
+use tensolyth_core::ElemType;
+use tensolyth_model::{
+    BoltSpec, BondSlipSpec, Fixity, InterfaceLaw, InterfaceSpec, LinerSpec, Mesh, Model,
+    PointLoad, StageLoad, WaterCondition,
+};
+
+/// Ensure every structural or interface block in `model.mesh` has a valid `LinerSpec`, `BoltSpec`,
+/// or `InterfaceSpec` in `model` and is activated in at least one stage (preventing orphaned CAD
+/// piles, liners, bolt patterns, and split soil interfaces).
+pub fn populate_missing_structure_specs(model: &mut Model) {
+    let first_soil = model.materials.values().next().cloned();
+    let mut newly_added_tags: Vec<String> = Vec::new();
+
+    for (_, b) in model.mesh.structural_blocks() {
+        let Some(ref tag) = b.tag else { continue };
+        match b.etype {
+            ElemType::Beam2 => {
+                if !model.liners.contains_key(tag) {
+                    let t = 0.25_f64;
+                    model.liners.insert(
+                        tag.clone(),
+                        LinerSpec {
+                            name: tag.clone(),
+                            e: 2.5e7,
+                            nu: 0.2,
+                            a: t,
+                            i: t.powi(3) / 12.0,
+                            a_s: (5.0 / 6.0) * t,
+                            unit_weight: 24.0,
+                            shotcrete_ea: 0.0,
+                            shotcrete_ei: 0.0,
+                            initial_capacity_percent: 100.0,
+                        },
+                    );
+                    newly_added_tags.push(tag.clone());
+                }
+            }
+            ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3 => {
+                if !model.bolts.contains_key(tag) {
+                    let bond = if b.etype == ElemType::Bond4 {
+                        Some(BondSlipSpec {
+                            name: format!("{tag}_grout"),
+                            stiffness: 5e4,
+                            strength: 120.0,
+                        })
+                    } else {
+                        None
+                    };
+                    model.bolts.insert(
+                        tag.clone(),
+                        BoltSpec {
+                            name: tag.clone(),
+                            ea: 1e5,
+                            t_yield: 250.0,
+                            pretension: 0.0,
+                            spacing_out_of_plane: 1.5,
+                            bond,
+                        },
+                    );
+                    newly_added_tags.push(tag.clone());
+                }
+            }
+            ElemType::Iface4 | ElemType::Iface6 => {
+                if !model.interfaces.contains_key(tag) {
+                    let spec = first_soil
+                        .as_ref()
+                        .and_then(|soil| InterfaceSpec::from_soil(tag, soil, 0.7, 0.1, None).ok())
+                        .unwrap_or_else(|| InterfaceSpec {
+                            name: tag.clone(),
+                            kn: 1e6,
+                            ks: 1e5,
+                            c: 5.0,
+                            phi: 25.0,
+                            psi: 0.0,
+                            sig_t: 0.0,
+                            law: InterfaceLaw::Goodman,
+                            initial_gap: 0.0,
+                        });
+                    model.interfaces.insert(tag.clone(), spec);
+                    newly_added_tags.push(tag.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Activate newly created CAD structures in the last stage (or matching parent pile stage)
+    // if no stage currently activates them.
+    for tag in newly_added_tags {
+        let already_referenced = model
+            .stages
+            .iter()
+            .any(|st| st.active_structures.contains(&tag));
+        if already_referenced {
+            continue;
+        }
+        let parent = tag
+            .strip_suffix("_ifL")
+            .or_else(|| tag.strip_suffix("_ifR"));
+        let mut attached_to_parent = false;
+        if let Some(p_tag) = parent {
+            for st in &mut model.stages {
+                if st.active_structures.contains(p_tag) {
+                    st.active_structures.insert(tag.clone());
+                    attached_to_parent = true;
+                }
+            }
+        }
+        if !attached_to_parent {
+            if let Some(last) = model.stages.last_mut() {
+                last.active_structures.insert(tag);
+            }
+        }
+    }
+}
+
+fn filter_water_sets(water: &mut WaterCondition, mesh: &Mesh) {
+    if let WaterCondition::Seepage {
+        head_bcs,
+        flux_bcs,
+        seepage_faces,
+    } = water
+    {
+        head_bcs.retain(|h| mesh.node_sets.contains_key(&h.node_set));
+        flux_bcs.retain(|f| mesh.edge_sets.contains_key(&f.edge_set));
+        seepage_faces.retain(|s| mesh.node_sets.contains_key(s));
+        if head_bcs.is_empty() {
+            *water = WaterCondition::None;
+        }
+    }
+}
+
+/// Transfer all non-mesh engineering definitions from `old_model` onto `new_mesh`.
+///
+/// A region ID present in both meshes keeps its assignments. A new region takes the material,
+/// overrides, and active/excavated state of the old region it mostly lies in.
+pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
+    let default_mat = old_model
+        .materials
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| "soil".into());
+
+    let new_regions: BTreeSet<i32> = new_mesh.regions().into_iter().collect();
+    let old_regions: BTreeSet<i32> = old_model.mesh.regions().into_iter().collect();
+
+    let covering = covering_old_regions(&old_model.mesh, &new_mesh);
+    let predecessor = |r: i32| -> Option<i32> {
+        if old_regions.contains(&r) {
+            Some(r)
+        } else {
+            covering.get(&r).copied()
+        }
+    };
+    let transfer_active = |old_active: &BTreeSet<i32>| -> BTreeSet<i32> {
+        new_regions
+            .iter()
+            .copied()
+            .filter(|&r| predecessor(r).is_none_or(|p| old_active.contains(&p)))
+            .collect()
+    };
+
+    let mut region_material = BTreeMap::new();
+    for &r in &new_regions {
+        let mname = predecessor(r)
+            .and_then(|p| old_model.region_material.get(&p))
+            .filter(|m| old_model.materials.contains_key(*m))
+            .cloned()
+            .unwrap_or_else(|| default_mat.clone());
+        region_material.insert(r, mname);
+    }
+
+    let mut fixities: Vec<Fixity> = old_model
+        .fixities
+        .iter()
+        .filter(|fx| new_mesh.node_sets.contains_key(&fx.node_set))
+        .cloned()
+        .collect();
+    if fixities.is_empty() {
+        if new_mesh.node_sets.contains_key("bottom") {
+            fixities.push(Fixity::new("bottom", true, true));
+        }
+        if new_mesh.node_sets.contains_key("left") {
+            fixities.push(Fixity::new("left", true, false));
+        }
+        if new_mesh.node_sets.contains_key("right") {
+            fixities.push(Fixity::new("right", true, false));
+        }
+    }
+
+    let displacements = old_model
+        .displacements
+        .iter()
+        .filter(|d| new_mesh.node_sets.contains_key(&d.node_set))
+        .cloned()
+        .collect();
+
+    let new_scalar_mask = new_mesh.scalar_slip_nodes();
+    let remap_point_load = |pl: &PointLoad| -> Option<PointLoad> {
+        let old_pt = *old_model.mesh.coords.get(pl.node)?;
+        let (nearest_nid, _) = new_mesh
+            .coords
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !new_scalar_mask[i])
+            .min_by(|(_, a), (_, b)| {
+                (a[0] - old_pt[0])
+                    .hypot(a[1] - old_pt[1])
+                    .total_cmp(&(b[0] - old_pt[0]).hypot(b[1] - old_pt[1]))
+            })?;
+        Some(PointLoad {
+            node: nearest_nid,
+            fx: pl.fx,
+            fy: pl.fy,
+        })
+    };
+
+    let valid_struct_tags: BTreeSet<String> = new_mesh
+        .structural_blocks()
+        .filter_map(|(_, b)| b.tag.clone())
+        .collect();
+
+    let mut initial = old_model.initial.clone();
+    filter_water_sets(&mut initial.water, &new_mesh);
+    initial.active_regions = initial.active_regions.as_ref().map(transfer_active);
+    if let Some(ref mut ast) = initial.active_structures {
+        ast.retain(|t| valid_struct_tags.contains(t));
+    }
+
+    let mut stages = old_model.stages.clone();
+    for st in &mut stages {
+        let mut new_loads = Vec::with_capacity(st.loads.len());
+        for ld in &st.loads {
+            match ld {
+                StageLoad::Edge(el) => {
+                    if new_mesh.edge_sets.contains_key(&el.edge_set) {
+                        new_loads.push(StageLoad::Edge(el.clone()));
+                    }
+                }
+                StageLoad::Point(pl) => {
+                    if let Some(remapped) = remap_point_load(pl) {
+                        new_loads.push(StageLoad::Point(remapped));
+                    }
+                }
+            }
+        }
+        st.loads = new_loads;
+        st.displacements
+            .retain(|d| new_mesh.node_sets.contains_key(&d.node_set));
+        st.material_override = new_regions
+            .iter()
+            .filter_map(|&r| Some((r, st.material_override.get(&predecessor(r)?)?.clone())))
+            .collect();
+        st.active_regions = st.active_regions.as_ref().map(transfer_active);
+        st.active_structures
+            .retain(|t| valid_struct_tags.contains(t));
+        filter_water_sets(&mut st.water, &new_mesh);
+    }
+
+    let mut model = Model {
+        analysis: old_model.analysis,
+        mesh: new_mesh,
+        materials: old_model.materials.clone(),
+        region_material,
+        fixities,
+        displacements,
+        stages,
+        initial,
+        settings: old_model.settings.clone(),
+        liners: old_model.liners.clone(),
+        bolts: old_model.bolts.clone(),
+        interfaces: old_model.interfaces.clone(),
+    };
+    populate_missing_structure_specs(&mut model);
+    model
+}

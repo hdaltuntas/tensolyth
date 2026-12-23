@@ -1,0 +1,19 @@
+[package]
+name = "tensolyth-io"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth L5 I/O: project JSON, .tlproj ZIP archive, VTU ParaView export, CSV, HTML report"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+tensolyth-fem = { workspace = true }
+tensolyth-post = { workspace = true }
+tensolyth-cad = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zip = { workspace = true }
+csv = { workspace = true }
+base64 = { workspace = true }

@@ -1,0 +1,26 @@
+[package]
+name = "tensolyth-gui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth native desktop geotechnical FEA workbench (egui/eframe)"
+
+[[bin]]
+name = "tensolyth"
+path = "src/main.rs"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+tensolyth-mesh = { workspace = true }
+tensolyth-fem = { workspace = true }
+tensolyth-post = { workspace = true }
+tensolyth-io = { workspace = true }
+tensolyth-cad = { workspace = true }
+tensolyth-examples = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+egui_plot = { workspace = true }
+rfd = { workspace = true }
+serde_json = { workspace = true }

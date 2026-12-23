@@ -1,0 +1,22 @@
+[package]
+name = "tensolyth-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth command-line interface for running models, SRF stability, benchmarks, and exports"
+
+[[bin]]
+name = "tensolyth-cli"
+path = "src/main.rs"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+tensolyth-mesh = { workspace = true }
+tensolyth-fem = { workspace = true }
+tensolyth-post = { workspace = true }
+tensolyth-io = { workspace = true }
+tensolyth-examples = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }

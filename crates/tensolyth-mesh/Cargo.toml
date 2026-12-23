@@ -1,0 +1,13 @@
+[package]
+name = "tensolyth-mesh"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth L2 structured and unstructured (CDT + Ruppert) mesh generation, structures, quality, and topology"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+spade = { workspace = true }
+serde = { workspace = true }

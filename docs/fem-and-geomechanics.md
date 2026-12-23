@@ -1,0 +1,61 @@
+# Finite Element Engine & Geomechanics (`tensolyth-fem`)
+
+## 1. Continuum Elements (`elements.rs`)
+
+TensoLyth supports 2D **Plane Strain** and **Axisymmetric** (`x = r`, `y = z`, integrated per radian) continuum blocks:
+
+- **`T3`:** 3-node linear triangle (`1` GP default, `3` GPs under `GaussOrder::High`).
+- **`T6`:** 6-node quadratic triangle (`3` GPs default, `6` GPs under `GaussOrder::High`) — recommended default for plasticity and slope SRF.
+- **`Q4`:** 4-node bilinear quadrilateral with **Hughes B-bar** volumetric strain-projection (`2x2` default, `3x3` under `GaussOrder::High`) to prevent volumetric locking in undrained and low-dilation plastic flows.
+- **`Q8`:** 8-node serendipity quadratic quadrilateral (`3x3` Gauss quadrature).
+
+## 2. Constitutive Models (`materials/*`)
+
+All active continuum constitutive models implement `ConstitutiveModel: Send + Sync` and return **analytical consistent elasto-plastic tangent matrices** (`D_ep`), including the exact coaxial principal-axis spin modulus `G_spin` in principal-space models:
+
+1. **Linear Elastic (`elastic.rs`):** Isotropic Hookean elasticity (`E, nu`).
+2. **Mohr-Coulomb (`mohr_coulomb.rs`):** Exact multi-surface active-set return mapping in sorted principal stress space (`s1 >= s2 >= s3`), handling single shear/tension planes, two-surface shear-shear and shear-tension edges, and three-surface tensile corners/apices (optional Rankine apex `c * cot(phi)` or explicit tension cutoff `sig_t`, stabilized by `apex_stiffness_ratio`).
+3. **Drucker-Prager & Von Mises (`drucker_prager.rs`):** Smooth conical / cylindrical return mapping with inscribed, circumscribed, or plane-strain Mohr-Coulomb matching (`DpMatch`), linear isotropic hardening `h`, and exact equivalent plastic strain `q[0] = sqrt(2/3 * e_p : e_p)`.
+4. **Generalized Hoek-Brown 2002 (`hoek_brown.rs`):**
+   - Computes `(mb, s, a)` from `(GSI, mi, D)` with optional Hoek-Diederichs blast-disturbance modulus reduction (`MaterialSpec::with_disturbance`).
+   - Uses guarded 1D Newton-bisection on the smooth main surface, exact analytical 1D reduction on left (`s1 == s2`) and right (`s2 == s3`) triaxial edges, and an explicit tensile-apex flow-cone check so compressive rock states never jump to the tensile apex.
+5. **Modified Cam-Clay (`mcc.rs`):**
+   - Borja & Lee (1990) implicit logarithmic pressure-dependent elasticity (`K(p) = ((1 + e0)/kappa) * (p + p_min)`) coupled with a local damped 3x3 Newton solver in `(p, pc, dlam)`.
+   - Includes the exact Borja-Lee hypoelastic derivative `dg_tr / d(dv) = beta * g_tr` in both elastic and elasto-plastic consistent tangents and projects tensile shallow-crust states cleanly onto the zero-confinement origin (`PlasticFlag::Apex`).
+
+## 3. Drainage & Groundwater Coupling (`pore.rs`, `seepage.rs`)
+
+- **Drainage Modes:**
+  - `Drained`: Zero excess pore pressure; effective stress equals total stress plus steady pore pressure (`sig_tot = sig_eff - m * p`).
+  - `UndrainedA` (Effective strength `c', phi'` + pore-water bulk stiffness `Kw / n`, defaulting to `100 * K_eff`) and `UndrainedB` (`phi = 0, c = su` + `Kw / n`): Accumulate incremental excess pore pressure `pe_new = pe_old - (Kw / n) * deps_v`, dissipated when a later stage sets `stage.drained = true`.
+  - `UndrainedC`: Total-stress undrained analysis (`phi_u = 0, c = su, E_u, nu_u`); steady Biot pore forces are skipped automatically to prevent double counting.
+- **Steady Saturated-Unsaturated Seepage (`seepage.rs`):**
+  - Solves $\nabla \cdot (\mathbf{K}_{\text{sat}} k_r(\psi) \nabla h) = 0$ with van Genuchten-Mualem relative permeability $k_r(\psi)$, Picard relaxation, and active-set seepage-face boundary switching ($h = y$ under outflow, zero-flux when inflow would be required).
+  - `solve_seepage_staged` ties hydraulic head DOFs across **inactive** interfaces so un-installed sheet piles or joints never obstruct groundwater flow prior to activation.
+- **Submerged Ponded Water Tractions (`pore.rs`):**
+  - `add_submerged_boundary_pressure` dynamically detects active exposed continuum faces (`count == 1` among active regions, including newly excavated submerged pit/trench floors and walls) in both `PiezoLine` and `Seepage` (`HeadBC`) modes while skipping normal-restrained far-field truncation boundaries.
+
+## 4. Structural & Interface Elements (`structural.rs`, `assembly.rs`)
+
+- **Timoshenko Liners / Walls (`BEAM2`):** Exact Przemieniecki (1968) plane-strain (`E / (1 - nu^2)`) and axisymmetric (`r`-weighted) Timoshenko beam element with zero shear locking, gravity/seismic self-weight (`unit_weight * a`), and installation-stage green-shotcrete stiffness scaling (`initial_capacity_percent`).
+- **Bolts & Pretensioned Tiebacks (`BAR2`, `BOND4`, `TENDON3`):**
+  - `BAR2`: End-anchored bolt with out-of-plane spacing, pretension, and incremental elasto-plastic yield history (`+- T_y`).
+  - `BOND4`: 4-node (`[host0, host1, slip0, slip1]`) embedded grouted bar with dedicated scalar slip DOFs and incremental 2-point Newton-Cotes elastic-perfectly-plastic bond-slip springs (`k_bond`, `tau_max`).
+  - `TENDON3`: 3-node (`[head_node, tail_host, tail_slip]`) unbonded pretensioned free-length tendon connected in series to a `BOND4` grouted anchor zone.
+- **Interfaces & Rock Joints (`IFACE4`, `IFACE6`):**
+  - Inactive interfaces tie `face2` DOFs to `face1` DOFs via Union-Find in `DofMap` with an explicit `owner_mask`.
+  - `InterfaceLaw::Goodman`: Projects initial effective tractions strictly from active continuum elements at installation, tracks persistent plastic uplift and shear slip `[gn_p, gs_p]`, couples joint pore water pressure (`sig_n_tot = sig_n' - p_j`), and uses the exact dilatant return mapping:
+    $$\sigma'_n = \sigma'_{n,\text{tr}} - \Delta\lambda \, k_n \tan\psi, \qquad \mathbf{K}_{\text{loc}} = \frac{k_n k_s}{k_s + k_n \tan\phi \tan\psi} \begin{bmatrix} 1 & -s \tan\psi \\ -s \tan\phi & \tan\phi \tan\psi \end{bmatrix}$$
+  - `InterfaceLaw::UnilateralNormal`: Frictionless gap-based unilateral penalty contact.
+
+## 5. Parallel Sparse Solver, Incremental Nonlinear Driver, & SRF
+
+- **Ruiz-Equilibrated `faer` Sparse LU (`linsolve.rs`):**
+  - Applies 3 sweeps of two-sided Ruiz infinity-norm equilibration ($\tilde{A} = D_r A D_c$) so mixed rock/penalty stiffnesses ($10^{11}$) and rotational/slip DOFs ($10^1$) remain well-conditioned.
+  - Factorizes $\tilde{A}$ with `faer` COLAMD + supernodal/simplicial parallel sparse LU, caching `SymbolicLu<usize>` in `SymbolicCache` across Newton and Picard iterations whenever the sparsity pattern is unchanged.
+  - Verifies numerical nonsingularity via a 3-step Hager-Higham 1-norm inverse condition estimator (`rcond_1 >= 1e-12`), returning `TensoLythError::SingularSystem` on singular or near-singular tangents.
+- **Incremental Staged Nonlinear Driver (`nonlinear.rs`, `static_solver.rs`):**
+  - Supports `NewtonRaphson`, `ModifiedNewton`, `Hybrid`, and `InitialStiffness` with adaptive step cutting/growth, dual relative force & current-step energy tolerances, displacement-control reaction force scaling, and post-correction residual verification.
+  - Commits continuum, bolt, bond-slip, and interface plastic state variables incrementally at every accepted load substep `lam_k` and evaluates continuum blocks in parallel across CPU cores via `rayon`.
+- **Strength Reduction Factor (`srf.rs`):**
+  - Brackets and bisects the critical safety factor across all plastic materials (`MohrCoulomb`, `DruckerPrager`, `VonMises`, `HoekBrown` scaling both `sigci` and `mi` by `1/F`, and `ModifiedCamClay`) and `Goodman` interfaces while locking unfactored initial $K_0$ and caching stage seepage solutions.

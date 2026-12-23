@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tensolyth-core",
+    "crates/tensolyth-model",
+    "crates/tensolyth-mesh",
+    "crates/tensolyth-fem",
+    "crates/tensolyth-post",
+    "crates/tensolyth-io",
+    "crates/tensolyth-cad",
+    "crates/tensolyth-examples",
+    "crates/tensolyth-cli",
+    "crates/tensolyth-gui",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+authors = ["Hasan Deniz Altuntaş"]
+license = "MIT"
+
+[workspace.dependencies]
+tensolyth-core = { path = "crates/tensolyth-core" }
+tensolyth-model = { path = "crates/tensolyth-model" }
+tensolyth-mesh = { path = "crates/tensolyth-mesh" }
+tensolyth-fem = { path = "crates/tensolyth-fem" }
+tensolyth-post = { path = "crates/tensolyth-post" }
+tensolyth-io = { path = "crates/tensolyth-io" }
+tensolyth-cad = { path = "crates/tensolyth-cad" }
+tensolyth-examples = { path = "crates/tensolyth-examples" }
+
+nalgebra = "0.33.3"
+faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+clap = { version = "4.6.10", features = ["derive"] }
+csv = "1.4.0"
+base64 = "0.22.1"
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
+dxf = "0.6.2"
+spade = "2.15.1"
+eframe = "0.31.1"
+egui = "0.31.1"
+egui_plot = "0.31.0"
+rfd = "0.15.4"

@@ -1,0 +1,37 @@
+# Verification Suite & RS2 Parity Roadmap
+
+## 1. Built-In Verification & Regression Suite
+
+All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and crate unit-test modules, and execute in ~5 seconds under `--release`:
+
+| Category | Verification Case | Reference / Target |
+|---|---|---|
+| **Sparse Linear Algebra** | `SparseLU` unsymmetric solve, Ruiz mixed-stiffness scaling ($10^{12}$ vs $10^0$), symbolic cache reuse, and Hager-Higham near-singular rejection | Exact residual `< 1e-12` and `Err(SingularSystem)` on rank-deficient systems |
+| **Continuum Patch & SPR** | 1D confined oedometer compression across `T3`, `T6`, `Q4` (B-bar), and `Q8`, plus `GaussOrder::High` SPR stress recovery | Exact analytical settlement $u_y = -q H / E_{\text{oed}}$ and exact $\sigma_{yy} = -q, \sigma_{xx} = -K_0 q$ |
+| **Planar Regions & Meshing** | Crossing, overlapping, nested, and T-junction boundaries; element size and angle limits in every face; region ID stability and assignment inheritance across CAD edits; two-layer compression on a polygon cut by a split line | Exact face areas, element area `<= 0.65 h^2`, and exact settlement $q (H_1/E_{\text{oed},1} + H_2/E_{\text{oed},2})$ |
+| **Constitutive Models** | Mohr-Coulomb stiff rock ($E = 30\text{ GPa}$) + Rankine apex, triaxial compression, Von Mises equivalent plastic strain, Hoek-Brown 1D/edge/apex & $1/F$ SRF scaling, Modified Cam-Clay compression & shallow tensile cutoff | Exact yield-surface satisfaction and analytical apex/triaxial limits |
+| ** Bearing & Cavity Benchmarks** | Prandtl strip footing ($c = 10\text{ kPa}, \phi = 0$) & Kirsch circular tunnel under isotropic in-situ field stress | Analytical Prandtl $(2 + \pi)c = 51.42\text{ kPa}$ and Kirsch hoop stress $2 p_0$ |
+| **Structural & Tieback Coupling** | Timoshenko cantilever deflection, lined circular tunnel (`40%` relaxation + shotcrete hoop compression), and RS2 B5 staged sheet-pile with `TENDON3 + BOND4` tieback | Exact Przemieniecki bending + shear deflection $P L^3/(3EI) + P L/(G A_s)$ |
+| **Interfaces & Contact** | Double-sided wall interface set preservation, welded buried sheet-pile toe topology, dilatant Goodman shear return & unloading history, and unilateral contact closing/opening | Positive-definite dilatant shear tangent, zero sub-toe continuum tearing, and contact resultant audit |
+| **Groundwater & Undrained** | Dupuit earth-dam steady seepage, active-set seepage face ($h \le y$), staged inactive-interface head continuity, active pit ponded water, `UndrainedA` consolidation, `UndrainedC` total-stress balance, and 1D Terzaghi $U(T_{90}) = 0.90$ | Exact boundary heads, $h \le y$ on exit face, and zero excess pore after drained consolidation |
+| **Slope Stability & Persistence** | PLAXIS $\phi$-$c$ / Bishop slope SRF + gravity equilibrium budget + `.tlproj` full `ProjectBundle` (`Drawing` + `Model` + `SolveResult` + `SrfResult`) & VTU round-trip | Equilibrium imbalance `< 1e-3`, validated FoS bracket, and lossless CAD/model reload |
+
+## 2. Roadmap Toward Full Rocscience RS2 Parity
+
+With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence defects resolved, future development is structured into three progressive milestones:
+
+### Milestone P1 — RS2 Modeler & Planar Graph CAD Workflow
+- **Automatic PSLG / DCEL Planar Face Partitioning (done):** Intersect arbitrary *External*, *Material*, *Excavation*, *Stage*, and *Joint* boundaries into a half-edge planar graph that automatically extracts minimal closed regions (so split lines partition regions directly).
+- **Persistent Pre-Solve Stage Tabs & Live Canvas Styling:** Display bottom stage tabs in both CAD and Mesh views before solving, showing material fills, excavated voids, active supports, restraints, loads, and piezometric lines per stage.
+- **Direct Pick-on-Canvas Assignment & Advanced Snapping:** Click/paint material and excavation assignments on regions, pick boundary segments on canvas for restraints/loads/seepage BCs, and add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
+- **Multi-Bench NATM & Unified CAD Tiebacks:** Wire `TunnelSection::{parts, heading_level, invert_level}` to auto-generate top-heading/bench/invert regions + perimeter liners, and author `TENDON3 + BOND4` grouted tiebacks directly from CAD.
+
+### Milestone P2 — RS2 Interpret Visualization & Reporting
+- **Batched GPU Gouraud Contours (`egui::epaint::Mesh`):** Subdivide `T6`/`Q8` elements into per-vertex interpolated sub-triangles in a single GPU draw call with discrete iso-bands, contour lines, cross-stage range locking, and geotechnical compression-positive ($\sigma_1 \ge \sigma_3$) toggles.
+- **SRF Critical Failure Mechanism & Curve:** Visualize the critical SRF shear band ($\gamma_{\max}$ maximum shear strain contour + deformed slip mechanism) and plot **SRF vs. Maximum Displacement** in Interpret.
+- **Strength Factor, Strain Contours & Support Capacity Envelopes:** Add **Strength Factor** contours, total stress & strain fields, on-canvas bolt axial & joint normal/shear diagrams, **M-N / V-N liner support capacity plots**, phreatic surface ($p = 0$) & Darcy flow vectors, hover data tips, polyline queries, multi-stage `.pvd` VTU collections, and comprehensive `InfoViewer` HTML/PNG reports.
+
+### Milestone P3 — Advanced Constitutive Laws, Coupled Biot Consolidation, & Meshing
+- **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage:** Time-dependent monolithic/staggered `T6P3` / `Q8P4` pore-pressure diffusion and rapid-drawdown transient groundwater flow.
+- **Advanced Soil, Rock, & Joint Models:** Hardening Soil (`HS` / `HS-Small`), Soft Soil, Peak-to-Residual (strain-softening) Generalized Hoek-Brown & Mohr-Coulomb, Anisotropic / Jointed Rock (ubiquitous joints), Barton-Bandis rock joints, and stochastic Discrete Fracture Network (DFN) joint generators.
+- **Advanced Supports, Loads, & Quad/Mapped Meshing:** Elasto-plastic $M$-$N$ beam hinges, frictional bolts (Swellex/Split Set), tension-only geotextiles, mesh-independent crossing rock bolts, staged restraints & Winkler springs, trapezoidal/depth-varying loads, multi-material piezometric lines ($H_u, R_u$), inclined tectonic field stresses, quad-dominant (`Q4`/`Q8`) unstructured paving, and Laplacian/Winslow mesh smoothing.

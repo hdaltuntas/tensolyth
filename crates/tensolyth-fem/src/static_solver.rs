@@ -1,0 +1,1507 @@
+//! Staged construction geotechnical finite element driver (`run_model`).
+//!
+//! Includes:
+//! - True incremental within-stage substep plasticity (advancing committed continuum, structural,
+//!   and interface plastic states at every accepted load substep `lam_k`).
+//! - Deterministic multi-core `rayon` parallel continuum element constitutive integration & stiffness assembly.
+//! - Multi-layer `K0Field` overburden integration up to the actual ground surface profile `y_surf(x)`,
+//!   using `MaterialSpec::effective_k0()` (locked across SRF trials).
+//! - Stage-aware seepage coupling, joint pore water pressure, shotcrete initial-stage curing,
+//!   liner self-weight, and `UndrainedC` total-stress compatibility.
+
+use crate::assembly::DofMap;
+use crate::elements::BlockGeometry;
+use crate::linsolve::SparseBuilder;
+use crate::loads::{add_body_forces, add_stage_loads, build_edge_interior_map};
+use crate::materials::{build_material, ConstitutiveModel};
+use crate::nonlinear::{solve_nonlinear, EvalResult, SolveProgress};
+use crate::pore::{
+    add_biot_pore_force, add_submerged_boundary_pressure, compute_nodal_pore,
+    evaluate_water_staged,
+};
+use crate::seepage::SeepageResult;
+use crate::structural::{
+    add_liner_body_forces, assemble_bars, assemble_beams, assemble_bonded_bars, assemble_interface,
+    assemble_unbonded_tendons, BeamEndForces, InterfacePointResult,
+};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
+use tensolyth_core::{Drainage, ElemType, PlasticFlag, Result, Strain4, Stress4};
+use tensolyth_model::{InitialStressMode, MaterialSpec, Mesh, Model, Stage, WaterCondition};
+
+/// Result of a single solved stage.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageResult {
+    pub name: String,
+    /// Nodal displacements `[ux, uy]` (`NaN` for inactive or scalar slip nodes).
+    pub u: Vec<[f64; 2]>,
+    /// Nodal rotations `rz` for beam nodes.
+    pub rz: Vec<f64>,
+    /// Nodal reaction forces `[rx, ry]`.
+    pub reactions: Vec<[f64; 2]>,
+    /// Per-block Gauss-point effective stresses `[sxx, syy, szz, txy]` (tension positive).
+    pub stress: Vec<Vec<Stress4>>,
+    /// Per-block Gauss-point plastic flags.
+    pub plastic: Vec<Vec<PlasticFlag>>,
+    /// Per-block Gauss-point equivalent plastic strain.
+    pub eps_p: Vec<Vec<f64>>,
+    /// Per-block Gauss-point steady pore pressure `p` [kPa] (compression positive).
+    pub pore: Vec<Vec<f64>>,
+    /// Per-block Gauss-point undrained excess pore pressure `pe` [kPa] (compression positive).
+    pub excess_pore: Vec<Vec<f64>>,
+    /// Nodal total head [m] if seepage was solved in this stage.
+    pub head: Option<Vec<f64>>,
+    /// Active `BEAM2` end forces `[N, V, M]` per element, keyed by structure tag.
+    pub beams: BTreeMap<String, Vec<BeamEndForces>>,
+    /// Active `BAR2`/`BOND4`/`TENDON3` axial forces per element, keyed by structure tag.
+    pub bars: BTreeMap<String, Vec<f64>>,
+    /// Active interface point tractions & relative displacements, keyed by tag.
+    pub interfaces: BTreeMap<String, Vec<([f64; 2], [f64; 2], PlasticFlag)>>,
+    pub active_regions: BTreeSet<i32>,
+    pub active_structures: BTreeSet<String>,
+    pub steps: usize,
+    pub iterations: usize,
+}
+
+/// Complete multi-stage solve result.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SolveResult {
+    pub stages: Vec<StageResult>,
+}
+
+impl SolveResult {
+    pub fn last(&self) -> Option<&StageResult> {
+        self.stages.last()
+    }
+}
+
+/// Internal mutable state carried across stages.
+#[derive(Clone)]
+pub(crate) struct SolverState {
+    pub u: Vec<[f64; 2]>,
+    pub rz: Vec<f64>,
+    pub slip: Vec<f64>,
+    /// Per-block Gauss-point effective stresses.
+    pub sig: Vec<Vec<Stress4>>,
+    /// Per-block Gauss-point internal state variables.
+    pub q: Vec<Vec<Vec<f64>>>,
+    /// Per-block Gauss-point plastic flags.
+    pub flag: Vec<Vec<PlasticFlag>>,
+    /// Per-block Gauss-point excess pore pressure (compression positive).
+    pub excess_pore: Vec<Vec<f64>>,
+    /// Reference displacements & stage index recorded when each structural tag was first activated.
+    pub struct_u_ref: BTreeMap<String, Vec<[f64; 2]>>,
+    pub struct_rz_ref: BTreeMap<String, Vec<f64>>,
+    pub struct_slip_ref: BTreeMap<String, Vec<f64>>,
+    pub struct_activation_stage: BTreeMap<String, usize>,
+    /// Committed elasto-plastic axial forces for `BAR2`/`BOND4`/`TENDON3` tags.
+    pub bar_n: BTreeMap<String, Vec<f64>>,
+    /// Committed elasto-plastic bond-slip shear tractions `[q0, q1]` for `BOND4` tags.
+    pub bond_q: BTreeMap<String, Vec<[f64; 2]>>,
+    /// Initial tractions projected onto each interface tag upon activation.
+    pub iface_init_tractions: BTreeMap<String, Vec<[f64; 2]>>,
+    /// Committed plastic relative displacements `[gn_p, gs_p]` per interface integration point.
+    pub iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
+    pub prev_active_regions: BTreeSet<i32>,
+    pub prev_region_mat: BTreeMap<i32, String>,
+}
+
+/// Run a complete multi-stage geotechnical FEA model.
+pub fn run_model(model: &Model) -> Result<SolveResult> {
+    run_model_with_callbacks(model, None, |_| {})
+}
+
+/// Run a complete multi-stage model with cooperative cancellation and progress callbacks.
+pub fn run_model_with_callbacks<P>(
+    model: &Model,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: P,
+) -> Result<SolveResult>
+where
+    P: FnMut(SolveProgress),
+{
+    model.validate()?;
+    let (stages, _final_state, _seep_cache) =
+        run_model_internal(model, cancel, &mut on_progress, None)?;
+    Ok(SolveResult { stages })
+}
+
+pub(crate) fn build_geoms(model: &Model) -> Result<Vec<Option<BlockGeometry>>> {
+    let mut geoms = Vec::with_capacity(model.mesh.blocks.len());
+    for b in &model.mesh.blocks {
+        if b.is_continuum() {
+            geoms.push(Some(BlockGeometry::build(
+                &model.mesh,
+                b,
+                model.analysis,
+                model.settings.gauss_order,
+            )?));
+        } else {
+            geoms.push(None);
+        }
+    }
+    Ok(geoms)
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn run_model_internal<P>(
+    model: &Model,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut P,
+    mut cached_seepage: Option<&mut BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)>>,
+) -> Result<(
+    Vec<StageResult>,
+    SolverState,
+    BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)>,
+)>
+where
+    P: FnMut(SolveProgress),
+{
+    let mesh = &model.mesh;
+    let geoms = build_geoms(model)?;
+    let all_regions: BTreeSet<i32> = mesh.regions().into_iter().collect();
+    let nn = mesh.nn();
+
+    let mut state = SolverState {
+        u: vec![[0.0; 2]; nn],
+        rz: vec![0.0; nn],
+        slip: vec![0.0; nn],
+        sig: geoms
+            .iter()
+            .map(|g| g.as_ref().map(|x| vec![[0.0; 4]; x.ne * x.ngp]).unwrap_or_default())
+            .collect(),
+        q: geoms
+            .iter()
+            .map(|g| g.as_ref().map(|x| vec![vec![0.0; 2]; x.ne * x.ngp]).unwrap_or_default())
+            .collect(),
+        flag: geoms
+            .iter()
+            .map(|g| {
+                g.as_ref()
+                    .map(|x| vec![PlasticFlag::Elastic; x.ne * x.ngp])
+                    .unwrap_or_default()
+            })
+            .collect(),
+        excess_pore: geoms
+            .iter()
+            .map(|g| g.as_ref().map(|x| vec![0.0; x.ne * x.ngp]).unwrap_or_default())
+            .collect(),
+        struct_u_ref: BTreeMap::new(),
+        struct_rz_ref: BTreeMap::new(),
+        struct_slip_ref: BTreeMap::new(),
+        struct_activation_stage: BTreeMap::new(),
+        bar_n: BTreeMap::new(),
+        bond_q: BTreeMap::new(),
+        iface_init_tractions: BTreeMap::new(),
+        iface_plastic: BTreeMap::new(),
+        prev_active_regions: BTreeSet::new(),
+        prev_region_mat: BTreeMap::new(),
+    };
+
+    let mut seep_out: BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)> = BTreeMap::new();
+    let mut results = Vec::new();
+
+    // --- Initial Stress Stage ---
+    let init_regions = model
+        .initial
+        .active_regions
+        .clone()
+        .unwrap_or_else(|| all_regions.clone());
+    let init_structs = model.initial.active_structures.clone().unwrap_or_default();
+
+    let init_mats: BTreeMap<i32, &MaterialSpec> = init_regions
+        .iter()
+        .map(|&r| (r, &model.materials[&model.region_material[&r]]))
+        .collect();
+
+    let (init_pore, init_seep) = if let Some(ref mut cache) = cached_seepage {
+        if let Some(entry) = cache.get(&0) {
+            entry.clone()
+        } else {
+            let v = evaluate_water_staged(
+                mesh,
+                &geoms,
+                model.analysis,
+                &init_regions,
+                &init_structs,
+                &init_mats,
+                &model.initial.water,
+            )?;
+            cache.insert(0, v.clone());
+            v
+        }
+    } else {
+        evaluate_water_staged(
+            mesh,
+            &geoms,
+            model.analysis,
+            &init_regions,
+            &init_structs,
+            &init_mats,
+            &model.initial.water,
+        )?
+    };
+    seep_out.insert(0, (init_pore.clone(), init_seep.clone()));
+
+    match model.initial.mode {
+        InitialStressMode::None => {
+            for &reg in &init_regions {
+                state
+                    .prev_region_mat
+                    .insert(reg, model.region_material[&reg].clone());
+            }
+            state.prev_active_regions = init_regions.clone();
+        }
+        InitialStressMode::Field => {
+            let f_sig = model.initial.field.unwrap_or([0.0; 4]);
+            for (bi, b) in mesh.continuum_blocks() {
+                if let Some(reg) = b.region {
+                    if init_regions.contains(&reg) {
+                        for s in &mut state.sig[bi] {
+                            *s = f_sig;
+                        }
+                        let mat =
+                            build_material(init_mats[&reg], model.settings.apex_stiffness_ratio)?;
+                        for q in &mut state.q[bi] {
+                            *q = mat.initial_internal(&f_sig);
+                        }
+                        state
+                            .prev_region_mat
+                            .insert(reg, model.region_material[&reg].clone());
+                    }
+                }
+            }
+            state.prev_active_regions = init_regions.clone();
+        }
+        InitialStressMode::K0Field => {
+            initialize_k0_field(
+                model,
+                &geoms,
+                &init_regions,
+                &init_mats,
+                &init_pore,
+                init_seep.as_ref(),
+                &mut state,
+            )?;
+            for &reg in &init_regions {
+                state
+                    .prev_region_mat
+                    .insert(reg, model.region_material[&reg].clone());
+            }
+            state.prev_active_regions = init_regions.clone();
+        }
+        InitialStressMode::Gravity => {
+            let mut init_stage = Stage::new("initial");
+            init_stage.active_regions = Some(init_regions.clone());
+            init_stage.active_structures = init_structs.clone();
+            init_stage.water = model.initial.water.clone();
+            init_stage.reset_displacements = true;
+            init_stage.drained = true;
+            let _res = solve_single_stage(
+                model,
+                &geoms,
+                &init_stage,
+                0,
+                true,
+                &init_pore,
+                init_seep.as_ref(),
+                &mut state,
+                cancel,
+                on_progress,
+            )?;
+            state.u.fill([0.0; 2]);
+            state.rz.fill(0.0);
+            state.slip.fill(0.0);
+            for v in state.struct_u_ref.values_mut() {
+                v.fill([0.0; 2]);
+            }
+            for v in state.struct_rz_ref.values_mut() {
+                v.fill(0.0);
+            }
+            for v in state.struct_slip_ref.values_mut() {
+                v.fill(0.0);
+            }
+        }
+    }
+
+    // --- User Stages ---
+    let use_gravity = match model.initial.mode {
+        InitialStressMode::Gravity | InitialStressMode::K0Field => true,
+        InitialStressMode::Field => model.initial.gravity,
+        InitialStressMode::None => false,
+    };
+
+    for (si, stage) in model.stages.iter().enumerate() {
+        let active_regions = stage
+            .active_regions
+            .clone()
+            .unwrap_or_else(|| all_regions.clone());
+        let region_mats: BTreeMap<i32, &MaterialSpec> = active_regions
+            .iter()
+            .map(|&r| {
+                let mname = stage
+                    .material_override
+                    .get(&r)
+                    .unwrap_or(&model.region_material[&r]);
+                (r, &model.materials[mname])
+            })
+            .collect();
+
+        let cache_key = si + 1;
+        let (gp_pore, seep_res) = if let Some(ref mut cache) = cached_seepage {
+            if let Some(entry) = cache.get(&cache_key) {
+                entry.clone()
+            } else {
+                let v = evaluate_water_staged(
+                    mesh,
+                    &geoms,
+                    model.analysis,
+                    &active_regions,
+                    &stage.active_structures,
+                    &region_mats,
+                    &stage.water,
+                )?;
+                cache.insert(cache_key, v.clone());
+                v
+            }
+        } else {
+            evaluate_water_staged(
+                mesh,
+                &geoms,
+                model.analysis,
+                &active_regions,
+                &stage.active_structures,
+                &region_mats,
+                &stage.water,
+            )?
+        };
+        seep_out.insert(cache_key, (gp_pore.clone(), seep_res.clone()));
+
+        let res = solve_single_stage(
+            model,
+            &geoms,
+            stage,
+            si + 1,
+            use_gravity,
+            &gp_pore,
+            seep_res.as_ref(),
+            &mut state,
+            cancel,
+            on_progress,
+        )?;
+        results.push(res);
+    }
+
+    Ok((results, state, seep_out))
+}
+
+/// Multi-layer `K0Field` stress initialization integrating actual overlying active strata unit
+/// weights (`gamma_unsat` above water table, `gamma_sat` below) up to the ground surface `y_surf(x)`.
+fn initialize_k0_field(
+    model: &Model,
+    geoms: &[Option<BlockGeometry>],
+    init_regions: &BTreeSet<i32>,
+    init_mats: &BTreeMap<i32, &MaterialSpec>,
+    init_pore: &[Vec<f64>],
+    init_seep: Option<&SeepageResult>,
+    state: &mut SolverState,
+) -> Result<()> {
+    let mesh = &model.mesh;
+    let global_ymax = mesh
+        .coords
+        .iter()
+        .map(|c| c[1])
+        .fold(f64::NEG_INFINITY, f64::max);
+
+    // Extract top-facing exterior boundary segments (`ny > 0`) of active initial regions,
+    // plus a triangle lookup for multi-layer vertical ray integration.
+    let mut edge_cnt: BTreeMap<(usize, usize), (usize, [f64; 2], [f64; 2], [f64; 2])> =
+        BTreeMap::new();
+    // (bbox [xmin, xmax, ymin, ymax], a, b, c, reg, nodal_heads [ha, hb, hc])
+    let mut active_tris: Vec<([f64; 4], [f64; 2], [f64; 2], [f64; 2], i32, [f64; 3])> = Vec::new();
+
+    for (_, b) in mesh.continuum_blocks() {
+        let Some(reg) = b.region else { continue };
+        if !init_regions.contains(&reg) {
+            continue;
+        }
+        let nc = match b.etype {
+            ElemType::T3 | ElemType::T6 => 3,
+            ElemType::Q4 | ElemType::Q8 => 4,
+            _ => continue,
+        };
+        for e in 0..b.ne() {
+            let el = b.elem(e);
+            let mut cx = 0.0;
+            let mut cy = 0.0;
+            for &nid in &el[..nc] {
+                cx += mesh.coords[nid][0];
+                cy += mesh.coords[nid][1];
+            }
+            let cent = [cx / (nc as f64), cy / (nc as f64)];
+            for i in 0..nc {
+                let u = el[i];
+                let v = el[(i + 1) % nc];
+                let key = if u < v { (u, v) } else { (v, u) };
+                edge_cnt
+                    .entry(key)
+                    .and_modify(|x| x.0 += 1)
+                    .or_insert((1, mesh.coords[u], mesh.coords[v], cent));
+            }
+
+            let push_tri = |i0: usize, i1: usize, i2: usize, tris: &mut Vec<_>| {
+                let a = mesh.coords[i0];
+                let bpt = mesh.coords[i1];
+                let c = mesh.coords[i2];
+                let bb = [
+                    a[0].min(bpt[0]).min(c[0]) - 1e-7,
+                    a[0].max(bpt[0]).max(c[0]) + 1e-7,
+                    a[1].min(bpt[1]).min(c[1]) - 1e-7,
+                    a[1].max(bpt[1]).max(c[1]) + 1e-7,
+                ];
+                let h_tri = if let Some(sr) = init_seep {
+                    [sr.head[i0], sr.head[i1], sr.head[i2]]
+                } else {
+                    [f64::NAN; 3]
+                };
+                tris.push((bb, a, bpt, c, reg, h_tri));
+            };
+            push_tri(el[0], el[1], el[2], &mut active_tris);
+            if nc == 4 {
+                push_tri(el[0], el[2], el[3], &mut active_tris);
+            }
+        }
+    }
+
+    let mut top_segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for (_, (cnt, p0, p1, cent)) in edge_cnt {
+        if cnt != 1 {
+            continue;
+        }
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        if dx.abs() <= 1e-9 {
+            continue;
+        }
+        let mid = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])];
+        let mut sign = 1.0;
+        if dy * (cent[0] - mid[0]) - dx * (cent[1] - mid[1]) > 0.0 {
+            sign = -1.0;
+        }
+        let ny = -sign * dx;
+        if ny > 0.0 {
+            if p0[0] <= p1[0] {
+                top_segs.push((p0, p1));
+            } else {
+                top_segs.push((p1, p0));
+            }
+        }
+    }
+
+    let surface_y_at = |x: f64| -> f64 {
+        if let Some(y_explicit) = model.initial.surface_y {
+            return y_explicit;
+        }
+        let mut best_y = f64::NEG_INFINITY;
+        for &(a, b) in &top_segs {
+            if x >= a[0] - 1e-7 && x <= b[0] + 1e-7 {
+                let t = ((x - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
+                let y = a[1] + t * (b[1] - a[1]);
+                best_y = best_y.max(y);
+            }
+        }
+        if best_y.is_finite() {
+            best_y
+        } else {
+            global_ymax
+        }
+    };
+
+    let sample_gamma_at = |x: f64, y: f64, fallback_spec: &MaterialSpec| -> f64 {
+        for &(bb, a, b, c, reg, h_tri) in &active_tris {
+            if x < bb[0] || x > bb[1] || y < bb[2] || y > bb[3] {
+                continue;
+            }
+            let det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+            if det.abs() <= 1e-24 {
+                continue;
+            }
+            let u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / det;
+            let v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / det;
+            if u >= -1e-6 && v >= -1e-6 && u + v <= 1.0 + 1e-6 {
+                let sp = init_mats[&reg];
+                let is_wet = match &model.initial.water {
+                    WaterCondition::None => false,
+                    WaterCondition::PiezoLine { .. } => model.initial.water.head_at(x) > y,
+                    WaterCondition::Seepage { .. } => {
+                        let w0 = 1.0 - u - v;
+                        let h = w0 * h_tri[0] + u * h_tri[1] + v * h_tri[2];
+                        h.is_finite() && h > y
+                    }
+                };
+                return if is_wet && sp.gamma_sat > 0.0 {
+                    sp.gamma_sat
+                } else {
+                    sp.gamma_unsat
+                };
+            }
+        }
+        let is_wet = matches!(&model.initial.water, WaterCondition::PiezoLine { .. })
+            && model.initial.water.head_at(x) > y;
+        if is_wet && fallback_spec.gamma_sat > 0.0 {
+            fallback_spec.gamma_sat
+        } else {
+            fallback_spec.gamma_unsat
+        }
+    };
+
+    for (bi, b) in mesh.continuum_blocks() {
+        let Some(reg) = b.region else { continue };
+        if !init_regions.contains(&reg) {
+            continue;
+        }
+        let Some(geom) = &geoms[bi] else { continue };
+        let spec = init_mats[&reg];
+        let k0 = model.initial.k0.unwrap_or_else(|| spec.effective_k0());
+        let mat = build_material(spec, model.settings.apex_stiffness_ratio)?;
+        for idx in 0..(geom.ne * geom.ngp) {
+            let [xg, yg] = geom.gp_xy[idx];
+            let y_surf = surface_y_at(xg);
+            let depth = (y_surf - yg).max(0.0);
+            let p = init_pore[bi][idx];
+            let n_slices = 16usize;
+            let dy = depth / (n_slices as f64);
+            let mut sv_tot = 0.0;
+            if depth > 0.0 {
+                for m in 0..n_slices {
+                    let ym = yg + ((m as f64) + 0.5) * dy;
+                    sv_tot += dy * sample_gamma_at(xg, ym, spec);
+                }
+            }
+            let sv_eff = -(sv_tot - p).max(0.0);
+            let sh_eff = k0 * sv_eff;
+            let sig = [sh_eff, sv_eff, sh_eff, 0.0];
+            state.sig[bi][idx] = sig;
+            state.q[bi][idx] = mat.initial_internal(&sig);
+        }
+    }
+    Ok(())
+}
+
+/// Output of evaluating a single continuum element across its Gauss points (used for `rayon` parallelism).
+struct ContinuumElemOut {
+    fe: Vec<f64>,
+    ke: Option<Vec<f64>>,
+    gp_states: Option<Vec<(Stress4, Vec<f64>, PlasticFlag, f64)>>,
+}
+
+/// Committed substep state inside `solve_single_stage` so multi-substep stages integrate plasticity incrementally.
+#[derive(Clone)]
+struct SubstepState {
+    u_base: Vec<f64>,
+    sig: Vec<Vec<Stress4>>,
+    q: Vec<Vec<Vec<f64>>>,
+    flag: Vec<Vec<PlasticFlag>>,
+    pe: Vec<Vec<f64>>,
+    bar_n: BTreeMap<String, Vec<f64>>,
+    bond_q: BTreeMap<String, Vec<[f64; 2]>>,
+    iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
+}
+
+struct SubstepCommitOut {
+    sig: Vec<Vec<Stress4>>,
+    q: Vec<Vec<Vec<f64>>>,
+    flag: Vec<Vec<PlasticFlag>>,
+    pe: Vec<Vec<f64>>,
+    bar_n: BTreeMap<String, Vec<f64>>,
+    bond_q: BTreeMap<String, Vec<[f64; 2]>>,
+    iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
+    beams: BTreeMap<String, Vec<BeamEndForces>>,
+    bars: BTreeMap<String, Vec<f64>>,
+    ifaces: BTreeMap<String, Vec<InterfacePointResult>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_single_stage<P>(
+    model: &Model,
+    geoms: &[Option<BlockGeometry>],
+    stage: &Stage,
+    stage_idx: usize,
+    use_gravity: bool,
+    gp_pore: &[Vec<f64>],
+    seep_res: Option<&SeepageResult>,
+    state: &mut SolverState,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut P,
+) -> Result<StageResult>
+where
+    P: FnMut(SolveProgress),
+{
+    let mesh = &model.mesh;
+    let all_regions: BTreeSet<i32> = mesh.regions().into_iter().collect();
+    let active_regions = stage
+        .active_regions
+        .clone()
+        .unwrap_or_else(|| all_regions.clone());
+    let active_structures = stage.active_structures.clone();
+
+    if stage.reset_displacements {
+        state.u.fill([0.0; 2]);
+        state.rz.fill(0.0);
+        state.slip.fill(0.0);
+        for v in state.struct_u_ref.values_mut() {
+            v.fill([0.0; 2]);
+        }
+        for v in state.struct_rz_ref.values_mut() {
+            v.fill(0.0);
+        }
+        for v in state.struct_slip_ref.values_mut() {
+            v.fill(0.0);
+        }
+    }
+
+    // Build constitutive models per active region.
+    let mut region_specs: BTreeMap<i32, &MaterialSpec> = BTreeMap::new();
+    let mut region_models: BTreeMap<i32, Box<dyn ConstitutiveModel>> = BTreeMap::new();
+    let mut is_linear = true;
+    for &reg in &active_regions {
+        let mname = stage
+            .material_override
+            .get(&reg)
+            .unwrap_or(&model.region_material[&reg]);
+        let spec = &model.materials[mname];
+        if spec.is_plastic() {
+            is_linear = false;
+        }
+        region_specs.insert(reg, spec);
+        region_models.insert(
+            reg,
+            build_material(spec, model.settings.apex_stiffness_ratio)?,
+        );
+    }
+
+    // Zero stress & excess pore in newly deactivated (excavated) regions, and ensure internal
+    // state vectors `q` match the active constitutive model when a region is newly activated
+    // or switches material via `stage.material_override`.
+    for (bi, b) in mesh.continuum_blocks() {
+        if let Some(reg) = b.region {
+            if !active_regions.contains(&reg) {
+                state.sig[bi].fill([0.0; 4]);
+                state.excess_pore[bi].fill(0.0);
+                state.flag[bi].fill(PlasticFlag::Elastic);
+            } else {
+                if stage.drained {
+                    state.excess_pore[bi].fill(0.0);
+                }
+                let cur_mname = stage
+                    .material_override
+                    .get(&reg)
+                    .unwrap_or(&model.region_material[&reg]);
+                let newly_active = !state.prev_active_regions.contains(&reg);
+                let mat_changed = state
+                    .prev_region_mat
+                    .get(&reg)
+                    .is_some_and(|prev| prev != cur_mname);
+                let cmod = &region_models[&reg];
+                let req_nq = cmod.n_internal();
+                for idx in 0..state.q[bi].len() {
+                    if newly_active || mat_changed || state.q[bi][idx].len() != req_nq {
+                        let ep_keep = if mat_changed {
+                            state.q[bi][idx].first().copied().unwrap_or(0.0)
+                        } else {
+                            0.0
+                        };
+                        let mut q_init = cmod.initial_internal(&state.sig[bi][idx]);
+                        if !q_init.is_empty() && mat_changed {
+                            q_init[0] = ep_keep;
+                        }
+                        state.q[bi][idx] = q_init;
+                    }
+                }
+                state.prev_region_mat.insert(reg, cur_mname.clone());
+            }
+        }
+    }
+
+    // Initialize reference displacements and internal plastic history for newly activated structures.
+    for b in &mesh.blocks {
+        if b.is_continuum() {
+            continue;
+        }
+        let Some(ref tag) = b.tag else { continue };
+        if active_structures.contains(tag) && !state.struct_u_ref.contains_key(tag) {
+            state.struct_u_ref.insert(tag.clone(), state.u.clone());
+            state.struct_rz_ref.insert(tag.clone(), state.rz.clone());
+            state.struct_slip_ref.insert(tag.clone(), state.slip.clone());
+            state.struct_activation_stage.insert(tag.clone(), stage_idx);
+            match b.etype {
+                ElemType::Bar2 | ElemType::Tendon3 => {
+                    let pre_2d = model
+                        .bolts
+                        .get(tag)
+                        .map(|s| s.pretension / s.spacing_out_of_plane)
+                        .unwrap_or(0.0);
+                    state.bar_n.insert(tag.clone(), vec![pre_2d; b.ne()]);
+                }
+                ElemType::Bond4 => {
+                    let pre_2d = model
+                        .bolts
+                        .get(tag)
+                        .map(|s| s.pretension / s.spacing_out_of_plane)
+                        .unwrap_or(0.0);
+                    state.bar_n.insert(tag.clone(), vec![pre_2d; b.ne()]);
+                    state.bond_q.insert(tag.clone(), vec![[0.0, 0.0]; b.ne()]);
+                }
+                ElemType::Iface4 | ElemType::Iface6 => {
+                    let tr =
+                        project_interface_initial_tractions(mesh, b, &active_regions, &state.sig);
+                    let n_pts = tr.len();
+                    state.iface_init_tractions.insert(tag.clone(), tr);
+                    state
+                        .iface_plastic
+                        .insert(tag.clone(), vec![[0.0, 0.0]; n_pts]);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !active_structures.is_empty() {
+        for tag in &active_structures {
+            if model.interfaces.contains_key(tag) || model.bolts.contains_key(tag) {
+                is_linear = false;
+            }
+        }
+    }
+
+    let dm = DofMap::build(mesh, &active_regions, &active_structures);
+    let nodal_pore = compute_nodal_pore(mesh, &stage.water, seep_res);
+
+    // Precompute effective liner specifications for this stage (honoring initial-stage shotcrete curing).
+    let mut active_liner_specs: BTreeMap<String, tensolyth_model::LinerSpec> = BTreeMap::new();
+    for (tag, spec) in &model.liners {
+        if active_structures.contains(tag) {
+            let is_install_stage = state.struct_activation_stage.get(tag) == Some(&stage_idx);
+            let eff_spec = if is_install_stage && spec.initial_capacity_percent < 100.0 {
+                spec.at_shotcrete_capacity(spec.initial_capacity_percent)?
+            } else {
+                spec.clone()
+            };
+            active_liner_specs.insert(tag.clone(), eff_spec);
+        }
+    }
+
+    // Assemble external force vector f_target for this stage.
+    let mut f_target = vec![0.0; dm.ndof];
+    let interior_map = build_edge_interior_map(mesh, &active_regions);
+    if use_gravity {
+        add_body_forces(
+            mesh,
+            geoms,
+            &dm,
+            &active_regions,
+            &region_specs,
+            gp_pore,
+            stage.seismic_kh,
+            stage.seismic_kv,
+            &mut f_target,
+        );
+        for b in &mesh.blocks {
+            if b.etype == ElemType::Beam2 {
+                if let Some(ref tag) = b.tag {
+                    if let Some(spec) = active_liner_specs.get(tag) {
+                        add_liner_body_forces(
+                            mesh,
+                            b,
+                            spec,
+                            model.analysis,
+                            &dm,
+                            stage.seismic_kh,
+                            stage.seismic_kv,
+                            &mut f_target,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    add_stage_loads(
+        mesh,
+        &dm,
+        model.analysis,
+        &stage.loads,
+        &interior_map,
+        &mut f_target,
+    )?;
+    if !matches!(stage.water, WaterCondition::None) {
+        add_submerged_boundary_pressure(
+            mesh,
+            &dm,
+            model.analysis,
+            &active_regions,
+            &model.fixities,
+            &stage.water,
+            seep_res,
+            &interior_map,
+            &mut f_target,
+        );
+    }
+
+    let u_start = dm.gather_u(&state.u, &state.rz, &state.slip);
+
+    let sub_cell = RefCell::new(SubstepState {
+        u_base: u_start.clone(),
+        sig: state.sig.clone(),
+        q: state.q.clone(),
+        flag: state.flag.clone(),
+        pe: state.excess_pore.clone(),
+        bar_n: state.bar_n.clone(),
+        bond_q: state.bond_q.clone(),
+        iface_plastic: state.iface_plastic.clone(),
+    });
+
+    let eval_from_sub = |u_vec: &[f64],
+                         want_k: bool,
+                         want_commit: bool,
+                         sub: &SubstepState|
+     -> Result<(EvalResult, Option<SubstepCommitOut>)> {
+        let mut f_int = vec![0.0; dm.ndof];
+        let mut kb = if want_k {
+            Some(SparseBuilder::new(dm.ndof))
+        } else {
+            None
+        };
+
+        let du_vec: Vec<f64> = u_vec.iter().zip(&sub.u_base).map(|(a, b)| a - b).collect();
+
+        let mut next_sig = if want_commit {
+            Some(sub.sig.clone())
+        } else {
+            None
+        };
+        let mut next_q = if want_commit {
+            Some(sub.q.clone())
+        } else {
+            None
+        };
+        let mut next_flag = if want_commit {
+            Some(sub.flag.clone())
+        } else {
+            None
+        };
+        let mut next_pe = if want_commit {
+            Some(sub.pe.clone())
+        } else {
+            None
+        };
+
+        // 1. Continuum blocks (parallelized across elements via `rayon` when `ne >= 32`).
+        for (bi, b) in mesh.continuum_blocks() {
+            let Some(reg) = b.region else { continue };
+            if !active_regions.contains(&reg) {
+                continue;
+            }
+            let Some(geom) = &geoms[bi] else { continue };
+            let cmod = &region_models[&reg];
+            let spec = region_specs[&reg];
+            let undrained_ab = !stage.drained
+                && matches!(spec.drainage, Drainage::UndrainedA | Drainage::UndrainedB);
+            let ndof_e = 2 * geom.nen;
+            let st_sig_b = &sub.sig[bi];
+            let st_q_b = &sub.q[bi];
+            let st_pe_b = &sub.pe[bi];
+
+            let eval_elem = |e: usize| -> Result<ContinuumElemOut> {
+                let el = b.elem(e);
+                let mut du_e = vec![0.0; ndof_e];
+                for a in 0..geom.nen {
+                    let d = dm.u_dof[el[a]];
+                    du_e[2 * a] = du_vec[d[0]];
+                    du_e[2 * a + 1] = du_vec[d[1]];
+                }
+
+                let mut fe = vec![0.0; ndof_e];
+                let mut ke = if want_k {
+                    Some(vec![0.0; ndof_e * ndof_e])
+                } else {
+                    None
+                };
+                let mut gp_out = if want_commit {
+                    Some(Vec::with_capacity(geom.ngp))
+                } else {
+                    None
+                };
+                let mut db = if want_k {
+                    vec![0.0; 4 * ndof_e]
+                } else {
+                    Vec::new()
+                };
+
+                for g in 0..geom.ngp {
+                    let idx = e * geom.ngp + g;
+                    let bmat = &geom.b_mat[idx];
+                    let mut deps: Strain4 = [0.0; 4];
+                    for r in 0..4 {
+                        let mut sum = 0.0;
+                        let row = r * ndof_e;
+                        for c in 0..ndof_e {
+                            sum += bmat[row + c] * du_e[c];
+                        }
+                        deps[r] = sum;
+                    }
+
+                    let res = cmod.integrate(&st_sig_b[idx], &deps, &st_q_b[idx])?;
+                    let mut sig_tot = res.sig;
+                    let mut dep = res.dep;
+                    let mut pe_new = st_pe_b[idx];
+
+                    if undrained_ab {
+                        let k_eff = cmod.bulk_modulus(&res.sig, &res.q);
+                        let kw_n = spec.kw_n.unwrap_or(100.0 * k_eff);
+                        let deps_v = deps[0] + deps[1] + deps[2];
+                        pe_new -= kw_n * deps_v;
+                        sig_tot[0] -= pe_new;
+                        sig_tot[1] -= pe_new;
+                        sig_tot[2] -= pe_new;
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                dep[i][j] += kw_n;
+                            }
+                        }
+                    }
+
+                    if let Some(ref mut gpo) = gp_out {
+                        gpo.push((res.sig, res.q, res.flag, pe_new));
+                    }
+
+                    let wd = geom.wdet[idx];
+                    for a in 0..geom.nen {
+                        let mut fx = 0.0;
+                        let mut fy = 0.0;
+                        for r in 0..4 {
+                            let row = r * ndof_e;
+                            fx += bmat[row + 2 * a] * sig_tot[r];
+                            fy += bmat[row + 2 * a + 1] * sig_tot[r];
+                        }
+                        fe[2 * a] += fx * wd;
+                        fe[2 * a + 1] += fy * wd;
+                    }
+
+                    if let Some(ref mut ke_mat) = ke {
+                        for r in 0..4 {
+                            for c in 0..ndof_e {
+                                let mut s = 0.0;
+                                for k in 0..4 {
+                                    s += dep[r][k] * bmat[k * ndof_e + c];
+                                }
+                                db[r * ndof_e + c] = s * wd;
+                            }
+                        }
+                        for ca in 0..ndof_e {
+                            for cb in 0..ndof_e {
+                                let mut val = 0.0;
+                                for r in 0..4 {
+                                    val += bmat[r * ndof_e + ca] * db[r * ndof_e + cb];
+                                }
+                                ke_mat[ca * ndof_e + cb] += val;
+                            }
+                        }
+                    }
+                }
+
+                Ok(ContinuumElemOut {
+                    fe,
+                    ke,
+                    gp_states: gp_out,
+                })
+            };
+
+            let elem_outs: Vec<ContinuumElemOut> = if b.ne() >= 32 {
+                (0..b.ne())
+                    .into_par_iter()
+                    .map(eval_elem)
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                (0..b.ne()).map(eval_elem).collect::<Result<Vec<_>>>()?
+            };
+
+            // Deterministic element-order reduction into global `f_int`, `kb`, and committed GP states.
+            for (e, out) in elem_outs.into_iter().enumerate() {
+                let el = b.elem(e);
+                for a in 0..geom.nen {
+                    let d = dm.u_dof[el[a]];
+                    f_int[d[0]] += out.fe[2 * a];
+                    f_int[d[1]] += out.fe[2 * a + 1];
+                }
+                if let (Some(ref mut builder), Some(ref ke_mat)) = (&mut kb, &out.ke) {
+                    for a in 0..geom.nen {
+                        let da = dm.u_dof[el[a]];
+                        for b_n in 0..geom.nen {
+                            let db_dof = dm.u_dof[el[b_n]];
+                            for ia in 0..2 {
+                                let ca = 2 * a + ia;
+                                for ib in 0..2 {
+                                    let cb = 2 * b_n + ib;
+                                    let val = ke_mat[ca * ndof_e + cb];
+                                    if val != 0.0 {
+                                        builder.add(da[ia], db_dof[ib], val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(gps) = out.gp_states {
+                    let ns = next_sig.as_mut().unwrap();
+                    let nq = next_q.as_mut().unwrap();
+                    let nf = next_flag.as_mut().unwrap();
+                    let np = next_pe.as_mut().unwrap();
+                    for (g, (s_v, q_v, f_v, p_v)) in gps.into_iter().enumerate() {
+                        let idx = e * geom.ngp + g;
+                        ns[bi][idx] = s_v;
+                        nq[bi][idx] = q_v;
+                        nf[bi][idx] = f_v;
+                        np[bi][idx] = p_v;
+                    }
+                }
+            }
+        }
+
+        // Biot steady pore pressure force (skipped on UndrainedC total-stress regions).
+        add_biot_pore_force(
+            mesh,
+            geoms,
+            &dm,
+            &active_regions,
+            &region_specs,
+            gp_pore,
+            &mut f_int,
+        );
+
+        // 2. Structural & interface blocks.
+        let mut next_bar_n = if want_commit {
+            Some(sub.bar_n.clone())
+        } else {
+            None
+        };
+        let mut next_bond_q = if want_commit {
+            Some(sub.bond_q.clone())
+        } else {
+            None
+        };
+        let mut next_iface_p = if want_commit {
+            Some(sub.iface_plastic.clone())
+        } else {
+            None
+        };
+        let mut out_beams = BTreeMap::new();
+        let mut out_bars = BTreeMap::new();
+        let mut out_ifaces = BTreeMap::new();
+
+        for b in &mesh.blocks {
+            if b.is_continuum() {
+                continue;
+            }
+            let Some(ref tag) = b.tag else { continue };
+            if !active_structures.contains(tag) {
+                continue;
+            }
+            let u_ref_g = dm.gather_u(
+                &state.struct_u_ref[tag],
+                &state.struct_rz_ref[tag],
+                &state.struct_slip_ref[tag],
+            );
+
+            match b.etype {
+                ElemType::Beam2 => {
+                    if let Some(spec) = active_liner_specs.get(tag) {
+                        let u_rel: Vec<f64> =
+                            u_vec.iter().zip(&u_ref_g).map(|(a, b)| a - b).collect();
+                        let ef = assemble_beams(
+                            mesh,
+                            b,
+                            spec,
+                            model.analysis,
+                            &dm,
+                            &u_rel,
+                            kb.as_mut(),
+                            &mut f_int,
+                        )?;
+                        if want_commit {
+                            out_beams.insert(tag.clone(), ef);
+                        }
+                    }
+                }
+                ElemType::Bar2 => {
+                    if let Some(spec) = model.bolts.get(tag) {
+                        let prev_n = sub.bar_n.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+                        let ax = assemble_bars(
+                            mesh,
+                            b,
+                            spec,
+                            model.analysis,
+                            &dm,
+                            &du_vec,
+                            prev_n,
+                            kb.as_mut(),
+                            &mut f_int,
+                        )?;
+                        if let Some(ref mut bn) = next_bar_n {
+                            bn.insert(tag.clone(), ax.clone());
+                            out_bars.insert(tag.clone(), ax);
+                        }
+                    }
+                }
+                ElemType::Bond4 => {
+                    if let Some(spec) = model.bolts.get(tag) {
+                        let prev_n = sub.bar_n.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+                        let prev_q = sub.bond_q.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+                        let (ax, bq) = assemble_bonded_bars(
+                            mesh,
+                            b,
+                            spec,
+                            model.analysis,
+                            &dm,
+                            &du_vec,
+                            prev_n,
+                            prev_q,
+                            kb.as_mut(),
+                            &mut f_int,
+                        )?;
+                        if let Some(ref mut bn) = next_bar_n {
+                            bn.insert(tag.clone(), ax.clone());
+                            out_bars.insert(tag.clone(), ax);
+                        }
+                        if let Some(ref mut bqm) = next_bond_q {
+                            bqm.insert(tag.clone(), bq);
+                        }
+                    }
+                }
+                ElemType::Tendon3 => {
+                    if let Some(spec) = model.bolts.get(tag) {
+                        let prev_n = sub.bar_n.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+                        let ax = assemble_unbonded_tendons(
+                            mesh,
+                            b,
+                            spec,
+                            model.analysis,
+                            &dm,
+                            &du_vec,
+                            prev_n,
+                            kb.as_mut(),
+                            &mut f_int,
+                        )?;
+                        if let Some(ref mut bn) = next_bar_n {
+                            bn.insert(tag.clone(), ax.clone());
+                            out_bars.insert(tag.clone(), ax);
+                        }
+                    }
+                }
+                ElemType::Iface4 | ElemType::Iface6 => {
+                    if let Some(spec) = model.interfaces.get(tag) {
+                        let init_tr = state
+                            .iface_init_tractions
+                            .get(tag)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let prev_pl = sub
+                            .iface_plastic
+                            .get(tag)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let res = assemble_interface(
+                            mesh,
+                            b,
+                            spec,
+                            model.analysis,
+                            &dm,
+                            u_vec,
+                            &u_ref_g,
+                            init_tr,
+                            prev_pl,
+                            &nodal_pore,
+                            kb.as_mut(),
+                            &mut f_int,
+                        )?;
+                        if let Some(ref mut ipm) = next_iface_p {
+                            ipm.insert(
+                                tag.clone(),
+                                res.iter().map(|r| r.plastic_disp).collect(),
+                            );
+                            out_ifaces.insert(tag.clone(), res);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let k_tan = match kb {
+            Some(builder) => Some(builder.to_csc()?),
+            None => None,
+        };
+        let commit_out = if want_commit {
+            Some(SubstepCommitOut {
+                sig: next_sig.unwrap(),
+                q: next_q.unwrap(),
+                flag: next_flag.unwrap(),
+                pe: next_pe.unwrap(),
+                bar_n: next_bar_n.unwrap(),
+                bond_q: next_bond_q.unwrap(),
+                iface_plastic: next_iface_p.unwrap(),
+                beams: out_beams,
+                bars: out_bars,
+                ifaces: out_ifaces,
+            })
+        } else {
+            None
+        };
+        Ok((EvalResult { f_int, k_tan }, commit_out))
+    };
+
+    // Baseline internal force at u_start (before this stage's loading/excavation).
+    let (ev0, init_out) = eval_from_sub(&u_start, false, true, &sub_cell.borrow())?;
+    let f_base = ev0.f_int;
+    let init_commit = init_out.unwrap();
+    let mut stage_beams = init_commit.beams;
+    let mut stage_bars = init_commit.bars;
+    let mut stage_ifaces = init_commit.ifaces;
+
+    // Apply load_split: target force is f_base + load_split * (f_target - f_base).
+    let mut f_stage_target = vec![0.0; dm.ndof];
+    for d in 0..dm.ndof {
+        f_stage_target[d] = f_base[d] + stage.load_split * (f_target[d] - f_base[d]);
+    }
+
+    // Collect Dirichlet boundary conditions (fixities + prescribed displacements).
+    let mut fixed_map: BTreeMap<usize, f64> = BTreeMap::new();
+    for fx in &model.fixities {
+        if let Some(nodes) = mesh.node_sets.get(&fx.node_set) {
+            for &nid in nodes {
+                let ud = dm.u_dof[nid];
+                if ud[0] != usize::MAX {
+                    if fx.ux {
+                        fixed_map.insert(ud[0], 0.0);
+                    }
+                    if fx.uy {
+                        fixed_map.insert(ud[1], 0.0);
+                    }
+                }
+                if fx.rz && dm.rz_dof[nid] != usize::MAX {
+                    fixed_map.insert(dm.rz_dof[nid], 0.0);
+                }
+            }
+        }
+    }
+    for disp in model.displacements.iter().chain(&stage.displacements) {
+        if let Some(nodes) = mesh.node_sets.get(&disp.node_set) {
+            for &nid in nodes {
+                let ud = dm.u_dof[nid];
+                if ud[0] != usize::MAX {
+                    if let Some(ux) = disp.ux {
+                        fixed_map.insert(ud[0], ux - u_start[ud[0]]);
+                    }
+                    if let Some(uy) = disp.uy {
+                        fixed_map.insert(ud[1], uy - u_start[ud[1]]);
+                    }
+                }
+            }
+        }
+    }
+    let fixed_dofs: Vec<(usize, f64)> = fixed_map.into_iter().collect();
+
+    let (u_final, react_g, stats) = solve_nonlinear(
+        dm.ndof,
+        &u_start,
+        &f_base,
+        &f_stage_target,
+        &fixed_dofs,
+        &model.settings,
+        is_linear,
+        cancel,
+        |u_try, want_k| {
+            let sub = sub_cell.borrow();
+            let (ev, _) = eval_from_sub(u_try, want_k, false, &sub)?;
+            Ok(ev)
+        },
+        |u_conv| {
+            let out = {
+                let sub = sub_cell.borrow();
+                let (_, Some(c_out)) = eval_from_sub(u_conv, false, true, &sub)? else {
+                    unreachable!()
+                };
+                c_out
+            };
+            let mut sub = sub_cell.borrow_mut();
+            sub.u_base = u_conv.to_vec();
+            sub.sig = out.sig;
+            sub.q = out.q;
+            sub.flag = out.flag;
+            sub.pe = out.pe;
+            sub.bar_n = out.bar_n;
+            sub.bond_q = out.bond_q;
+            sub.iface_plastic = out.iface_plastic;
+            stage_beams = out.beams;
+            stage_bars = out.bars;
+            stage_ifaces = out.ifaces;
+            Ok(())
+        },
+        |lam, iter, rel_force| {
+            on_progress(SolveProgress {
+                stage_index: stage_idx,
+                stage_name: stage.name.clone(),
+                lam,
+                iter,
+                rel_force,
+            });
+        },
+    )?;
+
+    // Commit converged stage state from final substep.
+    let final_sub = sub_cell.into_inner();
+    state.sig = final_sub.sig;
+    state.q = final_sub.q;
+    state.flag = final_sub.flag;
+    state.excess_pore = final_sub.pe;
+    state.bar_n = final_sub.bar_n;
+    state.bond_q = final_sub.bond_q;
+    state.iface_plastic = final_sub.iface_plastic;
+    state.prev_active_regions = active_regions.clone();
+    dm.scatter_u(&u_final, &mut state.u, &mut state.rz, &mut state.slip);
+
+    // Format output nodal arrays (masking unused & scalar slip nodes to NaN).
+    let mut u_out = vec![[f64::NAN; 2]; mesh.nn()];
+    let mut react_out = vec![[0.0; 2]; mesh.nn()];
+    for i in 0..mesh.nn() {
+        if dm.used_nodes[i] && !dm.scalar_nodes[i] {
+            u_out[i] = state.u[i];
+            let d = dm.u_dof[i];
+            if d[0] != usize::MAX {
+                react_out[i] = [react_g[d[0]], react_g[d[1]]];
+            }
+        }
+    }
+
+    let eps_p: Vec<Vec<f64>> = state
+        .q
+        .iter()
+        .map(|bq| bq.iter().map(|v| v.first().copied().unwrap_or(0.0)).collect())
+        .collect();
+
+    let ifaces_out = stage_ifaces
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                k,
+                v.into_iter()
+                    .map(|p| (p.traction, p.rel_disp, p.flag))
+                    .collect(),
+            )
+        })
+        .collect();
+
+    Ok(StageResult {
+        name: stage.name.clone(),
+        u: u_out,
+        rz: state.rz.clone(),
+        reactions: react_out,
+        stress: state.sig.clone(),
+        plastic: state.flag.clone(),
+        eps_p,
+        pore: gp_pore.to_vec(),
+        excess_pore: state.excess_pore.clone(),
+        head: seep_res.map(|s| s.head.clone()),
+        beams: stage_beams,
+        bars: stage_bars,
+        interfaces: ifaces_out,
+        active_regions,
+        active_structures,
+        steps: stats.steps,
+        iterations: stats.total_iters,
+    })
+}
+
+/// Project initial effective tractions `[sigma_n', tau_s]` onto a newly activated interface block
+/// by averaging stresses strictly over **active** continuum elements.
+fn project_interface_initial_tractions(
+    mesh: &Mesh,
+    iface_block: &tensolyth_model::ElementBlock,
+    active_regions: &BTreeSet<i32>,
+    sig_blocks: &[Vec<Stress4>],
+) -> Vec<[f64; 2]> {
+    let nn = mesh.nn();
+    let mut sum = vec![[0.0; 4]; nn];
+    let mut cnt = vec![0usize; nn];
+
+    for (bi, b) in mesh.continuum_blocks() {
+        let Some(reg) = b.region else { continue };
+        if !active_regions.contains(&reg) {
+            continue;
+        }
+        let sig_b = &sig_blocks[bi];
+        let ngp = if b.ne() > 0 { sig_b.len() / b.ne() } else { 0 };
+        for e in 0..b.ne() {
+            let mut mean = [0.0; 4];
+            for g in 0..ngp {
+                let s = sig_b[e * ngp + g];
+                for k in 0..4 {
+                    mean[k] += s[k];
+                }
+            }
+            if ngp > 0 {
+                for v in &mut mean {
+                    *v /= ngp as f64;
+                }
+            }
+            for &nid in b.elem(e) {
+                for k in 0..4 {
+                    sum[nid][k] += mean[k];
+                }
+                cnt[nid] += 1;
+            }
+        }
+    }
+
+    let nodal_sig: Vec<Stress4> = (0..nn)
+        .map(|i| {
+            if cnt[i] > 0 {
+                let c = cnt[i] as f64;
+                [sum[i][0] / c, sum[i][1] / c, sum[i][2] / c, sum[i][3] / c]
+            } else {
+                [0.0; 4]
+            }
+        })
+        .collect();
+
+    let n_face = if iface_block.etype == ElemType::Iface6 { 3 } else { 2 };
+    let mut out = Vec::with_capacity(iface_block.ne() * n_face);
+    for e in 0..iface_block.ne() {
+        let el = iface_block.elem(e);
+        let p0 = mesh.coords[el[0]];
+        let p1 = mesh.coords[el[1]];
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let l = dx.hypot(dy).max(1e-15);
+        let tx = dx / l;
+        let ty = dy / l;
+        let nx = -ty;
+        let ny = tx;
+        let order: Vec<usize> = if n_face == 3 {
+            vec![el[0], el[2], el[1]]
+        } else {
+            vec![el[0], el[1]]
+        };
+        for nid in order {
+            let s = nodal_sig[nid];
+            let tn_x = s[0] * nx + s[3] * ny;
+            let tn_y = s[3] * nx + s[1] * ny;
+            let sig_n = tn_x * nx + tn_y * ny;
+            let tau_s = tn_x * tx + tn_y * ty;
+            out.push([sig_n, tau_s]);
+        }
+    }
+    out
+}

@@ -1,0 +1,1860 @@
+//! TensoLyth — Native Rust Desktop Geotechnical FEA Workbench (`eframe` / `egui`).
+
+mod cad_tools;
+mod editors;
+mod results_tools;
+mod workflow;
+
+use cad_tools::{
+    show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool,
+};
+use eframe::egui;
+use editors::{
+    show_boundary_editor, show_material_editor, show_project_properties, show_stage_manager,
+    show_structure_editor, EditorWindows,
+};
+use egui_plot::{Line, Plot, PlotPoints};
+use results_tools::{
+    paint_bcs_and_loads, paint_beam_diagrams, paint_colorbar, paint_principal_arrows,
+    paint_rulers, show_balance_audit_window, show_contact_window, show_interpret_window,
+    show_mesh_quality_window, show_query_window, show_structures_window, DiagramKind,
+    ResultsWindows,
+};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use tensolyth_cad::{
+    export_dxf, import_dxf, populate_missing_structure_specs, transfer_model, Drawing,
+};
+use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
+use tensolyth_fem::nonlinear::SolveProgress;
+use tensolyth_fem::{
+    run_consolidation, run_model_with_callbacks, strength_reduction, ConsolidationInput,
+    ConsolidationResult, DrainageBoundary, SolveResult, SrfOptions, SrfResult,
+};
+use tensolyth_io::{
+    export_beams_csv, export_html_report, export_nodes_csv, export_vtu, load_model_json,
+    load_project_bundle, save_project_bundle, ProjectBundle, TLPROJ_SCHEMA_VERSION,
+};
+use tensolyth_mesh::{mesh_quality, MeshQuality};
+use tensolyth_model::{Fixity, InitialStress, MaterialSpec, Model, SolverSettings, Stage};
+use tensolyth_post::{
+    gravity_equilibrium_budget, nodal_scalar_field, principal_stresses, spr_stress,
+    EquilibriumBudget, ScalarField,
+};
+use workflow::{show_workflow_bar, WorkflowStatus, WorkflowStep};
+
+/// Frame-level post-processing cache eliminating 60 Hz redundant SPR least-squares,
+/// mesh quality scans, and multi-stage equilibrium budget integrations.
+#[derive(Default)]
+struct PostCache {
+    scalar_field: Option<(usize, ScalarField, Vec<f64>, (f64, f64))>,
+    spr_by_stage: BTreeMap<usize, Vec<Stress4>>,
+    quality: Option<MeshQuality>,
+    budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
+}
+
+impl PostCache {
+    fn clear_results(&mut self) {
+        self.scalar_field = None;
+        self.spr_by_stage.clear();
+        self.budgets = None;
+    }
+
+    fn clear_all(&mut self) {
+        self.clear_results();
+        self.quality = None;
+    }
+}
+
+enum WorkerMsg {
+    Progress(SolveProgress),
+    Done(tensolyth_core::Result<SolveResult>),
+    SrfDone(tensolyth_core::Result<SrfResult>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkspaceMode {
+    Cad,
+    MeshAndResults,
+}
+
+struct TensoLythApp {
+    mode: WorkspaceMode,
+    active_step: WorkflowStep,
+    drawing: Drawing,
+    cad: CadState,
+    undo_stack: Vec<Drawing>,
+    redo_stack: Vec<Drawing>,
+    mesh_outdated: bool,
+
+    model: Option<Model>,
+    result: Option<SolveResult>,
+    srf_result: Option<SrfResult>,
+    selected_stage: usize,
+    selected_field: ScalarField,
+    deform_scale: f32,
+    show_mesh_edges: bool,
+    show_plastic_pts: bool,
+
+    view_center: [f64; 2],
+    view_scale: f64,
+    need_fit: bool,
+
+    solving: bool,
+    cancel_flag: Arc<AtomicBool>,
+    rx: Option<mpsc::Receiver<WorkerMsg>>,
+    solve_log: Vec<String>,
+    status_text: String,
+
+    editors: EditorWindows,
+    results_win: ResultsWindows,
+    post_cache: PostCache,
+    show_consolidation_win: bool,
+    consol_input: ConsolidationInput,
+    consol_res: Option<ConsolidationResult>,
+}
+
+impl Default for TensoLythApp {
+    fn default() -> Self {
+        let mut drawing = Drawing::new(1.5);
+        drawing.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 10.0);
+        let default_model = tensolyth_examples::surcharge_elastic().ok();
+        Self {
+            mode: WorkspaceMode::MeshAndResults,
+            active_step: WorkflowStep::Mesh,
+            drawing,
+            cad: CadState::default(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            mesh_outdated: false,
+            model: default_model,
+            result: None,
+            srf_result: None,
+            selected_stage: 0,
+            selected_field: ScalarField::DispMag,
+            deform_scale: 10.0,
+            show_mesh_edges: true,
+            show_plastic_pts: true,
+            view_center: [10.0, 5.0],
+            view_scale: 25.0,
+            need_fit: true,
+            solving: false,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            rx: None,
+            solve_log: vec![
+                "TensoLyth ready. Use the 8-step workflow bar, CAD tools, or Examples menu.".into(),
+            ],
+            status_text: "Ready".into(),
+            editors: EditorWindows::default(),
+            results_win: ResultsWindows::default(),
+            post_cache: PostCache::default(),
+            show_consolidation_win: false,
+            consol_input: ConsolidationInput {
+                thickness: 6.0,
+                cv: 1e-6,
+                delta_sigma: 100.0,
+                drainage: DrainageBoundary::Double,
+                mv: Some(2e-4),
+                cc: None,
+                e0: None,
+                sigma0: None,
+            },
+            consol_res: None,
+        }
+    }
+}
+
+impl TensoLythApp {
+    fn commit_drawing_edit(&mut self) {
+        let snap = self.drawing.clone();
+        self.record_undo_snapshot(snap);
+    }
+
+    /// Push a pre-mutation `Drawing` snapshot onto the undo stack.
+    fn record_undo_snapshot(&mut self, pre_mutation_drawing: Drawing) {
+        self.undo_stack.push(pre_mutation_drawing);
+        if self.undo_stack.len() > 100 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        self.mesh_outdated = true;
+        self.invalidate_results();
+    }
+
+    fn undo_drawing(&mut self) {
+        if let Some(prev) = self.undo_stack.pop() {
+            self.redo_stack.push(self.drawing.clone());
+            self.drawing = prev;
+            self.mesh_outdated = true;
+            self.invalidate_results();
+        }
+    }
+
+    fn redo_drawing(&mut self) {
+        if let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(self.drawing.clone());
+            self.drawing = next;
+            self.mesh_outdated = true;
+            self.invalidate_results();
+        }
+    }
+
+    fn invalidate_results(&mut self) {
+        self.result = None;
+        self.srf_result = None;
+        self.results_win.queried_node = None;
+        self.post_cache.clear_results();
+    }
+
+    fn generate_mesh_from_cad(&mut self) {
+        let previous = self.model.as_ref().map(|m| &m.mesh);
+        match self.drawing.remesh(ElemType::T6, previous) {
+            Ok(mesh) => {
+                let q = mesh_quality(&mesh);
+                let mut new_model = if let Some(ref old) = self.model {
+                    transfer_model(old, mesh)
+                } else {
+                    let mut materials = BTreeMap::new();
+                    materials.insert(
+                        "soil".into(),
+                        MaterialSpec::mohr_coulomb("soil", 5e4, 0.3, 15.0, 28.0, 0.0, 19.0)
+                            .with_rankine_apex(true),
+                    );
+                    let mut region_material = BTreeMap::new();
+                    for r in mesh.regions() {
+                        region_material.insert(r, "soil".into());
+                    }
+                    let mut fixities = Vec::new();
+                    if mesh.node_sets.contains_key("bottom") {
+                        fixities.push(Fixity::new("bottom", true, true));
+                    }
+                    if mesh.node_sets.contains_key("left") {
+                        fixities.push(Fixity::new("left", true, false));
+                    }
+                    if mesh.node_sets.contains_key("right") {
+                        fixities.push(Fixity::new("right", true, false));
+                    }
+                    let mut m = Model {
+                        analysis: Analysis::PlaneStrain,
+                        mesh,
+                        materials,
+                        region_material,
+                        fixities,
+                        displacements: Vec::new(),
+                        stages: vec![Stage::new("stage_1")],
+                        initial: InitialStress::gravity(),
+                        settings: SolverSettings::default(),
+                        liners: BTreeMap::new(),
+                        bolts: BTreeMap::new(),
+                        interfaces: BTreeMap::new(),
+                    };
+                    populate_missing_structure_specs(&mut m);
+                    m
+                };
+                populate_missing_structure_specs(&mut new_model);
+                self.status_text = format!(
+                    "Meshed: {} nodes, {} elements (min angle {:.1} deg)",
+                    q.num_nodes, q.num_continuum_elements, q.min_angle_deg
+                );
+                self.post_cache.clear_all();
+                self.post_cache.quality = Some(q);
+                self.model = Some(new_model);
+                self.mesh_outdated = false;
+                self.invalidate_results();
+                self.mode = WorkspaceMode::MeshAndResults;
+                self.active_step = WorkflowStep::Mesh;
+                self.need_fit = true;
+                self.solve_log.push(self.status_text.clone());
+            }
+            Err(e) => {
+                self.status_text = format!("Mesh failed: {e}");
+                self.solve_log.push(self.status_text.clone());
+            }
+        }
+    }
+
+    fn start_solve(&mut self, ctx: &egui::Context) {
+        if self.solving {
+            return;
+        }
+        if self.mesh_outdated && !self.drawing.regions.is_empty() {
+            self.generate_mesh_from_cad();
+            if self.mesh_outdated {
+                return;
+            }
+        }
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        self.solving = true;
+        self.invalidate_results();
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel = self.cancel_flag.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.solve_log.push("--- Starting TensoLyth Solve ---".into());
+        self.status_text = "Solving...".into();
+        let ctx_done = ctx.clone();
+        let ctx_prog = ctx.clone();
+
+        std::thread::spawn(move || {
+            let tx_p = tx.clone();
+            let res = run_model_with_callbacks(&model, Some(&cancel), move |p| {
+                let _ = tx_p.send(WorkerMsg::Progress(p));
+                ctx_prog.request_repaint();
+            });
+            let _ = tx.send(WorkerMsg::Done(res));
+            ctx_done.request_repaint();
+        });
+    }
+
+    fn start_srf(&mut self, ctx: &egui::Context) {
+        if self.solving {
+            return;
+        }
+        if self.mesh_outdated && !self.drawing.regions.is_empty() {
+            self.generate_mesh_from_cad();
+            if self.mesh_outdated {
+                return;
+            }
+        }
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        self.solving = true;
+        self.srf_result = None;
+        self.cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel = self.cancel_flag.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.solve_log.push("--- Starting TensoLyth SRF ---".into());
+        self.status_text = "Running SRF...".into();
+        let ctx_done = ctx.clone();
+
+        std::thread::spawn(move || {
+            let res = strength_reduction(&model, &SrfOptions::default(), Some(&cancel));
+            let _ = tx.send(WorkerMsg::SrfDone(res));
+            ctx_done.request_repaint();
+        });
+    }
+
+    fn poll_worker(&mut self) {
+        let mut finished = false;
+        if let Some(ref rx) = self.rx {
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    WorkerMsg::Progress(p) => {
+                        self.status_text = format!(
+                            "Stage {} '{}': lam={:.3} iter={} rel={:.2e}",
+                            p.stage_index, p.stage_name, p.lam, p.iter, p.rel_force
+                        );
+                    }
+                    WorkerMsg::Done(res) => {
+                        finished = true;
+                        match res {
+                            Ok(r) => {
+                                self.post_cache.clear_results();
+                                self.selected_stage = r.stages.len().saturating_sub(1);
+                                self.status_text = format!("Solved {} stage(s).", r.stages.len());
+                                self.solve_log.push(self.status_text.clone());
+                                self.result = Some(r);
+                                self.mode = WorkspaceMode::MeshAndResults;
+                                self.active_step = WorkflowStep::Results;
+                            }
+                            Err(e) => {
+                                self.status_text = format!("Solve error: {e}");
+                                self.solve_log.push(self.status_text.clone());
+                            }
+                        }
+                    }
+                    WorkerMsg::SrfDone(res) => {
+                        finished = true;
+                        match res {
+                            Ok(srf) => {
+                                self.status_text = format!(
+                                    "SRF = {:.4} (bracket [{:.4}, {:.4}])",
+                                    srf.factor, srf.bracket.0, srf.bracket.1
+                                );
+                                self.solve_log.push(self.status_text.clone());
+                                self.srf_result = Some(srf);
+                            }
+                            Err(e) => {
+                                self.status_text = format!("SRF error: {e}");
+                                self.solve_log.push(self.status_text.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if finished {
+            self.solving = false;
+            self.rx = None;
+        }
+    }
+
+    fn workflow_status(&self) -> WorkflowStatus {
+        WorkflowStatus {
+            has_geometry: !self.drawing.regions.is_empty() || self.model.is_some(),
+            has_supports: !self.drawing.lines.is_empty()
+                || !self.drawing.bolts.is_empty()
+                || self.model.as_ref().is_some_and(|m| {
+                    !m.liners.is_empty() || !m.bolts.is_empty() || !m.interfaces.is_empty()
+                }),
+            has_fixity_or_load: self.model.as_ref().is_some_and(|m| !m.fixities.is_empty()),
+            has_fresh_mesh: self.model.is_some() && !self.mesh_outdated,
+            has_materials: self.model.as_ref().is_some_and(|m| !m.materials.is_empty()),
+            has_stages: self.model.as_ref().is_some_and(|m| !m.stages.is_empty()),
+            has_solved: self.result.is_some() && !self.mesh_outdated,
+        }
+    }
+
+    fn fit_bounds(&mut self, rect: egui::Rect) {
+        let (mut xmin, mut xmax, mut ymin, mut ymax) =
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        if self.mode == WorkspaceMode::Cad {
+            for r in &self.drawing.regions {
+                for p in &r.vertices {
+                    xmin = xmin.min(p[0]);
+                    xmax = xmax.max(p[0]);
+                    ymin = ymin.min(p[1]);
+                    ymax = ymax.max(p[1]);
+                }
+            }
+        } else if let Some(ref m) = self.model {
+            for c in &m.mesh.coords {
+                xmin = xmin.min(c[0]);
+                xmax = xmax.max(c[0]);
+                ymin = ymin.min(c[1]);
+                ymax = ymax.max(c[1]);
+            }
+        }
+        if xmin.is_finite() && xmax > xmin && ymax > ymin {
+            self.view_center = [0.5 * (xmin + xmax), 0.5 * (ymin + ymax)];
+            let sx = (rect.width() as f64 * 0.85) / (xmax - xmin);
+            let sy = (rect.height() as f64 * 0.85) / (ymax - ymin);
+            self.view_scale = sx.min(sy).max(1e-3);
+        }
+        self.need_fit = false;
+    }
+
+    fn world_to_screen(&self, rect: egui::Rect, p: [f64; 2]) -> egui::Pos2 {
+        let cx = rect.center().x as f64;
+        let cy = rect.center().y as f64;
+        let sx = cx + (p[0] - self.view_center[0]) * self.view_scale;
+        let sy = cy - (p[1] - self.view_center[1]) * self.view_scale;
+        egui::pos2(sx as f32, sy as f32)
+    }
+
+    fn screen_to_world(&self, rect: egui::Rect, pos: egui::Pos2) -> [f64; 2] {
+        let cx = rect.center().x as f64;
+        let cy = rect.center().y as f64;
+        let wx = self.view_center[0] + (pos.x as f64 - cx) / self.view_scale;
+        let wy = self.view_center[1] - (pos.y as f64 - cy) / self.view_scale;
+        [wx, wy]
+    }
+}
+
+fn colormap_turbo(t: f64) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let r = (255.0 * (1.5 - (4.0 * t - 3.0).abs()).clamp(0.0, 1.0)) as u8;
+    let g = (255.0 * (1.5 - (4.0 * t - 2.0).abs()).clamp(0.0, 1.0)) as u8;
+    let b = (255.0 * (1.5 - (4.0 * t - 1.0).abs()).clamp(0.0, 1.0)) as u8;
+    egui::Color32::from_rgb(r, g, b)
+}
+
+impl eframe::App for TensoLythApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_worker();
+
+        // Keyboard shortcuts (Ctrl+Z Undo, Ctrl+Y Redo, Esc cancel active CAD draft).
+        if !self.solving && !ctx.wants_keyboard_input() {
+            let (do_undo, do_redo, do_esc) = ctx.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::Z) && !i.modifiers.shift,
+                    (i.modifiers.command && i.key_pressed(egui::Key::Y))
+                        || (i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::Z)),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if do_undo && self.mode == WorkspaceMode::Cad {
+                self.undo_drawing();
+            } else if do_redo && self.mode == WorkspaceMode::Cad {
+                self.redo_drawing();
+            } else if do_esc {
+                self.cad.draft_pts.clear();
+                self.results_win.picking_query_line = false;
+                self.results_win.query_pick_first = None;
+            }
+        }
+
+        // Top Menu + 8-Step Guided Workflow Bar.
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui
+                        .add_enabled(!self.solving, egui::Button::new("Open Project (.tlproj / .json)..."))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("TensoLyth", &["tlproj", "json"])
+                            .pick_file()
+                        {
+                            let loaded = if path.extension().and_then(|e| e.to_str()) == Some("tlproj") {
+                                load_project_bundle(&path)
+                            } else {
+                                load_model_json(&path).map(|m| ProjectBundle {
+                                    schema_version: TLPROJ_SCHEMA_VERSION,
+                                    drawing: None,
+                                    model: Some(m),
+                                    result: None,
+                                    srf_result: None,
+                                })
+                            };
+                            match loaded {
+                                Ok(bundle) => {
+                                    self.post_cache.clear_all();
+                                    self.undo_stack.clear();
+                                    self.redo_stack.clear();
+                                    if let Some(d) = bundle.drawing {
+                                        self.drawing = d;
+                                    }
+                                    self.mesh_outdated = bundle.model.is_none();
+                                    self.model = bundle.model;
+                                    self.result = bundle.result;
+                                    self.srf_result = bundle.srf_result;
+                                    self.selected_stage = self
+                                        .result
+                                        .as_ref()
+                                        .map(|x| x.stages.len().saturating_sub(1))
+                                        .unwrap_or(0);
+                                    self.mode = if self.model.is_some() {
+                                        WorkspaceMode::MeshAndResults
+                                    } else {
+                                        WorkspaceMode::Cad
+                                    };
+                                    self.need_fit = true;
+                                    self.status_text = format!("Opened {}", path.display());
+                                }
+                                Err(e) => self.status_text = format!("Open failed: {e}"),
+                            }
+                        }
+                    }
+                    let can_save_proj = !self.solving
+                        && (!self.drawing.regions.is_empty() || self.model.is_some());
+                    if ui
+                        .add_enabled(can_save_proj, egui::Button::new("Save Project (.tlproj)..."))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("TensoLyth Project", &["tlproj"])
+                            .save_file()
+                        {
+                            let bundle = ProjectBundle {
+                                schema_version: TLPROJ_SCHEMA_VERSION,
+                                drawing: Some(self.drawing.clone()),
+                                model: self.model.clone(),
+                                result: if self.mesh_outdated {
+                                    None
+                                } else {
+                                    self.result.clone()
+                                },
+                                srf_result: if self.mesh_outdated {
+                                    None
+                                } else {
+                                    self.srf_result.clone()
+                                },
+                            };
+                            match save_project_bundle(&path, &bundle) {
+                                Ok(()) => self.status_text = format!("Saved {}", path.display()),
+                                Err(e) => self.status_text = format!("Save failed: {e}"),
+                            }
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Import DXF...").clicked() {
+                        ui.close_menu();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("DXF", &["dxf"])
+                            .pick_file()
+                        {
+                            match import_dxf(&path, 1.0) {
+                                Ok(d) => {
+                                    self.commit_drawing_edit();
+                                    self.drawing = d;
+                                    self.mode = WorkspaceMode::Cad;
+                                    self.need_fit = true;
+                                    self.status_text = format!("Imported DXF {}", path.display());
+                                }
+                                Err(e) => self.status_text = format!("DXF import failed: {e}"),
+                            }
+                        }
+                    }
+                    if ui.button("Export DXF...").clicked() {
+                        ui.close_menu();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("DXF", &["dxf"])
+                            .save_file()
+                        {
+                            match export_dxf(&path, &self.drawing) {
+                                Ok(()) => self.status_text = format!("Exported DXF {}", path.display()),
+                                Err(e) => self.status_text = format!("DXF export failed: {e}"),
+                            }
+                        }
+                    }
+                    ui.separator();
+                    let can_export =
+                        self.model.is_some() && self.result.is_some() && !self.mesh_outdated;
+                    if ui
+                        .add_enabled(can_export, egui::Button::new("Export VTU (ParaView)..."))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        if let (Some(ref m), Some(ref r), Some(path)) = (
+                            &self.model,
+                            &self.result,
+                            rfd::FileDialog::new().add_filter("VTU", &["vtu"]).save_file(),
+                        ) {
+                            if let Some(st) = r.stages.get(self.selected_stage) {
+                                let _ = export_vtu(&path, &m.mesh, st);
+                            }
+                        }
+                    }
+                    if ui
+                        .add_enabled(can_export, egui::Button::new("Export Nodes CSV..."))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        if let (Some(ref m), Some(ref r), Some(path)) = (
+                            &self.model,
+                            &self.result,
+                            rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file(),
+                        ) {
+                            if let Some(st) = r.stages.get(self.selected_stage) {
+                                let _ = export_nodes_csv(&path, &m.mesh, st);
+                            }
+                        }
+                    }
+                    if ui
+                        .add_enabled(can_export, egui::Button::new("Export Beams CSV..."))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        if let (Some(ref r), Some(path)) = (
+                            &self.result,
+                            rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file(),
+                        ) {
+                            if let Some(st) = r.stages.get(self.selected_stage) {
+                                let _ = export_beams_csv(&path, st);
+                            }
+                        }
+                    }
+                    if ui
+                        .add_enabled(can_export, egui::Button::new("Export HTML Report..."))
+                        .clicked()
+                    {
+                        ui.close_menu();
+                        if let (Some(ref m), Some(ref r), Some(path)) = (
+                            &self.model,
+                            &self.result,
+                            rfd::FileDialog::new().add_filter("HTML", &["html"]).save_file(),
+                        ) {
+                            let _ = export_html_report(&path, m, r);
+                        }
+                    }
+                });
+
+                ui.menu_button("Examples", |ui| {
+                    for ex in tensolyth_examples::EXAMPLES {
+                        if ui
+                            .add_enabled(!self.solving, egui::Button::new(ex.title))
+                            .on_hover_text(ex.description)
+                            .clicked()
+                        {
+                            ui.close_menu();
+                            match (ex.build)() {
+                                Ok(m) => {
+                                    self.post_cache.clear_all();
+                                    self.model = Some(m);
+                                    self.invalidate_results();
+                                    self.mesh_outdated = false;
+                                    self.mode = WorkspaceMode::MeshAndResults;
+                                    self.active_step = WorkflowStep::Solve;
+                                    self.need_fit = true;
+                                    self.status_text = format!("Loaded: {}", ex.title);
+                                    self.solve_log.push(self.status_text.clone());
+                                }
+                                Err(e) => self.status_text = format!("Example error: {e}"),
+                            }
+                        }
+                    }
+                });
+
+                ui.menu_button("Model", |ui| {
+                    if ui.button("NATM / Circular Tunnel Designer").clicked() {
+                        self.cad.show_tunnel_designer = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Composite Lining Designer").clicked() {
+                        self.cad.show_lining_designer = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Material Library & Regions").clicked() {
+                        self.editors.show_materials = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Stage Manager & Solver Settings").clicked() {
+                        self.editors.show_stages = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Boundary Fixities").clicked() {
+                        self.editors.show_boundaries = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Structure & Interface Properties").clicked() {
+                        self.editors.show_structures = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Project Properties...").clicked() {
+                        self.editors.show_project_props = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Mesh Quality Diagnostics").clicked() {
+                        self.results_win.show_mesh_quality = true;
+                        ui.close_menu();
+                    }
+                });
+
+                ui.menu_button("Results", |ui| {
+                    if ui.button("Interpret Window (Stage Playback & Node Query)").clicked() {
+                        self.results_win.show_interpret = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Query Line Profile (Multi-Stage)").clicked() {
+                        self.results_win.show_query = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Structural Forces (N-V-M Charts)").clicked() {
+                        self.results_win.show_structures = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Contact Results, Resultants & History").clicked() {
+                        self.results_win.show_contact = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Force Balance & Equilibrium Audit").clicked() {
+                        self.results_win.show_balance_audit = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("1D Terzaghi Consolidation").clicked() {
+                        self.show_consolidation_win = true;
+                        ui.close_menu();
+                    }
+                });
+            });
+
+            ui.separator();
+            let wf_status = self.workflow_status();
+            if let Some(clicked) = show_workflow_bar(ui, self.active_step, &wf_status) {
+                self.active_step = clicked;
+                match clicked {
+                    WorkflowStep::Geometry => {
+                        self.mode = WorkspaceMode::Cad;
+                        self.cad.tool = CadTool::DrawPolygon;
+                        self.need_fit = true;
+                    }
+                    WorkflowStep::Supports => {
+                        self.mode = WorkspaceMode::Cad;
+                        self.cad.tool = CadTool::DrawLiner;
+                    }
+                    WorkflowStep::FixityLoad => {
+                        self.editors.show_boundaries = true;
+                    }
+                    WorkflowStep::Mesh => {
+                        self.generate_mesh_from_cad();
+                    }
+                    WorkflowStep::Materials => {
+                        self.editors.show_materials = true;
+                    }
+                    WorkflowStep::Stages => {
+                        self.editors.show_stages = true;
+                    }
+                    WorkflowStep::Solve => {
+                        self.start_solve(ctx);
+                    }
+                    WorkflowStep::Results => {
+                        self.mode = WorkspaceMode::MeshAndResults;
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.weak(wf_status.next_hint());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Fit View").clicked() {
+                        self.need_fit = true;
+                    }
+                    if self.solving {
+                        if ui.button("Cancel Solve").clicked() {
+                            self.cancel_flag.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        let can_solve =
+                            self.model.is_some() || !self.drawing.regions.is_empty();
+                        if ui
+                            .add_enabled(can_solve, egui::Button::new("Run SRF"))
+                            .clicked()
+                        {
+                            self.start_srf(ctx);
+                        }
+                        if ui
+                            .add_enabled(can_solve, egui::Button::new("Solve"))
+                            .clicked()
+                        {
+                            self.start_solve(ctx);
+                        }
+                    }
+                    if ui
+                        .add_enabled(!self.solving, egui::Button::new("Mesh T6"))
+                        .clicked()
+                    {
+                        self.generate_mesh_from_cad();
+                    }
+                });
+            });
+        });
+
+        // Left Project & Display / CAD Explorer Dock.
+        egui::SidePanel::left("project_panel")
+            .default_width(265.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(self.mode == WorkspaceMode::Cad, "CAD Modeler")
+                        .clicked()
+                    {
+                        self.mode = WorkspaceMode::Cad;
+                        self.need_fit = true;
+                    }
+                    if ui
+                        .selectable_label(self.mode == WorkspaceMode::MeshAndResults, "Mesh & Results")
+                        .clicked()
+                    {
+                        self.mode = WorkspaceMode::MeshAndResults;
+                        self.need_fit = true;
+                    }
+                });
+                ui.separator();
+
+                if self.mode == WorkspaceMode::Cad {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("Undo"))
+                            .clicked()
+                        {
+                            self.undo_drawing();
+                        }
+                        if ui
+                            .add_enabled(!self.redo_stack.is_empty(), egui::Button::new("Redo"))
+                            .clicked()
+                        {
+                            self.redo_drawing();
+                        }
+                        if !self.cad.draft_pts.is_empty() && ui.button("Finish").clicked() {
+                            self.commit_drawing_edit();
+                            self.cad.finish_draft(&mut self.drawing);
+                        }
+                    });
+                    ui.separator();
+                    ui.strong("Drafting Tool");
+                    for tool in [
+                        CadTool::SelectDrag,
+                        CadTool::DrawPolygon,
+                        CadTool::DrawVoid,
+                        CadTool::DrawLiner,
+                        CadTool::DrawPile,
+                        CadTool::DrawSplitLine,
+                        CadTool::DrawBolt,
+                        CadTool::DrawBoltPattern,
+                        CadTool::PlaceRefinementZone,
+                    ] {
+                        ui.selectable_value(&mut self.cad.tool, tool, tool.label());
+                    }
+                    if self.cad.tool == CadTool::DrawBoltPattern {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.cad.pattern_bolt_len).prefix("L: "));
+                            ui.add(egui::DragValue::new(&mut self.cad.pattern_bolt_spacing).prefix("s: "));
+                        });
+                        ui.checkbox(&mut self.cad.pattern_flip_side, "Flip bolt normal side");
+                    }
+                    if self.cad.tool == CadTool::PlaceRefinementZone {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.cad.ref_zone_radius).prefix("R: "));
+                            ui.add(egui::DragValue::new(&mut self.cad.ref_zone_h).prefix("h: "));
+                        });
+                    }
+                    ui.separator();
+                    ui.label("CLI Coord (x,y | @dx,dy | @L<deg):");
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.cad.cli_input)
+                                .desired_width(170.0),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            || ui.button("Go").clicked()
+                        {
+                            let pre = self.drawing.clone();
+                            if self.cad.submit_cli(&mut self.drawing) {
+                                self.record_undo_snapshot(pre);
+                            }
+                        }
+                    });
+                    if !self.cad.cli_error.is_empty() {
+                        ui.colored_label(egui::Color32::LIGHT_RED, &self.cad.cli_error);
+                    }
+                    ui.separator();
+                    ui.add(
+                        egui::DragValue::new(&mut self.drawing.mesh_size)
+                            .prefix("Global Mesh h [m]: ")
+                            .speed(0.1)
+                            .range(0.05..=20.0),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("NATM Tunnel...").clicked() {
+                            self.cad.show_tunnel_designer = true;
+                        }
+                        if ui.button("Lining...").clicked() {
+                            self.cad.show_lining_designer = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("+ Quick Slope").clicked() {
+                            self.commit_drawing_edit();
+                            let id = self.drawing.next_region_id();
+                            self.drawing.add_polygon(
+                                format!("slope_{id}"),
+                                id,
+                                vec![
+                                    [0.0, 0.0],
+                                    [40.0, 0.0],
+                                    [40.0, 14.0],
+                                    [26.0, 14.0],
+                                    [10.0, 5.0],
+                                    [0.0, 5.0],
+                                ],
+                                false,
+                            );
+                            self.need_fit = true;
+                        }
+                        if ui.button("Save CAD...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
+                                .save_file()
+                            {
+                                if let Ok(txt) = serde_json::to_string_pretty(&self.drawing) {
+                                    let _ = std::fs::write(&path, txt);
+                                    self.status_text = format!("Saved CAD {}", path.display());
+                                }
+                            }
+                        }
+                        if ui.button("Load CAD...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
+                                .pick_file()
+                            {
+                                if let Ok(txt) = std::fs::read_to_string(&path) {
+                                    if let Ok(d) = serde_json::from_str::<Drawing>(&txt) {
+                                        self.commit_drawing_edit();
+                                        self.drawing = d;
+                                        self.need_fit = true;
+                                        self.status_text = format!("Loaded CAD {}", path.display());
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.strong("Model Explorer");
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let mut del_r = None;
+                        for (i, r) in self.drawing.regions.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut r.visible, "");
+                                ui.label(format!(
+                                    "{} (R{}, {})",
+                                    r.name,
+                                    r.id,
+                                    if r.hole { "void" } else { "solid" }
+                                ));
+                                if ui.small_button("x").clicked() {
+                                    del_r = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_r {
+                            self.commit_drawing_edit();
+                            self.drawing.regions.remove(i);
+                        }
+                        let mut del_l = None;
+                        for (i, l) in self.drawing.lines.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut l.visible, "");
+                                ui.label(format!("{} ({:?})", l.name, l.kind));
+                                if ui.small_button("x").clicked() {
+                                    del_l = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_l {
+                            self.commit_drawing_edit();
+                            self.drawing.lines.remove(i);
+                        }
+                        let mut del_b = None;
+                        for (i, b) in self.drawing.bolts.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut b.visible, "");
+                                ui.label(format!("Bolt {}", b.name));
+                                if ui.small_button("x").clicked() {
+                                    del_b = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_b {
+                            self.commit_drawing_edit();
+                            self.drawing.bolts.remove(i);
+                        }
+                        let mut del_z = None;
+                        for (i, z) in self.drawing.refinement_zones.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "Refine {} (R={:.1}, h={:.2})",
+                                    z.name, z.radius, z.h_local
+                                ));
+                                if ui.small_button("x").clicked() {
+                                    del_z = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_z {
+                            self.commit_drawing_edit();
+                            self.drawing.refinement_zones.remove(i);
+                        }
+                    });
+                } else {
+                    if let Some(ref m) = self.model {
+                        ui.label(format!("Analysis: {:?}", m.analysis));
+                        ui.label(format!("Nodes: {} | Stages: {}", m.mesh.nn(), m.stages.len()));
+                    }
+                    if let Some(ref srf) = self.srf_result {
+                        ui.colored_label(
+                            egui::Color32::LIGHT_GREEN,
+                            format!("Accepted SRF = {:.4}", srf.factor),
+                        );
+                    }
+                    ui.separator();
+                    ui.strong("Display Options");
+                    let fields = [
+                        ScalarField::DispMag,
+                        ScalarField::Ux,
+                        ScalarField::Uy,
+                        ScalarField::Sxx,
+                        ScalarField::Syy,
+                        ScalarField::Szz,
+                        ScalarField::Txy,
+                        ScalarField::S1,
+                        ScalarField::S3,
+                        ScalarField::VonMises,
+                        ScalarField::EpsP,
+                        ScalarField::Pore,
+                        ScalarField::ExcessPore,
+                        ScalarField::Head,
+                    ];
+                    egui::ComboBox::from_id_salt("field_combo")
+                        .selected_text(self.selected_field.label())
+                        .show_ui(ui, |ui| {
+                            for f in fields {
+                                ui.selectable_value(&mut self.selected_field, f, f.label());
+                            }
+                        });
+                    ui.add(egui::Slider::new(&mut self.deform_scale, 0.0..=500.0).text("Deform x"));
+                    ui.horizontal(|ui| {
+                        ui.label("Diagram:");
+                        egui::ComboBox::from_id_salt("diag_combo")
+                            .selected_text(self.results_win.diagram_kind.label())
+                            .show_ui(ui, |ui| {
+                                for d in [
+                                    DiagramKind::None,
+                                    DiagramKind::AxialN,
+                                    DiagramKind::ShearV,
+                                    DiagramKind::MomentM,
+                                ] {
+                                    ui.selectable_value(&mut self.results_win.diagram_kind, d, d.label());
+                                }
+                            });
+                    });
+                    if self.results_win.diagram_kind != DiagramKind::None {
+                        ui.add(
+                            egui::Slider::new(&mut self.results_win.diagram_scale, 0.0001..=0.2)
+                                .logarithmic(true)
+                                .text("Diag x"),
+                        );
+                    }
+                    ui.checkbox(&mut self.show_mesh_edges, "Show mesh edges");
+                    ui.checkbox(&mut self.show_plastic_pts, "Show plastic GPs");
+                    ui.checkbox(&mut self.results_win.show_bc_overlays, "Show fixities & loads");
+                    ui.checkbox(
+                        &mut self.results_win.show_principal_arrows,
+                        "Principal stress arrows",
+                    );
+
+                    if let Some(ref res) = self.result {
+                        ui.separator();
+                        ui.strong("Stages");
+                        for (i, st) in res.stages.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut self.selected_stage,
+                                i,
+                                format!("{}. {}", i + 1, st.name),
+                            );
+                        }
+                    }
+                }
+            });
+
+        // Bottom Stage Tabs (RS2-style) + Status Bar + Drafting Aids + Log.
+        egui::TopBottomPanel::bottom("status_bar")
+            .resizable(true)
+            .default_height(88.0)
+            .show(ctx, |ui| {
+                if let Some(ref res) = self.result {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("Stages:");
+                        for (i, st) in res.stages.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut self.selected_stage,
+                                i,
+                                format!("{}. {}", i + 1, st.name),
+                            );
+                        }
+                    });
+                    ui.separator();
+                }
+                ui.horizontal(|ui| {
+                    ui.strong(&self.status_text);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.toggle_value(&mut self.cad.osnap, "OSNAP");
+                        ui.toggle_value(&mut self.cad.ortho, "ORTHO");
+                        ui.toggle_value(&mut self.cad.snap, "SNAP");
+                        ui.toggle_value(&mut self.cad.grid, "GRID");
+                        ui.add(
+                            egui::DragValue::new(&mut self.cad.grid_step)
+                                .prefix("Grid: ")
+                                .speed(0.1)
+                                .range(0.1..=10.0),
+                        );
+                    });
+                });
+                egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    for line in &self.solve_log {
+                        ui.monospace(line);
+                    }
+                });
+            });
+
+        // Central Interactive Canvas.
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+            if self.need_fit {
+                self.fit_bounds(rect);
+            }
+
+            // Middle-button or Shift+Drag or Select-mode background drag pans the camera.
+            let pan_drag = response.dragged_by(egui::PointerButton::Middle)
+                || (response.dragged_by(egui::PointerButton::Primary)
+                    && (self.mode == WorkspaceMode::MeshAndResults
+                        || (self.cad.tool == CadTool::SelectDrag
+                            && self.cad.dragging_vertex.is_none())));
+            if pan_drag {
+                let delta = response.drag_delta();
+                self.view_center[0] -= (delta.x as f64) / self.view_scale;
+                self.view_center[1] += (delta.y as f64) / self.view_scale;
+            }
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.0 && response.hovered() {
+                let anchor_pos = response.hover_pos().unwrap_or_else(|| rect.center());
+                let w_before = self.screen_to_world(rect, anchor_pos);
+                let factor = (1.0 + scroll as f64 * 0.002).clamp(0.5, 2.0);
+                self.view_scale = (self.view_scale * factor).clamp(1e-3, 1e6);
+                let w_after = self.screen_to_world(rect, anchor_pos);
+                self.view_center[0] += w_before[0] - w_after[0];
+                self.view_center[1] += w_before[1] - w_after[1];
+            }
+
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 22, 28));
+
+            // Background grid in CAD mode.
+            if self.mode == WorkspaceMode::Cad && self.cad.grid && self.cad.grid_step > 0.0 {
+                let w_min = self.screen_to_world(rect, rect.left_bottom());
+                let w_max = self.screen_to_world(rect, rect.right_top());
+                let step = self.cad.grid_step;
+                let gx0 = (w_min[0] / step).floor() as i64;
+                let gx1 = (w_max[0] / step).ceil() as i64;
+                let gy0 = (w_min[1] / step).floor() as i64;
+                let gy1 = (w_max[1] / step).ceil() as i64;
+                if (gx1 - gx0) < 120 && (gy1 - gy0) < 120 {
+                    let gcol = egui::Color32::from_rgba_unmultiplied(60, 72, 90, 80);
+                    for gx in gx0..=gx1 {
+                        let x = gx as f64 * step;
+                        painter.line_segment(
+                            [
+                                self.world_to_screen(rect, [x, w_min[1]]),
+                                self.world_to_screen(rect, [x, w_max[1]]),
+                            ],
+                            egui::Stroke::new(0.5_f32, gcol),
+                        );
+                    }
+                    for gy in gy0..=gy1 {
+                        let y = gy as f64 * step;
+                        painter.line_segment(
+                            [
+                                self.world_to_screen(rect, [w_min[0], y]),
+                                self.world_to_screen(rect, [w_max[0], y]),
+                            ],
+                            egui::Stroke::new(0.5_f32, gcol),
+                        );
+                    }
+                }
+            }
+
+            if self.mode == WorkspaceMode::Cad {
+                // Interactive CAD mouse actions.
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let raw = self.screen_to_world(rect, pos);
+                    let snapped = self.cad.snap_point(raw, &self.drawing, self.view_scale);
+                    if self.cad.tool == CadTool::SelectDrag {
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            let tol = 10.0 / self.view_scale.max(1e-3);
+                            let mut hit = None;
+                            'outer: for (ri, r) in self.drawing.regions.iter().enumerate() {
+                                for (vi, &v) in r.vertices.iter().enumerate() {
+                                    if (v[0] - raw[0]).hypot(v[1] - raw[1]) <= tol {
+                                        hit = Some((ri, vi));
+                                        break 'outer;
+                                    }
+                                }
+                            }
+                            if let Some(h) = hit {
+                                self.commit_drawing_edit();
+                                self.cad.dragging_vertex = Some(h);
+                            }
+                        } else if response.dragged_by(egui::PointerButton::Primary) {
+                            if let Some((ri, vi)) = self.cad.dragging_vertex {
+                                if let Some(r) = self.drawing.regions.get_mut(ri) {
+                                    if let Some(v) = r.vertices.get_mut(vi) {
+                                        *v = snapped;
+                                    }
+                                }
+                            }
+                        } else if response.drag_stopped() {
+                            self.cad.dragging_vertex = None;
+                        }
+                    } else if response.clicked_by(egui::PointerButton::Primary) && !self.solving {
+                        let pre = self.drawing.clone();
+                        if self.cad.push_point(snapped, &mut self.drawing) {
+                            self.record_undo_snapshot(pre);
+                        }
+                    } else if response.clicked_by(egui::PointerButton::Secondary)
+                        && !self.cad.draft_pts.is_empty()
+                    {
+                        self.commit_drawing_edit();
+                        self.cad.finish_draft(&mut self.drawing);
+                    }
+                }
+
+                // Render CAD regions, lines, bolts, refinement zones, and live draft preview.
+                for r in &self.drawing.regions {
+                    if !r.visible || r.vertices.len() < 3 {
+                        continue;
+                    }
+                    let pts: Vec<egui::Pos2> = r
+                        .vertices
+                        .iter()
+                        .map(|&p| self.world_to_screen(rect, p))
+                        .collect();
+                    let stroke_col = if r.hole {
+                        egui::Color32::LIGHT_RED
+                    } else {
+                        egui::Color32::LIGHT_BLUE
+                    };
+                    painter.add(egui::Shape::closed_line(
+                        pts.clone(),
+                        egui::Stroke::new(2.0_f32, stroke_col),
+                    ));
+                    for pt in pts {
+                        painter.circle_filled(pt, 3.0_f32, egui::Color32::WHITE);
+                    }
+                }
+                for l in &self.drawing.lines {
+                    if !l.visible || l.vertices.len() < 2 {
+                        continue;
+                    }
+                    let pts: Vec<egui::Pos2> = l
+                        .vertices
+                        .iter()
+                        .map(|&p| self.world_to_screen(rect, p))
+                        .collect();
+                    painter.add(egui::Shape::line(
+                        pts,
+                        egui::Stroke::new(2.5_f32, egui::Color32::YELLOW),
+                    ));
+                }
+                for b in &self.drawing.bolts {
+                    if !b.visible {
+                        continue;
+                    }
+                    painter.line_segment(
+                        [
+                            self.world_to_screen(rect, b.head),
+                            self.world_to_screen(rect, b.anchor),
+                        ],
+                        egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(120, 240, 140)),
+                    );
+                }
+                for z in &self.drawing.refinement_zones {
+                    let c = self.world_to_screen(rect, z.center);
+                    let r_px = (z.radius * self.view_scale) as f32;
+                    painter.circle_stroke(
+                        c,
+                        r_px,
+                        egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(200, 130, 255)),
+                    );
+                }
+                if !self.cad.draft_pts.is_empty() {
+                    let mut pts: Vec<egui::Pos2> = self
+                        .cad
+                        .draft_pts
+                        .iter()
+                        .map(|&p| self.world_to_screen(rect, p))
+                        .collect();
+                    if let Some(hp) = response.hover_pos() {
+                        let s = self.cad.snap_point(
+                            self.screen_to_world(rect, hp),
+                            &self.drawing,
+                            self.view_scale,
+                        );
+                        pts.push(self.world_to_screen(rect, s));
+                    }
+                    painter.add(egui::Shape::line(
+                        pts,
+                        egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(255, 190, 80)),
+                    ));
+                }
+            } else if let Some(ref model) = self.model {
+                // Interactive Query Line picking on the Results canvas.
+                if self.results_win.picking_query_line && response.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let w = self.screen_to_world(rect, pos);
+                        if let Some(first) = self.results_win.query_pick_first.take() {
+                            self.results_win.query_start = first;
+                            self.results_win.query_end = w;
+                            self.results_win.picking_query_line = false;
+                            self.results_win.show_query = true;
+                        } else {
+                            self.results_win.query_pick_first = Some(w);
+                        }
+                    }
+                } else if response.double_clicked() {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let w = self.screen_to_world(rect, pos);
+                        if let Some((nid, _)) = model.mesh.coords.iter().enumerate().min_by(|(_, a), (_, b)| {
+                            (a[0] - w[0])
+                                .hypot(a[1] - w[1])
+                                .total_cmp(&(b[0] - w[0]).hypot(b[1] - w[1]))
+                        }) {
+                            self.results_win.queried_node = Some(nid);
+                            self.results_win.show_interpret = true;
+                        }
+                    }
+                }
+
+                let stage_opt = self
+                    .result
+                    .as_ref()
+                    .and_then(|r| r.stages.get(self.selected_stage));
+
+                if let Some(st) = stage_opt {
+                    let cache_hit = self
+                        .post_cache
+                        .scalar_field
+                        .as_ref()
+                        .is_some_and(|(si, f, _, _)| *si == self.selected_stage && *f == self.selected_field);
+                    if !cache_hit {
+                        let v = match self.selected_field {
+                            ScalarField::Sxx
+                            | ScalarField::Syy
+                            | ScalarField::Szz
+                            | ScalarField::Txy
+                            | ScalarField::S1
+                            | ScalarField::S3
+                            | ScalarField::VonMises => {
+                                let sigs = self
+                                    .post_cache
+                                    .spr_by_stage
+                                    .entry(self.selected_stage)
+                                    .or_insert_with(|| spr_stress(&model.mesh, st));
+                                sigs.iter()
+                                    .map(|s| {
+                                        if !s[0].is_finite() {
+                                            return f64::NAN;
+                                        }
+                                        match self.selected_field {
+                                            ScalarField::Sxx => s[0],
+                                            ScalarField::Syy => s[1],
+                                            ScalarField::Szz => s[2],
+                                            ScalarField::Txy => s[3],
+                                            ScalarField::S1 => principal_stresses(s).s1,
+                                            ScalarField::S3 => principal_stresses(s).s3,
+                                            ScalarField::VonMises => principal_stresses(s).von_mises,
+                                            _ => f64::NAN,
+                                        }
+                                    })
+                                    .collect()
+                            }
+                            other => nodal_scalar_field(&model.mesh, st, other),
+                        };
+                        let mut lo = f64::INFINITY;
+                        let mut hi = f64::NEG_INFINITY;
+                        for &x in &v {
+                            if x.is_finite() {
+                                lo = lo.min(x);
+                                hi = hi.max(x);
+                            }
+                        }
+                        let range = if lo.is_finite() && hi > lo {
+                            (lo, hi)
+                        } else {
+                            (0.0, 1.0)
+                        };
+                        self.post_cache.scalar_field =
+                            Some((self.selected_stage, self.selected_field, v, range));
+                    }
+                } else {
+                    self.post_cache.scalar_field = None;
+                }
+
+                let vals_ref = self
+                    .post_cache
+                    .scalar_field
+                    .as_ref()
+                    .map(|(_, _, v, _)| v.as_slice());
+                let (vmin, vmax) = self
+                    .post_cache
+                    .scalar_field
+                    .as_ref()
+                    .map(|(_, _, _, r)| *r)
+                    .unwrap_or((0.0, 1.0));
+
+                let node_pos = |nid: usize| -> egui::Pos2 {
+                    let mut p = model.mesh.coords[nid];
+                    if let Some(st) = stage_opt {
+                        let u = st.u[nid];
+                        if u[0].is_finite() && u[1].is_finite() {
+                            p[0] += u[0] * (self.deform_scale as f64);
+                            p[1] += u[1] * (self.deform_scale as f64);
+                        }
+                    }
+                    self.world_to_screen(rect, p)
+                };
+
+                let region_palette = [
+                    egui::Color32::from_rgb(58, 92, 126),
+                    egui::Color32::from_rgb(108, 88, 62),
+                    egui::Color32::from_rgb(66, 108, 82),
+                    egui::Color32::from_rgb(112, 74, 98),
+                    egui::Color32::from_rgb(88, 94, 118),
+                ];
+
+                for (_, b) in model.mesh.continuum_blocks() {
+                    if let Some(st) = stage_opt {
+                        if let Some(reg) = b.region {
+                            if !st.active_regions.contains(&reg) {
+                                continue;
+                            }
+                        }
+                    } else if let Some(st_cfg) = model.stages.get(self.selected_stage) {
+                        if let (Some(reg), Some(ref ar)) = (b.region, &st_cfg.active_regions) {
+                            if !ar.contains(&reg) {
+                                continue;
+                            }
+                        }
+                    }
+                    let n_corners = match b.etype {
+                        ElemType::T3 | ElemType::T6 => 3,
+                        ElemType::Q4 | ElemType::Q8 => 4,
+                        _ => continue,
+                    };
+                    let base_reg_col =
+                        region_palette[(b.region.unwrap_or(1).max(1) as usize - 1) % region_palette.len()];
+                    for e in 0..b.ne() {
+                        let el = b.elem(e);
+                        let pts: Vec<egui::Pos2> =
+                            el[..n_corners].iter().map(|&n| node_pos(n)).collect();
+                        let fill = if let Some(v) = vals_ref {
+                            let mut sum = 0.0;
+                            let mut cnt = 0usize;
+                            for &n in &el[..n_corners] {
+                                if v[n].is_finite() {
+                                    sum += v[n];
+                                    cnt += 1;
+                                }
+                            }
+                            let avg = if cnt > 0 { sum / (cnt as f64) } else { vmin };
+                            colormap_turbo((avg - vmin) / (vmax - vmin))
+                        } else {
+                            base_reg_col
+                        };
+                        let stroke = if self.show_mesh_edges {
+                            egui::Stroke::new(
+                                0.6_f32,
+                                egui::Color32::from_rgba_unmultiplied(15, 20, 25, 160),
+                            )
+                        } else {
+                            egui::Stroke::NONE
+                        };
+                        painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
+                    }
+                }
+
+                // Draw structural beams/bars/tendons.
+                for (_, b) in model.mesh.structural_blocks() {
+                    if matches!(
+                        b.etype,
+                        ElemType::Beam2 | ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3
+                    ) {
+                        for e in 0..b.ne() {
+                            let el = b.elem(e);
+                            painter.line_segment(
+                                [node_pos(el[0]), node_pos(el[1])],
+                                egui::Stroke::new(2.5_f32, egui::Color32::YELLOW),
+                            );
+                        }
+                    }
+                }
+
+                if let Some(st) = stage_opt {
+                    // Filled N-V-M structural diagrams on deformed mesh.
+                    paint_beam_diagrams(
+                        &painter,
+                        model,
+                        st,
+                        self.results_win.diagram_kind,
+                        self.results_win.diagram_scale as f64,
+                        self.deform_scale as f64,
+                        |p| self.world_to_screen(rect, p),
+                    );
+                    // In-plane principal stress arrows (on deformed mesh).
+                    if self.results_win.show_principal_arrows {
+                        paint_principal_arrows(
+                            &painter,
+                            model,
+                            st,
+                            self.deform_scale as f64,
+                            |p| self.world_to_screen(rect, p),
+                        );
+                    }
+                    // RS2-style plastic markers on deformed mesh: `X` for Shear yield, `O` for Tension/Apex yield.
+                    if self.show_plastic_pts {
+                        for (bi, b) in model.mesh.continuum_blocks() {
+                            if let Some(reg) = b.region {
+                                if !st.active_regions.contains(&reg) {
+                                    continue;
+                                }
+                            }
+                            let flags = &st.plastic[bi];
+                            if b.ne() == 0 || flags.is_empty() {
+                                continue;
+                            }
+                            let ngp = flags.len() / b.ne();
+                            let nc = if matches!(b.etype, ElemType::Q4 | ElemType::Q8) {
+                                4
+                            } else {
+                                3
+                            };
+                            for e in 0..b.ne() {
+                                let mut has_shear = false;
+                                let mut has_tension = false;
+                                for g in 0..ngp {
+                                    match flags[e * ngp + g] {
+                                        PlasticFlag::Elastic => {}
+                                        PlasticFlag::Shear => has_shear = true,
+                                        PlasticFlag::Tension | PlasticFlag::Apex => {
+                                            has_tension = true
+                                        }
+                                    }
+                                }
+                                if has_shear || has_tension {
+                                    let el = b.elem(e);
+                                    let mut sx = 0.0_f32;
+                                    let mut sy = 0.0_f32;
+                                    for &n in &el[..nc] {
+                                        let sp = node_pos(n);
+                                        sx += sp.x;
+                                        sy += sp.y;
+                                    }
+                                    let pt = egui::pos2(sx / (nc as f32), sy / (nc as f32));
+                                    if has_shear {
+                                        let d = 3.2_f32;
+                                        let st_x = egui::Stroke::new(
+                                            1.4_f32,
+                                            egui::Color32::from_rgb(255, 75, 65),
+                                        );
+                                        painter.line_segment(
+                                            [pt + egui::vec2(-d, -d), pt + egui::vec2(d, d)],
+                                            st_x,
+                                        );
+                                        painter.line_segment(
+                                            [pt + egui::vec2(-d, d), pt + egui::vec2(d, -d)],
+                                            st_x,
+                                        );
+                                    }
+                                    if has_tension {
+                                        painter.circle_stroke(
+                                            pt,
+                                            3.6_f32,
+                                            egui::Stroke::new(
+                                                1.3_f32,
+                                                egui::Color32::from_rgb(255, 120, 245),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Draw active Query Line overlay when Query window is open.
+                    if self.results_win.show_query {
+                        painter.line_segment(
+                            [
+                                self.world_to_screen(rect, self.results_win.query_start),
+                                self.world_to_screen(rect, self.results_win.query_end),
+                            ],
+                            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 80, 220)),
+                        );
+                    }
+                }
+
+                // Visual fixities & stage loads overlay (visible BOTH before and after solving!).
+                if self.results_win.show_bc_overlays {
+                    paint_bcs_and_loads(
+                        &painter,
+                        model,
+                        self.selected_stage,
+                        stage_opt,
+                        self.deform_scale as f64,
+                        |p| self.world_to_screen(rect, p),
+                    );
+                }
+
+                // Smooth vertical Turbo colorbar with numeric ticks.
+                if vals_ref.is_some() {
+                    paint_colorbar(
+                        &painter,
+                        rect,
+                        self.selected_field.label(),
+                        vmin,
+                        vmax,
+                        colormap_turbo,
+                    );
+                }
+            }
+
+            // World coordinate rulers along top & left viewport edges.
+            paint_rulers(
+                &painter,
+                rect,
+                |pos| self.screen_to_world(rect, pos),
+                |pt| self.world_to_screen(rect, pt),
+            );
+
+            if let Some(pos) = response.hover_pos() {
+                let w = self.screen_to_world(rect, pos);
+                painter.text(
+                    rect.left_bottom() + egui::vec2(8.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("x = {:.3} m, y = {:.3} m", w[0], w[1]),
+                    egui::FontId::monospace(11.0),
+                    egui::Color32::LIGHT_GRAY,
+                );
+            }
+        });
+
+        // Floating Designer & Editor Windows (locked while solving; pre-mutation CAD undo preserved!).
+        if !self.solving {
+            let pre_tunnel = self.drawing.clone();
+            if show_tunnel_designer_window(ctx, &mut self.cad, &mut self.drawing) {
+                self.record_undo_snapshot(pre_tunnel);
+                self.mode = WorkspaceMode::Cad;
+                self.need_fit = true;
+                self.status_text = "Inserted tunnel section into CAD.".into();
+            }
+            if let Some(spec) = show_lining_designer_window(ctx, &mut self.cad) {
+                if let Some(ref mut m) = self.model {
+                    m.liners.insert(spec.name.clone(), spec);
+                    self.invalidate_results();
+                    self.status_text = "Added composite lining to model.".into();
+                }
+            }
+            if let Some(ref mut m) = self.model {
+                let mut changed = false;
+                changed |= show_material_editor(ctx, &mut self.editors, m);
+                changed |= show_stage_manager(ctx, &mut self.editors, m);
+                changed |= show_boundary_editor(ctx, &mut self.editors, m);
+                changed |= show_structure_editor(ctx, &mut self.editors, m);
+                changed |= show_project_properties(ctx, &mut self.editors, m);
+                if changed {
+                    self.invalidate_results();
+                }
+            }
+        }
+
+        // Populate lazy diagnostic caches only when the respective diagnostic windows are open.
+        if self.results_win.show_mesh_quality && self.post_cache.quality.is_none() {
+            if let Some(ref m) = self.model {
+                self.post_cache.quality = Some(mesh_quality(&m.mesh));
+            }
+        }
+        if self.results_win.show_balance_audit && self.post_cache.budgets.is_none() {
+            if let (Some(ref m), Some(ref r)) = (&self.model, &self.result) {
+                self.post_cache.budgets = Some(
+                    r.stages
+                        .iter()
+                        .enumerate()
+                        .map(|(si, st)| gravity_equilibrium_budget(m, st, si))
+                        .collect(),
+                );
+            }
+        }
+        if self.results_win.show_interpret
+            && self.results_win.queried_node.is_some()
+            && !self.post_cache.spr_by_stage.contains_key(&self.selected_stage)
+        {
+            if let (Some(ref m), Some(ref r)) = (&self.model, &self.result) {
+                if let Some(st) = r.stages.get(self.selected_stage) {
+                    self.post_cache
+                        .spr_by_stage
+                        .insert(self.selected_stage, spr_stress(&m.mesh, st));
+                }
+            }
+        }
+
+        // Results & Diagnostics Windows.
+        show_query_window(
+            ctx,
+            &mut self.results_win,
+            self.model.as_ref(),
+            self.result.as_ref(),
+            self.selected_stage,
+            self.selected_field,
+        );
+        let cur_stage = self
+            .result
+            .as_ref()
+            .and_then(|r| r.stages.get(self.selected_stage));
+        show_structures_window(ctx, &mut self.results_win, self.model.as_ref(), cur_stage);
+        show_contact_window(
+            ctx,
+            &mut self.results_win,
+            self.model.as_ref(),
+            self.result.as_ref(),
+            self.selected_stage,
+        );
+        let cached_spr = self
+            .post_cache
+            .spr_by_stage
+            .get(&self.selected_stage)
+            .map(Vec::as_slice);
+        show_interpret_window(
+            ctx,
+            &mut self.results_win,
+            self.model.as_ref(),
+            self.result.as_ref(),
+            &mut self.selected_stage,
+            cached_spr,
+        );
+        show_mesh_quality_window(
+            ctx,
+            &mut self.results_win,
+            self.model.as_ref(),
+            self.post_cache.quality.as_ref(),
+        );
+        show_balance_audit_window(
+            ctx,
+            &mut self.results_win,
+            self.model.as_ref(),
+            self.result.as_ref(),
+            self.post_cache.budgets.as_deref(),
+        );
+
+        if self.show_consolidation_win {
+            egui::Window::new("1D Terzaghi Consolidation")
+                .open(&mut self.show_consolidation_win)
+                .show(ctx, |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.consol_input.thickness)
+                            .prefix("H [m]: ")
+                            .range(0.1..=200.0),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.consol_input.cv)
+                            .prefix("Cv [m2/s]: ")
+                            .speed(1e-7),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.consol_input.delta_sigma)
+                            .prefix("dSigma [kPa]: "),
+                    );
+                    if ui.button("Compute Settlement Curve").clicked() {
+                        let times: Vec<f64> = (0..=40)
+                            .map(|k| 10.0_f64.powf(2.0 + (k as f64) * 0.15))
+                            .collect();
+                        self.consol_res = run_consolidation(&self.consol_input, &times).ok();
+                    }
+                    if let Some(ref cr) = self.consol_res {
+                        ui.label(format!(
+                            "S_ult = {:.4} m, t50 = {:.1} s, t90 = {:.1} s",
+                            cr.ultimate_settlement, cr.t50, cr.t90
+                        ));
+                        let pts: PlotPoints = cr
+                            .times
+                            .iter()
+                            .zip(&cr.settlements)
+                            .map(|(&t, &s)| [t.log10(), s])
+                            .collect();
+                        Plot::new("consol_plot").height(160.0).show(ui, |plot_ui| {
+                            plot_ui.line(Line::new(pts).name("Settlement [m] vs log10(t)"));
+                        });
+                    }
+                });
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("TensoLyth — 2D Geotechnical FEA")
+            .with_inner_size([1340.0, 840.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "TensoLyth",
+        options,
+        Box::new(|_cc| Ok(Box::new(TensoLythApp::default()))),
+    )
+}

@@ -1,0 +1,14 @@
+[package]
+name = "tensolyth-cad"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth L5b parametric 2D geotechnical CAD modeler, NATM lining designer, and DXF exchange"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+tensolyth-mesh = { workspace = true }
+dxf = { workspace = true }
+serde = { workspace = true }

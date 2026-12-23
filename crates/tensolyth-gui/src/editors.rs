@@ -1,0 +1,1007 @@
+//! Full Material Library, RS2-style Stage Manager, Boundary/Load, and Structure Editors.
+
+use std::collections::BTreeSet;
+use tensolyth_core::{Analysis, Drainage};
+use tensolyth_fem::materials::hoek_brown::hb_parameters;
+use tensolyth_model::{
+    hoek_diederichs_ratio, BoltSpec, ConstitutiveParams, Displacement, DpMatch, EdgeLoad, Fixity,
+    FluxBC, GaussOrder, HeadBC, InitialStressMode, InterfaceSpec, LinerSpec, MaterialSpec, Model,
+    NonlinearMethod, Stage, StageLoad, WaterCondition,
+};
+
+pub struct EditorWindows {
+    pub show_materials: bool,
+    pub show_stages: bool,
+    pub show_boundaries: bool,
+    pub show_structures: bool,
+    pub show_project_props: bool,
+
+    pub selected_mat: String,
+    pub new_mat_name: String,
+    pub new_mat_kind: usize, // 0=Elastic, 1=MC, 2=HB, 3=MCC, 4=DP, 5=VM
+    pub disturbance_d: f64,
+
+    pub selected_stage_idx: usize,
+    pub new_stage_name: String,
+    pub new_load_edge: String,
+    pub new_load_qn: f64,
+    pub new_load_qt: f64,
+    pub piezo_y: f64,
+    pub piezo_poly_text: String,
+    pub new_head_set: String,
+    pub new_head_val: f64,
+    pub new_flux_edge: String,
+    pub new_flux_q: f64,
+    pub new_sf_set: String,
+    pub new_disp_set: String,
+    pub new_disp_ux: String,
+    pub new_disp_uy: String,
+    pub override_region: i32,
+    pub override_mat: String,
+
+    pub new_fix_set: String,
+    pub new_fix_ux: bool,
+    pub new_fix_uy: bool,
+    pub new_fix_rz: bool,
+
+    pub new_iface_name: String,
+    pub new_iface_r: f64,
+    pub new_iface_tv: f64,
+}
+
+impl Default for EditorWindows {
+    fn default() -> Self {
+        Self {
+            show_materials: false,
+            show_stages: false,
+            show_boundaries: false,
+            show_structures: false,
+            show_project_props: false,
+            selected_mat: String::new(),
+            new_mat_name: "new_soil".into(),
+            new_mat_kind: 1,
+            disturbance_d: 0.7,
+            selected_stage_idx: 0,
+            new_stage_name: "excavate".into(),
+            new_load_edge: "top".into(),
+            new_load_qn: 50.0,
+            new_load_qt: 0.0,
+            piezo_y: 5.0,
+            piezo_poly_text: "0,8; 20,4".into(),
+            new_head_set: "left".into(),
+            new_head_val: 8.0,
+            new_flux_edge: "top".into(),
+            new_flux_q: 0.0,
+            new_sf_set: "right".into(),
+            new_disp_set: "top".into(),
+            new_disp_ux: String::new(),
+            new_disp_uy: "-0.01".into(),
+            override_region: 1,
+            override_mat: String::new(),
+            new_fix_set: "bottom".into(),
+            new_fix_ux: true,
+            new_fix_uy: true,
+            new_fix_rz: false,
+            new_iface_name: "if_wall".into(),
+            new_iface_r: 0.67,
+            new_iface_tv: 0.1,
+        }
+    }
+}
+
+/// Interactive Material Editor (all 6 constitutive models + drainage + hydraulics +
+/// Hoek-Brown live preview & blast disturbance copy wizard + region material assignment).
+/// Returns `true` if model was modified.
+pub fn show_material_editor(
+    ctx: &egui::Context,
+    ed: &mut EditorWindows,
+    model: &mut Model,
+) -> bool {
+    if !ed.show_materials {
+        return false;
+    }
+    let mut modified = false;
+    let mut open = ed.show_materials;
+    egui::Window::new("Material Library & Region Assignment")
+        .open(&mut open)
+        .default_size([520.0, 440.0])
+        .show(ctx, |ui| {
+            // Add new material bar.
+            ui.horizontal(|ui| {
+                ui.label("New:");
+                ui.add(egui::TextEdit::singleline(&mut ed.new_mat_name).desired_width(110.0));
+                let kinds = [
+                    "Elastic",
+                    "Mohr-Coulomb",
+                    "Hoek-Brown",
+                    "Modified Cam-Clay",
+                    "Drucker-Prager",
+                    "Von Mises",
+                ];
+                egui::ComboBox::from_id_salt("new_mat_kind")
+                    .selected_text(kinds[ed.new_mat_kind])
+                    .show_ui(ui, |ui| {
+                        for (i, k) in kinds.iter().enumerate() {
+                            ui.selectable_value(&mut ed.new_mat_kind, i, *k);
+                        }
+                    });
+                if ui.button("Add").clicked() && !ed.new_mat_name.trim().is_empty() {
+                    let name = ed.new_mat_name.trim().to_string();
+                    let spec = match ed.new_mat_kind {
+                        0 => MaterialSpec::elastic(&name, 3e4, 0.3, 18.0),
+                        1 => MaterialSpec::mohr_coulomb(&name, 5e4, 0.3, 15.0, 28.0, 0.0, 19.0)
+                            .with_rankine_apex(true),
+                        2 => MaterialSpec::hoek_brown(&name, 2e6, 0.25, 2e4, 45.0, 10.0, 0.0, 5.0, 25.0),
+                        3 => MaterialSpec::mcc(
+                            &name,
+                            0.25,
+                            1.2,
+                            0.2,
+                            0.04,
+                            1.0,
+                            1.2,
+                            18.0,
+                            19.0,
+                            Drainage::Drained,
+                        ),
+                        4 => MaterialSpec::drucker_prager(
+                            &name,
+                            5e4,
+                            0.3,
+                            15.0,
+                            28.0,
+                            0.0,
+                            DpMatch::PlaneStrain,
+                            19.0,
+                        ),
+                        _ => MaterialSpec::von_mises(&name, 5e4, 0.3, 100.0, 0.0, 19.0),
+                    };
+                    ed.selected_mat = name.clone();
+                    model.materials.insert(name, spec);
+                    modified = true;
+                }
+            });
+            ui.separator();
+
+            // Select material to edit.
+            let names: Vec<String> = model.materials.keys().cloned().collect();
+            if !names.contains(&ed.selected_mat) {
+                ed.selected_mat = names.first().cloned().unwrap_or_default();
+            }
+            ui.horizontal(|ui| {
+                for n in &names {
+                    ui.selectable_value(&mut ed.selected_mat, n.clone(), n);
+                }
+            });
+            ui.separator();
+
+            let mut clone_hb_spec: Option<MaterialSpec> = None;
+            if let Some(mat) = model.materials.get_mut(&ed.selected_mat) {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mat.gamma_unsat)
+                                .prefix("gamma_unsat: ")
+                                .range(0.0..=50.0),
+                        )
+                        .changed()
+                    {
+                        modified = true;
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mat.gamma_sat)
+                                .prefix("gamma_sat: ")
+                                .range(0.0..=50.0),
+                        )
+                        .changed()
+                    {
+                        modified = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Drainage:");
+                    for d in [
+                        Drainage::Drained,
+                        Drainage::UndrainedA,
+                        Drainage::UndrainedB,
+                        Drainage::UndrainedC,
+                    ] {
+                        if ui.selectable_value(&mut mat.drainage, d, format!("{d:?}")).changed() {
+                            modified = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mat.k_sat[0])
+                                .prefix("kx [m/s]: ")
+                                .speed(1e-7)
+                                .range(0.0..=1.0),
+                        )
+                        .changed()
+                    {
+                        modified = true;
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mat.k_sat[1])
+                                .prefix("ky [m/s]: ")
+                                .speed(1e-7)
+                                .range(0.0..=1.0),
+                        )
+                        .changed()
+                    {
+                        modified = true;
+                    }
+                });
+                ui.separator();
+
+                match &mut mat.params {
+                    ConstitutiveParams::Elastic { e, nu } => {
+                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                    }
+                    ConstitutiveParams::MohrCoulomb {
+                        e,
+                        nu,
+                        c,
+                        phi,
+                        psi,
+                        rankine_at_apex,
+                        ..
+                    } => {
+                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                        modified |= ui.add(egui::DragValue::new(c).prefix("c [kPa]: ").range(0.0..=1e6)).changed();
+                        modified |= ui.add(egui::DragValue::new(phi).prefix("phi [deg]: ").range(0.0..=89.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=*phi)).changed();
+                        modified |= ui.checkbox(rankine_at_apex, "Rankine tension cutoff at apex").changed();
+                    }
+                    ConstitutiveParams::HoekBrown {
+                        e,
+                        nu,
+                        sigci,
+                        gsi,
+                        mi,
+                        d,
+                        psi,
+                    } => {
+                        modified |= ui.add(egui::DragValue::new(e).prefix("Erm [kPa]: ").speed(1e4)).changed();
+                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                        modified |= ui.add(egui::DragValue::new(sigci).prefix("sigci [kPa]: ").speed(500.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(gsi).prefix("GSI: ").range(1.0..=100.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(mi).prefix("mi: ").range(1.0..=40.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(d).prefix("D: ").speed(0.05).range(0.0..=1.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=45.0)).changed();
+                        let (mb, s, a) = hb_parameters(*gsi, *mi, *d);
+                        let ratio = hoek_diederichs_ratio(*gsi, *d);
+                        ui.colored_label(
+                            egui::Color32::LIGHT_BLUE,
+                            format!("Live HB: mb={mb:.3}, s={s:.5}, a={a:.3}, Erm/Ei={ratio:.3}"),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut ed.disturbance_d)
+                                    .prefix("Blast copy D: ")
+                                    .speed(0.05)
+                                    .range(0.0..=1.0),
+                            );
+                            if ui.button("Create Disturbed Copy").clicked() {
+                                if let Ok(copy) = mat.with_disturbance(ed.disturbance_d, None) {
+                                    clone_hb_spec = Some(copy);
+                                }
+                            }
+                        });
+                    }
+                    ConstitutiveParams::ModifiedCamClay {
+                        nu,
+                        m,
+                        lam,
+                        kappa,
+                        e0,
+                        ocr,
+                        ..
+                    } => {
+                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                        modified |= ui.add(egui::DragValue::new(m).prefix("M: ").speed(0.05).range(0.1..=3.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(lam).prefix("lambda: ").speed(0.01).range(0.01..=1.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(kappa).prefix("kappa: ").speed(0.005).range(0.001..=*lam)).changed();
+                        modified |= ui.add(egui::DragValue::new(e0).prefix("e0: ").speed(0.05).range(0.1..=5.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(ocr).prefix("OCR: ").speed(0.1).range(1.0..=20.0)).changed();
+                    }
+                    ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, .. } => {
+                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                        modified |= ui.add(egui::DragValue::new(c).prefix("c [kPa]: ").range(0.0..=1e6)).changed();
+                        modified |= ui.add(egui::DragValue::new(phi).prefix("phi [deg]: ").range(0.0..=89.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=*phi)).changed();
+                    }
+                    ConstitutiveParams::VonMises { e, nu, sy, h } => {
+                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
+                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                        modified |= ui.add(egui::DragValue::new(sy).prefix("sy [kPa]: ").range(1.0..=1e6)).changed();
+                        modified |= ui.add(egui::DragValue::new(h).prefix("H [kPa]: ").speed(100.0)).changed();
+                    }
+                }
+            }
+            if let Some(copy) = clone_hb_spec {
+                let n = copy.name.clone();
+                model.materials.insert(n.clone(), copy);
+                ed.selected_mat = n;
+                modified = true;
+            }
+
+            ui.separator();
+            ui.strong("Region Material Assignment");
+            let mat_names: Vec<String> = model.materials.keys().cloned().collect();
+            for r in model.mesh.regions() {
+                let current = model
+                    .region_material
+                    .entry(r)
+                    .or_insert_with(|| mat_names.first().cloned().unwrap_or_default());
+                ui.horizontal(|ui| {
+                    ui.label(format!("Region {r}:"));
+                    egui::ComboBox::from_id_salt(format!("reg_mat_{r}"))
+                        .selected_text(current.as_str())
+                        .show_ui(ui, |ui| {
+                            for mn in &mat_names {
+                                if ui.selectable_value(current, mn.clone(), mn).changed() {
+                                    modified = true;
+                                }
+                            }
+                        });
+                });
+            }
+        });
+    ed.show_materials = open;
+    modified
+}
+
+/// RS2-style Stage Manager (initial stress + ordered stages with timeline, region excavation,
+/// support activation, load_split, seismic kh/kv, piezo water, loads, and solver settings).
+pub fn show_stage_manager(
+    ctx: &egui::Context,
+    ed: &mut EditorWindows,
+    model: &mut Model,
+) -> bool {
+    if !ed.show_stages {
+        return false;
+    }
+    let mut modified = false;
+    let mut open = ed.show_stages;
+    let all_regions = model.mesh.regions();
+    let all_structs: Vec<String> = model
+        .mesh
+        .structural_blocks()
+        .filter_map(|(_, b)| b.tag.clone())
+        .collect();
+    let edge_sets: Vec<String> = model.mesh.edge_sets.keys().cloned().collect();
+    let node_sets: Vec<String> = model.mesh.node_sets.keys().cloned().collect();
+    let mat_names: Vec<String> = model.materials.keys().cloned().collect();
+    if ed.override_mat.is_empty() {
+        ed.override_mat = mat_names.first().cloned().unwrap_or_default();
+    }
+
+    egui::Window::new("Stage Manager & Solver Settings")
+        .open(&mut open)
+        .default_size([560.0, 480.0])
+        .show(ctx, |ui| {
+            // Initial Stress section.
+            ui.strong("Initial Stress State");
+            ui.horizontal(|ui| {
+                for mode in [
+                    InitialStressMode::Gravity,
+                    InitialStressMode::K0Field,
+                    InitialStressMode::Field,
+                    InitialStressMode::None,
+                ] {
+                    if ui
+                        .selectable_value(&mut model.initial.mode, mode, format!("{mode:?}"))
+                        .changed()
+                    {
+                        // FIX (GUI #5): reset `gravity` cleanly when switching away from Field.
+                        if mode != InitialStressMode::Field {
+                            model.initial.gravity = false;
+                        }
+                        if mode == InitialStressMode::Field && model.initial.field.is_none() {
+                            model.initial.field = Some([-100.0, -100.0, -100.0, 0.0]);
+                        }
+                        modified = true;
+                    }
+                }
+            });
+            ui.separator();
+
+            // Stage timeline strip.
+            ui.horizontal_wrapped(|ui| {
+                for (i, st) in model.stages.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut ed.selected_stage_idx,
+                        i,
+                        format!("{}. {}", i + 1, st.name),
+                    );
+                }
+                ui.add(egui::TextEdit::singleline(&mut ed.new_stage_name).desired_width(90.0));
+                if ui.button("+ Add Stage").clicked() {
+                    let mut st = Stage::new(if ed.new_stage_name.trim().is_empty() {
+                        format!("stage_{}", model.stages.len() + 1)
+                    } else {
+                        ed.new_stage_name.trim().to_string()
+                    });
+                    // Forward-propagate active regions & structures from previous stage.
+                    if let Some(prev) = model.stages.last() {
+                        st.active_regions = prev.active_regions.clone();
+                        st.active_structures = prev.active_structures.clone();
+                    }
+                    model.stages.push(st);
+                    ed.selected_stage_idx = model.stages.len() - 1;
+                    modified = true;
+                }
+            });
+            ui.separator();
+
+            if ed.selected_stage_idx >= model.stages.len() && !model.stages.is_empty() {
+                ed.selected_stage_idx = model.stages.len() - 1;
+            }
+            if let Some(st) = model.stages.get_mut(ed.selected_stage_idx) {
+                ui.horizontal(|ui| {
+                    ui.label("Stage Name:");
+                    modified |= ui.text_edit_singleline(&mut st.name).changed();
+                    modified |= ui
+                        .add(
+                            egui::DragValue::new(&mut st.load_split)
+                                .prefix("load_split: ")
+                                .speed(0.05)
+                                .range(0.05..=1.0),
+                        )
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    modified |= ui.checkbox(&mut st.reset_displacements, "Reset disp").changed();
+                    modified |= ui.checkbox(&mut st.drained, "Drained (consolidate)").changed();
+                    modified |= ui
+                        .add(
+                            egui::DragValue::new(&mut st.seismic_kh)
+                                .prefix("kh: ")
+                                .speed(0.01)
+                                .range(-1.0..=1.0),
+                        )
+                        .changed();
+                    modified |= ui
+                        .add(
+                            egui::DragValue::new(&mut st.seismic_kv)
+                                .prefix("kv: ")
+                                .speed(0.01)
+                                .range(-1.0..=1.0),
+                        )
+                        .changed();
+                });
+
+                // Active continuum regions (excavation toggles).
+                ui.label("Active Regions (uncheck to excavate):");
+                let active_set = st
+                    .active_regions
+                    .get_or_insert_with(|| all_regions.iter().copied().collect::<BTreeSet<_>>());
+                ui.horizontal_wrapped(|ui| {
+                    for &r in &all_regions {
+                        let mut on = active_set.contains(&r);
+                        if ui.checkbox(&mut on, format!("R{r}")).changed() {
+                            if on {
+                                active_set.insert(r);
+                            } else {
+                                active_set.remove(&r);
+                            }
+                            modified = true;
+                        }
+                    }
+                });
+
+                // Active structures.
+                if !all_structs.is_empty() {
+                    ui.label("Active Structures:");
+                    ui.horizontal_wrapped(|ui| {
+                        for tag in &all_structs {
+                            let mut on = st.active_structures.contains(tag);
+                            if ui.checkbox(&mut on, tag).changed() {
+                                if on {
+                                    st.active_structures.insert(tag.clone());
+                                } else {
+                                    st.active_structures.remove(tag);
+                                }
+                                modified = true;
+                            }
+                        }
+                    });
+                }
+
+                // Water (Dry / Piezo line / Seepage).
+                ui.horizontal(|ui| {
+                    let is_dry = matches!(st.water, WaterCondition::None);
+                    if ui.selectable_label(is_dry, "Dry").clicked() && !is_dry {
+                        st.water = WaterCondition::None;
+                        modified = true;
+                    }
+                    ui.add(egui::DragValue::new(&mut ed.piezo_y).prefix("Water y [m]: "));
+                    if ui.button("Set Piezo").clicked() {
+                        if let Ok(w) = WaterCondition::piezo(vec![[0.0, ed.piezo_y]]) {
+                            st.water = w;
+                            modified = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Piezo Poly (x,y; ...):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.piezo_poly_text).desired_width(140.0),
+                    );
+                    if ui.button("Apply Poly").clicked() {
+                        let pts: Vec<[f64; 2]> = ed
+                            .piezo_poly_text
+                            .split(';')
+                            .filter_map(|tok| {
+                                let (xs, ys) = tok.trim().split_once(',')?;
+                                Some([xs.trim().parse().ok()?, ys.trim().parse().ok()?])
+                            })
+                            .collect();
+                        if let Ok(w) = WaterCondition::piezo(pts) {
+                            st.water = w;
+                            modified = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Seepage Head:");
+                    egui::ComboBox::from_id_salt("seep_head_ns")
+                        .selected_text(&ed.new_head_set)
+                        .show_ui(ui, |ui| {
+                            for ns in &node_sets {
+                                ui.selectable_value(&mut ed.new_head_set, ns.clone(), ns);
+                            }
+                        });
+                    ui.add(egui::DragValue::new(&mut ed.new_head_val).prefix("h: "));
+                    if ui.button("+ Head").clicked() && node_sets.contains(&ed.new_head_set) {
+                        let bc = HeadBC {
+                            node_set: ed.new_head_set.clone(),
+                            head: ed.new_head_val,
+                        };
+                        match &mut st.water {
+                            WaterCondition::Seepage { head_bcs, .. } => head_bcs.push(bc),
+                            _ => {
+                                st.water = WaterCondition::Seepage {
+                                    head_bcs: vec![bc],
+                                    flux_bcs: Vec::new(),
+                                    seepage_faces: Vec::new(),
+                                };
+                            }
+                        }
+                        modified = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Flux / Face:");
+                    egui::ComboBox::from_id_salt("seep_flux_es")
+                        .selected_text(&ed.new_flux_edge)
+                        .show_ui(ui, |ui| {
+                            for es in &edge_sets {
+                                ui.selectable_value(&mut ed.new_flux_edge, es.clone(), es);
+                            }
+                        });
+                    ui.add(egui::DragValue::new(&mut ed.new_flux_q).prefix("q: ").speed(1e-6));
+                    if ui.button("+ Flux").clicked() && edge_sets.contains(&ed.new_flux_edge) {
+                        let fbc = FluxBC {
+                            edge_set: ed.new_flux_edge.clone(),
+                            q: ed.new_flux_q,
+                        };
+                        if let WaterCondition::Seepage { flux_bcs, .. } = &mut st.water {
+                            flux_bcs.push(fbc);
+                            modified = true;
+                        }
+                    }
+                    egui::ComboBox::from_id_salt("seep_face_ns")
+                        .selected_text(&ed.new_sf_set)
+                        .show_ui(ui, |ui| {
+                            for ns in &node_sets {
+                                ui.selectable_value(&mut ed.new_sf_set, ns.clone(), ns);
+                            }
+                        });
+                    if ui.button("+ Face").clicked() && node_sets.contains(&ed.new_sf_set) {
+                        match &mut st.water {
+                            WaterCondition::Seepage { seepage_faces, .. } => {
+                                if !seepage_faces.contains(&ed.new_sf_set) {
+                                    seepage_faces.push(ed.new_sf_set.clone());
+                                }
+                            }
+                            _ => {
+                                st.water = WaterCondition::Seepage {
+                                    head_bcs: Vec::new(),
+                                    flux_bcs: Vec::new(),
+                                    seepage_faces: vec![ed.new_sf_set.clone()],
+                                };
+                            }
+                        }
+                        modified = true;
+                    }
+                });
+
+                // Per-stage Material Overrides.
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Material Override:");
+                    ui.add(egui::DragValue::new(&mut ed.override_region).prefix("R"));
+                    egui::ComboBox::from_id_salt("override_mat_cb")
+                        .selected_text(&ed.override_mat)
+                        .show_ui(ui, |ui| {
+                            for mn in &mat_names {
+                                ui.selectable_value(&mut ed.override_mat, mn.clone(), mn);
+                            }
+                        });
+                    if ui.button("Set").clicked() && mat_names.contains(&ed.override_mat) {
+                        st.material_override
+                            .insert(ed.override_region, ed.override_mat.clone());
+                        modified = true;
+                    }
+                    if !st.material_override.is_empty() && ui.button("Clear").clicked() {
+                        st.material_override.clear();
+                        modified = true;
+                    }
+                });
+
+                // Prescribed Stage Displacements.
+                ui.horizontal(|ui| {
+                    ui.label("Imposed Disp:");
+                    egui::ComboBox::from_id_salt("stage_disp_ns")
+                        .selected_text(&ed.new_disp_set)
+                        .show_ui(ui, |ui| {
+                            for ns in &node_sets {
+                                ui.selectable_value(&mut ed.new_disp_set, ns.clone(), ns);
+                            }
+                        });
+                    ui.add(egui::TextEdit::singleline(&mut ed.new_disp_ux).hint_text("ux").desired_width(48.0));
+                    ui.add(egui::TextEdit::singleline(&mut ed.new_disp_uy).hint_text("uy").desired_width(48.0));
+                    if ui.button("+ Disp").clicked() && node_sets.contains(&ed.new_disp_set) {
+                        let ux = ed.new_disp_ux.trim().parse::<f64>().ok();
+                        let uy = ed.new_disp_uy.trim().parse::<f64>().ok();
+                        if ux.is_some() || uy.is_some() {
+                            st.displacements.push(Displacement {
+                                node_set: ed.new_disp_set.clone(),
+                                ux,
+                                uy,
+                            });
+                            modified = true;
+                        }
+                    }
+                });
+
+                // Stage edge loads.
+                ui.separator();
+                ui.label(format!("Stage Loads ({})", st.loads.len()));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("stage_load_edge")
+                        .selected_text(&ed.new_load_edge)
+                        .show_ui(ui, |ui| {
+                            for es in &edge_sets {
+                                ui.selectable_value(&mut ed.new_load_edge, es.clone(), es);
+                            }
+                        });
+                    ui.add(egui::DragValue::new(&mut ed.new_load_qn).prefix("qn [kPa]: "));
+                    ui.add(egui::DragValue::new(&mut ed.new_load_qt).prefix("qt: "));
+                    if ui.button("+ Add Load").clicked() && edge_sets.contains(&ed.new_load_edge) {
+                        st.loads.push(StageLoad::Edge(EdgeLoad {
+                            edge_set: ed.new_load_edge.clone(),
+                            qn: ed.new_load_qn,
+                            qt: ed.new_load_qt,
+                        }));
+                        modified = true;
+                    }
+                });
+                let mut del_load = None;
+                for (li, ld) in st.loads.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{ld:?}"));
+                        if ui.small_button("x").clicked() {
+                            del_load = Some(li);
+                        }
+                    });
+                }
+                if let Some(li) = del_load {
+                    st.loads.remove(li);
+                    modified = true;
+                }
+            }
+
+            ui.separator();
+            ui.strong("Nonlinear Solver Settings");
+            ui.horizontal(|ui| {
+                for m in [
+                    NonlinearMethod::NewtonRaphson,
+                    NonlinearMethod::ModifiedNewton,
+                    NonlinearMethod::Hybrid,
+                    NonlinearMethod::InitialStiffness,
+                ] {
+                    modified |= ui
+                        .selectable_value(&mut model.settings.method, m, format!("{m:?}"))
+                        .changed();
+                }
+                modified |= ui
+                    .checkbox(&mut model.settings.line_search, "Line search")
+                    .changed();
+            });
+        });
+    ed.show_stages = open;
+    modified
+}
+
+/// Boundary Fixities Editor.
+pub fn show_boundary_editor(
+    ctx: &egui::Context,
+    ed: &mut EditorWindows,
+    model: &mut Model,
+) -> bool {
+    if !ed.show_boundaries {
+        return false;
+    }
+    let mut modified = false;
+    let mut open = ed.show_boundaries;
+    let node_sets: Vec<String> = model.mesh.node_sets.keys().cloned().collect();
+    egui::Window::new("Boundary Fixities")
+        .open(&mut open)
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("fix_set_cb")
+                    .selected_text(&ed.new_fix_set)
+                    .show_ui(ui, |ui| {
+                        for ns in &node_sets {
+                            ui.selectable_value(&mut ed.new_fix_set, ns.clone(), ns);
+                        }
+                    });
+                ui.checkbox(&mut ed.new_fix_ux, "ux");
+                ui.checkbox(&mut ed.new_fix_uy, "uy");
+                ui.checkbox(&mut ed.new_fix_rz, "rz");
+                if ui.button("Add").clicked() && node_sets.contains(&ed.new_fix_set) {
+                    model
+                        .fixities
+                        .push(Fixity::new(&ed.new_fix_set, ed.new_fix_ux, ed.new_fix_uy).with_rz(ed.new_fix_rz));
+                    modified = true;
+                }
+            });
+            ui.separator();
+            let mut rem = None;
+            for (i, fx) in model.fixities.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{}: ux={}, uy={}, rz={}",
+                        fx.node_set, fx.ux, fx.uy, fx.rz
+                    ));
+                    if ui.small_button("x").clicked() {
+                        rem = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = rem {
+                model.fixities.remove(i);
+                modified = true;
+            }
+        });
+    ed.show_boundaries = open;
+    modified
+}
+
+/// Structure & Interface Property Editor (Liners, Bolts, Interfaces with `from_soil`).
+pub fn show_structure_editor(
+    ctx: &egui::Context,
+    ed: &mut EditorWindows,
+    model: &mut Model,
+) -> bool {
+    if !ed.show_structures {
+        return false;
+    }
+    let mut modified = false;
+    let mut open = ed.show_structures;
+    egui::Window::new("Structure & Interface Properties")
+        .open(&mut open)
+        .default_width(500.0)
+        .show(ctx, |ui| {
+            if ui
+                .button("Sync Missing Mesh Structure / Interface Tags")
+                .on_hover_text("Create default property specs for any CAD piles, bolt patterns, or interfaces in the mesh")
+                .clicked()
+            {
+                tensolyth_cad::populate_missing_structure_specs(model);
+                modified = true;
+            }
+            ui.separator();
+            ui.strong(format!("Liners ({})", model.liners.len()));
+            for (tag, l) in &mut model.liners {
+                ui.horizontal(|ui| {
+                    ui.label(tag);
+                    modified |= ui.add(egui::DragValue::new(&mut l.e).prefix("E: ").speed(1e5)).changed();
+                    modified |= ui.add(egui::DragValue::new(&mut l.a).prefix("A: ").speed(0.01)).changed();
+                    modified |= ui.add(egui::DragValue::new(&mut l.i).prefix("I: ").speed(1e-4)).changed();
+                    modified |= ui
+                        .add(egui::DragValue::new(&mut l.unit_weight).prefix("gam: ").speed(0.5))
+                        .changed();
+                });
+            }
+            if ui.button("+ Default Liner").clicked() {
+                let n = format!("liner_{}", model.liners.len() + 1);
+                model.liners.insert(
+                    n.clone(),
+                    LinerSpec {
+                        name: n,
+                        e: 2.5e7,
+                        nu: 0.2,
+                        a: 0.25,
+                        i: 0.25_f64.powi(3) / 12.0,
+                        a_s: (5.0 / 6.0) * 0.25,
+                        unit_weight: 24.0,
+                        shotcrete_ea: 0.0,
+                        shotcrete_ei: 0.0,
+                        initial_capacity_percent: 100.0,
+                    },
+                );
+                modified = true;
+            }
+            ui.separator();
+            ui.strong(format!("Bolts ({})", model.bolts.len()));
+            for (tag, b) in &mut model.bolts {
+                ui.horizontal(|ui| {
+                    ui.label(tag);
+                    modified |= ui.add(egui::DragValue::new(&mut b.ea).prefix("EA: ").speed(1e3)).changed();
+                    modified |= ui.add(egui::DragValue::new(&mut b.t_yield).prefix("Ty: ").speed(10.0)).changed();
+                    modified |= ui.add(egui::DragValue::new(&mut b.pretension).prefix("Pre: ").speed(5.0)).changed();
+                    modified |= ui
+                        .add(
+                            egui::DragValue::new(&mut b.spacing_out_of_plane)
+                                .prefix("Sp: ")
+                                .speed(0.1)
+                                .range(0.1..=20.0),
+                        )
+                        .changed();
+                });
+                if let Some(ref mut bond) = b.bond {
+                    ui.horizontal(|ui| {
+                        ui.weak("  grout bond:");
+                        modified |= ui
+                            .add(egui::DragValue::new(&mut bond.stiffness).prefix("kb: ").speed(1e3))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(&mut bond.strength).prefix("tau: ").speed(5.0))
+                            .changed();
+                    });
+                }
+            }
+            if ui.button("+ Default Bolt").clicked() {
+                let n = format!("bolt_{}", model.bolts.len() + 1);
+                model.bolts.insert(
+                    n.clone(),
+                    BoltSpec {
+                        name: n,
+                        ea: 1e5,
+                        t_yield: 250.0,
+                        pretension: 0.0,
+                        spacing_out_of_plane: 1.5,
+                        bond: None,
+                    },
+                );
+                modified = true;
+            }
+            ui.separator();
+            ui.strong(format!("Interfaces ({})", model.interfaces.len()));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut ed.new_iface_name).desired_width(90.0));
+                ui.add(egui::DragValue::new(&mut ed.new_iface_r).prefix("R: ").speed(0.05).range(0.05..=1.0));
+                ui.add(egui::DragValue::new(&mut ed.new_iface_tv).prefix("tv: ").speed(0.01).range(0.01..=1.0));
+                if ui.button("+ From Soil").clicked() {
+                    if let Some(soil) = model.materials.values().next() {
+                        if let Ok(spec) = InterfaceSpec::from_soil(
+                            &ed.new_iface_name,
+                            soil,
+                            ed.new_iface_r,
+                            ed.new_iface_tv,
+                            None,
+                        ) {
+                            model.interfaces.insert(ed.new_iface_name.clone(), spec);
+                            modified = true;
+                        }
+                    }
+                }
+            });
+            for (tag, iface) in &mut model.interfaces {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{tag} ({:?}):", iface.law));
+                    modified |= ui
+                        .add(egui::DragValue::new(&mut iface.kn).prefix("kn: ").speed(1e4))
+                        .changed();
+                    if iface.law == tensolyth_model::InterfaceLaw::Goodman {
+                        modified |= ui
+                            .add(egui::DragValue::new(&mut iface.ks).prefix("ks: ").speed(1e4))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(&mut iface.c).prefix("c: ").speed(1.0))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(&mut iface.phi)
+                                    .prefix("phi: ")
+                                    .speed(0.5)
+                                    .range(0.0..=89.0),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(&mut iface.psi)
+                                    .prefix("psi: ")
+                                    .speed(0.5)
+                                    .range(0.0..=iface.phi),
+                            )
+                            .changed();
+                    }
+                });
+            }
+        });
+    ed.show_structures = open;
+    modified
+}
+
+/// Project Properties Editor (Analysis type, Gauss order, nonlinear tolerances & step bounds).
+pub fn show_project_properties(
+    ctx: &egui::Context,
+    ed: &mut EditorWindows,
+    model: &mut Model,
+) -> bool {
+    if !ed.show_project_props {
+        return false;
+    }
+    let mut modified = false;
+    let mut open = ed.show_project_props;
+    egui::Window::new("Project Properties")
+        .open(&mut open)
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Analysis:");
+                modified |= ui
+                    .selectable_value(&mut model.analysis, Analysis::PlaneStrain, "Plane Strain")
+                    .changed();
+                modified |= ui
+                    .selectable_value(&mut model.analysis, Analysis::Axisymmetric, "Axisymmetric")
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Gauss Order:");
+                modified |= ui
+                    .selectable_value(&mut model.settings.gauss_order, GaussOrder::Default, "Default")
+                    .changed();
+                modified |= ui
+                    .selectable_value(&mut model.settings.gauss_order, GaussOrder::High, "High")
+                    .changed();
+            });
+            ui.separator();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.max_iter).prefix("max_iter: ").range(1..=200))
+                .changed();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.tol_force).prefix("tol_force: ").speed(1e-4).range(1e-8..=0.1))
+                .changed();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.tol_energy).prefix("tol_energy: ").speed(1e-4).range(1e-8..=0.1))
+                .changed();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.dlam0).prefix("dlam0: ").speed(0.01).range(1e-4..=1.0))
+                .changed();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.dlam_min).prefix("dlam_min: ").speed(1e-4).range(1e-6..=0.5))
+                .changed();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.dlam_max).prefix("dlam_max: ").speed(0.05).range(0.01..=1.0))
+                .changed();
+            modified |= ui
+                .add(egui::DragValue::new(&mut model.settings.apex_stiffness_ratio).prefix("apex_ratio: ").speed(1e-4).range(0.0..=1.0))
+                .changed();
+        });
+    ed.show_project_props = open;
+    modified
+}

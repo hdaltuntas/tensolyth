@@ -1,0 +1,21 @@
+[package]
+name = "tensolyth-fem"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth L3 geotechnical finite element engine: elements, constitutive models, sparse solver, seepage, structural, staged nonlinear driver, SRF, consolidation"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+serde = { workspace = true }
+faer = { workspace = true }
+rayon = { workspace = true }
+
+[dev-dependencies]
+tensolyth-mesh = { workspace = true }
+tensolyth-post = { workspace = true }
+tensolyth-io = { workspace = true }
+tensolyth-cad = { workspace = true }
+tensolyth-examples = { workspace = true }

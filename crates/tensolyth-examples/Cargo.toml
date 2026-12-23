@@ -1,0 +1,12 @@
+[package]
+name = "tensolyth-examples"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "TensoLyth curated geotechnical validation benchmark models (RS2, PLAXIS, Prandtl, Dupuit)"
+
+[dependencies]
+tensolyth-core = { workspace = true }
+tensolyth-model = { workspace = true }
+tensolyth-mesh = { workspace = true }

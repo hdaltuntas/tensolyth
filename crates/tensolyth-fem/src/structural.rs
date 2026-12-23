@@ -1,0 +1,709 @@
+//! Structural and interface elements:
+//! - Timoshenko `BEAM2` (exact Przemieniecki 1968 stiffness, zero shear locking, self-weight)
+//! - `BAR2` end-anchored bolt/anchor (incremental elasto-plastic history, pretension, yield)
+//! - `BOND4` embedded bonded bar with incremental elasto-plastic bond-slip & pretension
+//! - `TENDON3` unbonded tieback free-length tendon in series with `BOND4`
+//! - `IFACE4`/`IFACE6` zero-thickness Goodman interface (exact dilatant return mapping with
+//!   persistent plastic slip/uplift history & joint pore water pressure) + `UnilateralNormal`
+
+use crate::assembly::DofMap;
+use crate::elements::edge_shape_1d;
+use crate::linsolve::SparseBuilder;
+use tensolyth_core::{Analysis, ElemType, PlasticFlag, Result, TensoLythError};
+use tensolyth_model::{BoltSpec, ElementBlock, InterfaceLaw, InterfaceSpec, LinerSpec, Mesh};
+
+/// End forces `[N, V, M]` at start and end of each `BEAM2` element.
+pub type BeamEndForces = [[f64; 3]; 2];
+
+/// Compute Przemieniecki (1968) exact Timoshenko beam 6x6 global stiffness matrix and
+/// local force recovery for a single `BEAM2` element.
+pub fn beam2_stiffness_and_forces(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    spec: &LinerSpec,
+    u_elem: &[f64; 6],
+) -> Result<([[f64; 6]; 6], BeamEndForces, [f64; 6])> {
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let l = dx.hypot(dy);
+    if l <= 1e-12 {
+        return Err(TensoLythError::Mesh("zero-length BEAM2 element".into()));
+    }
+    let c = dx / l;
+    let s = dy / l;
+
+    // Plane-strain effective modulus E_eff = E / (1 - nu^2).
+    let e_eff = spec.e / (1.0 - spec.nu * spec.nu);
+    let ea = e_eff * spec.a;
+    let ei = e_eff * spec.i;
+    let g = spec.e / (2.0 * (1.0 + spec.nu));
+    let phi = if spec.a_s > 0.0 {
+        12.0 * ei / (g * spec.a_s * l * l)
+    } else {
+        0.0
+    };
+    let op = 1.0 + phi;
+    let k_ax = ea / l;
+    let k_12 = 12.0 * ei / (op * l * l * l);
+    let k_6 = 6.0 * ei / (op * l * l);
+    let k_4 = (4.0 + phi) * ei / (op * l);
+    let k_2 = (2.0 - phi) * ei / (op * l);
+
+    let k_loc = [
+        [k_ax, 0.0, 0.0, -k_ax, 0.0, 0.0],
+        [0.0, k_12, k_6, 0.0, -k_12, k_6],
+        [0.0, k_6, k_4, 0.0, -k_6, k_2],
+        [-k_ax, 0.0, 0.0, k_ax, 0.0, 0.0],
+        [0.0, -k_12, -k_6, 0.0, k_12, -k_6],
+        [0.0, k_6, k_2, 0.0, -k_6, k_4],
+    ];
+
+    // Transformation T (local = T * global):
+    let t = [
+        [c, s, 0.0, 0.0, 0.0, 0.0],
+        [-s, c, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, c, s, 0.0],
+        [0.0, 0.0, 0.0, -s, c, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    ];
+
+    let mut u_loc = [0.0; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            u_loc[i] += t[i][j] * u_elem[j];
+        }
+    }
+    let mut f_loc = [0.0; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            f_loc[i] += k_loc[i][j] * u_loc[j];
+        }
+    }
+    let mut f_glob = [0.0; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            f_glob[i] += t[j][i] * f_loc[j];
+        }
+    }
+
+    let mut kt = [[0.0; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for m in 0..6 {
+                sum += k_loc[i][m] * t[m][j];
+            }
+            kt[i][j] = sum;
+        }
+    }
+    let mut k_glob = [[0.0; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for m in 0..6 {
+                sum += t[m][i] * kt[m][j];
+            }
+            k_glob[i][j] = sum;
+        }
+    }
+
+    let end_forces = [
+        [-f_loc[0], -f_loc[1], -f_loc[2]],
+        [f_loc[3], f_loc[4], f_loc[5]],
+    ];
+    Ok((k_glob, end_forces, f_glob))
+}
+
+#[inline]
+fn seg_radius_factor(analysis: Analysis, p0: [f64; 2], p1: [f64; 2]) -> f64 {
+    if analysis == Analysis::Axisymmetric {
+        (0.5 * (p0[0] + p1[0])).max(0.0)
+    } else {
+        1.0
+    }
+}
+
+/// Assemble gravity + seismic self-weight of active `BEAM2` liners into `f_ext`.
+#[allow(clippy::too_many_arguments)]
+pub fn add_liner_body_forces(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &LinerSpec,
+    analysis: Analysis,
+    dm: &DofMap,
+    kh: f64,
+    kv: f64,
+    f_ext: &mut [f64],
+) {
+    if spec.unit_weight == 0.0 || spec.a == 0.0 {
+        return;
+    }
+    let w_per_len = spec.unit_weight * spec.a;
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let p0 = mesh.coords[el[0]];
+        let p1 = mesh.coords[el[1]];
+        let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+        if l <= 1e-12 {
+            continue;
+        }
+        let r_fac = seg_radius_factor(analysis, p0, p1);
+        let half_mass = 0.5 * w_per_len * l * r_fac;
+        let fx = half_mass * kh;
+        let fy = -half_mass * (1.0 - kv);
+        for &nid in &[el[0], el[1]] {
+            let d = dm.u_dof[nid];
+            if d[0] != usize::MAX {
+                f_ext[d[0]] += fx;
+                f_ext[d[1]] += fy;
+            }
+        }
+    }
+}
+
+/// Assemble active `BEAM2` block into global tangent `k_builder` and internal force `f_int`.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_beams(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &LinerSpec,
+    analysis: Analysis,
+    dm: &DofMap,
+    u_rel: &[f64],
+    k_builder: Option<&mut SparseBuilder>,
+    f_int: &mut [f64],
+) -> Result<Vec<BeamEndForces>> {
+    let mut forces = Vec::with_capacity(block.ne());
+    let mut kb = k_builder;
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let n0 = el[0];
+        let n1 = el[1];
+        let dofs = [
+            dm.u_dof[n0][0],
+            dm.u_dof[n0][1],
+            dm.rz_dof[n0],
+            dm.u_dof[n1][0],
+            dm.u_dof[n1][1],
+            dm.rz_dof[n1],
+        ];
+        let mut ue = [0.0; 6];
+        for i in 0..6 {
+            if dofs[i] != usize::MAX {
+                ue[i] = u_rel[dofs[i]];
+            }
+        }
+        let p0 = mesh.coords[n0];
+        let p1 = mesh.coords[n1];
+        let r_fac = seg_radius_factor(analysis, p0, p1);
+        let (kg, ef, fg) = beam2_stiffness_and_forces(p0, p1, spec, &ue)?;
+        forces.push(ef);
+        for i in 0..6 {
+            if dofs[i] != usize::MAX {
+                f_int[dofs[i]] += fg[i] * r_fac;
+            }
+        }
+        if let Some(ref mut b) = kb {
+            for i in 0..6 {
+                if dofs[i] == usize::MAX {
+                    continue;
+                }
+                for j in 0..6 {
+                    if dofs[j] != usize::MAX {
+                        b.add(dofs[i], dofs[j], kg[i][j] * r_fac);
+                    }
+                }
+            }
+        }
+    }
+    Ok(forces)
+}
+
+/// Assemble active `BAR2` block using incremental displacement `du = u_curr - u_sub_base`
+/// from committed axial force `prev_n` (preserving irreversible plastic elongation on unloading).
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_bars(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &BoltSpec,
+    analysis: Analysis,
+    dm: &DofMap,
+    du: &[f64],
+    prev_n: &[f64],
+    k_builder: Option<&mut SparseBuilder>,
+    f_int: &mut [f64],
+) -> Result<Vec<f64>> {
+    let mut axial = Vec::with_capacity(block.ne());
+    let mut kb = k_builder;
+    let ea_2d = spec.ea / spec.spacing_out_of_plane;
+    let ty_2d = spec.t_yield / spec.spacing_out_of_plane;
+    let pre_2d = spec.pretension / spec.spacing_out_of_plane;
+
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let n0 = el[0];
+        let n1 = el[1];
+        let p0 = mesh.coords[n0];
+        let p1 = mesh.coords[n1];
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let l = dx.hypot(dy);
+        if l <= 1e-12 {
+            return Err(TensoLythError::Mesh("zero-length BAR2 element".into()));
+        }
+        let c = dx / l;
+        let s = dy / l;
+        let r_fac = seg_radius_factor(analysis, p0, p1);
+        let dofs = [
+            dm.u_dof[n0][0],
+            dm.u_dof[n0][1],
+            dm.u_dof[n1][0],
+            dm.u_dof[n1][1],
+        ];
+        let ddl = (du[dofs[2]] - du[dofs[0]]) * c + (du[dofs[3]] - du[dofs[1]]) * s;
+        let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
+        let n_trial = n_old + (ea_2d / l) * ddl;
+        let (n_force, k_ax) = if n_trial > ty_2d {
+            (ty_2d, 0.0)
+        } else if n_trial < -ty_2d {
+            (-ty_2d, 0.0)
+        } else {
+            (n_trial, ea_2d / l)
+        };
+        axial.push(n_force);
+        let bvec = [-c, -s, c, s];
+        for i in 0..4 {
+            f_int[dofs[i]] += bvec[i] * n_force * r_fac;
+        }
+        if let Some(ref mut b) = kb {
+            if k_ax > 0.0 {
+                for i in 0..4 {
+                    for j in 0..4 {
+                        b.add(dofs[i], dofs[j], k_ax * r_fac * bvec[i] * bvec[j]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(axial)
+}
+
+/// Assemble embedded bonded bar (`BOND4`) with incremental axial & bond-slip plastic history.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_bonded_bars(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &BoltSpec,
+    analysis: Analysis,
+    dm: &DofMap,
+    du: &[f64],
+    prev_n: &[f64],
+    prev_q_bond: &[[f64; 2]],
+    k_builder: Option<&mut SparseBuilder>,
+    f_int: &mut [f64],
+) -> Result<(Vec<f64>, Vec<[f64; 2]>)> {
+    let mut axial = Vec::with_capacity(block.ne());
+    let mut bond_out = Vec::with_capacity(block.ne());
+    let mut kb = k_builder;
+    let ea_2d = spec.ea / spec.spacing_out_of_plane;
+    let ty_2d = spec.t_yield / spec.spacing_out_of_plane;
+    let pre_2d = spec.pretension / spec.spacing_out_of_plane;
+    let (k_bond, tau_max) = match &spec.bond {
+        Some(b) => (
+            b.stiffness / spec.spacing_out_of_plane,
+            b.strength / spec.spacing_out_of_plane,
+        ),
+        None => (1e6 / spec.spacing_out_of_plane, 1e12),
+    };
+
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let (h0, h1, s0, s1) = (el[0], el[1], el[2], el[3]);
+        let p0 = mesh.coords[h0];
+        let p1 = mesh.coords[h1];
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let l = dx.hypot(dy);
+        if l <= 1e-12 {
+            axial.push(0.0);
+            bond_out.push([0.0, 0.0]);
+            continue;
+        }
+        let c = dx / l;
+        let s = dy / l;
+        let r_fac = seg_radius_factor(analysis, p0, p1);
+
+        let dofs = [
+            dm.u_dof[h0][0],
+            dm.u_dof[h0][1],
+            dm.u_dof[h1][0],
+            dm.u_dof[h1][1],
+            dm.slip_dof[s0],
+            dm.slip_dof[s1],
+        ];
+        let dub0 = du[dofs[0]] * c + du[dofs[1]] * s + du[dofs[4]];
+        let dub1 = du[dofs[2]] * c + du[dofs[3]] * s + du[dofs[5]];
+        let ddl = dub1 - dub0;
+        let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
+        let n_trial = n_old + (ea_2d / l) * ddl;
+        let (n_force, k_ax) = if n_trial.abs() > ty_2d {
+            (ty_2d.copysign(n_trial), 1e-9 * (ea_2d / l))
+        } else {
+            (n_trial, ea_2d / l)
+        };
+        axial.push(n_force);
+
+        let b_bar = [-c, -s, c, s, -1.0, 1.0];
+        for i in 0..6 {
+            f_int[dofs[i]] += b_bar[i] * n_force * r_fac;
+        }
+        if let Some(ref mut b) = kb {
+            for i in 0..6 {
+                for j in 0..6 {
+                    b.add(dofs[i], dofs[j], k_ax * r_fac * b_bar[i] * b_bar[j]);
+                }
+            }
+        }
+
+        // Lumped 2-point Newton-Cotes bond-slip springs at s0 and s1 (weight L/2 each).
+        let q_old = prev_q_bond.get(e).copied().unwrap_or([0.0, 0.0]);
+        let mut q_new = [0.0; 2];
+        for (end_i, (slip_idx, w)) in [(4usize, 0.5 * l), (5usize, 0.5 * l)].into_iter().enumerate() {
+            let dslip = du[dofs[slip_idx]];
+            let q_tr = q_old[end_i] + k_bond * dslip;
+            // Small tangent regularization (`1e-9 * k_bond`) ONLY in tangent matrix `kb` prevents
+            // passive pullout rigid-body zero pivots without altering internal force `q_bond`!
+            let (q_bond, dq_ds) = if q_tr.abs() > tau_max {
+                (tau_max.copysign(q_tr), 1e-9 * k_bond)
+            } else {
+                (q_tr, k_bond)
+            };
+            q_new[end_i] = q_bond;
+            f_int[dofs[slip_idx]] += w * q_bond * r_fac;
+            if let Some(ref mut b) = kb {
+                b.add(dofs[slip_idx], dofs[slip_idx], w * dq_ds * r_fac);
+            }
+        }
+        bond_out.push(q_new);
+    }
+    Ok((axial, bond_out))
+}
+
+/// Assemble unbonded tieback tendon (`TENDON3`) with incremental elasto-plastic history.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_unbonded_tendons(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &BoltSpec,
+    analysis: Analysis,
+    dm: &DofMap,
+    du: &[f64],
+    prev_n: &[f64],
+    k_builder: Option<&mut SparseBuilder>,
+    f_int: &mut [f64],
+) -> Result<Vec<f64>> {
+    let mut axial = Vec::with_capacity(block.ne());
+    let mut kb = k_builder;
+    let ea_2d = spec.ea / spec.spacing_out_of_plane;
+    let ty_2d = spec.t_yield / spec.spacing_out_of_plane;
+    let pre_2d = spec.pretension / spec.spacing_out_of_plane;
+
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let (h_node, t_host, t_slip) = (el[0], el[1], el[2]);
+        let p0 = mesh.coords[h_node];
+        let p1 = mesh.coords[t_host];
+        let dx = p1[0] - p0[0];
+        let dy = p1[1] - p0[1];
+        let l = dx.hypot(dy);
+        if l <= 1e-12 {
+            return Err(TensoLythError::Mesh("zero-length TENDON3 element".into()));
+        }
+        let c = dx / l;
+        let s = dy / l;
+        let r_fac = seg_radius_factor(analysis, p0, p1);
+        let dofs = [
+            dm.u_dof[h_node][0],
+            dm.u_dof[h_node][1],
+            dm.u_dof[t_host][0],
+            dm.u_dof[t_host][1],
+            dm.slip_dof[t_slip],
+        ];
+        let ddl = (du[dofs[2]] - du[dofs[0]]) * c + (du[dofs[3]] - du[dofs[1]]) * s + du[dofs[4]];
+        let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
+        let n_trial = n_old + (ea_2d / l) * ddl;
+        let (n_force, k_ax) = if n_trial > ty_2d {
+            (ty_2d, 0.0)
+        } else if n_trial < -ty_2d {
+            (-ty_2d, 0.0)
+        } else {
+            (n_trial, ea_2d / l)
+        };
+        axial.push(n_force);
+        let bvec = [-c, -s, c, s, 1.0];
+        for i in 0..5 {
+            f_int[dofs[i]] += bvec[i] * n_force * r_fac;
+        }
+        if let Some(ref mut b) = kb {
+            if k_ax > 0.0 {
+                for i in 0..5 {
+                    for j in 0..5 {
+                        b.add(dofs[i], dofs[j], k_ax * r_fac * bvec[i] * bvec[j]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(axial)
+}
+
+/// Per-integration-point state for an interface block.
+#[derive(Debug, Clone)]
+pub struct InterfacePointResult {
+    /// Effective traction `[sigma_n', tau_s]` (tension positive for `sigma_n'`).
+    pub traction: [f64; 2],
+    /// Total relative displacement `[gap_n, slip_s]` since activation (opening positive).
+    pub rel_disp: [f64; 2],
+    /// Accumulated plastic relative displacement `[gn_p, gs_p]`.
+    pub plastic_disp: [f64; 2],
+    pub flag: PlasticFlag,
+}
+
+/// Assemble active `IFACE4` / `IFACE6` block (Goodman Mohr-Coulomb with dilatant return mapping,
+/// persistent plastic uplift/slip history, and joint pore pressure; OR Unilateral Normal Contact).
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_interface(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &InterfaceSpec,
+    analysis: Analysis,
+    dm: &DofMap,
+    u_curr: &[f64],
+    u_ref: &[f64],
+    init_tractions: &[[f64; 2]],
+    prev_plastic: &[[f64; 2]],
+    nodal_pore: &[f64],
+    k_builder: Option<&mut SparseBuilder>,
+    f_int: &mut [f64],
+) -> Result<Vec<InterfacePointResult>> {
+    let n_face = if block.etype == ElemType::Iface6 { 3 } else { 2 };
+    let nc_pts: Vec<(f64, f64)> = if n_face == 3 {
+        vec![(-1.0, 1.0 / 3.0), (0.0, 4.0 / 3.0), (1.0, 1.0 / 3.0)]
+    } else {
+        vec![(-1.0, 1.0), (1.0, 1.0)]
+    };
+
+    let mut results = Vec::with_capacity(block.ne() * nc_pts.len());
+    let mut kb = k_builder;
+    let tan_phi = spec.phi.to_radians().tan();
+    let tan_psi = spec.psi.to_radians().tan();
+
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let f1 = &el[0..n_face];
+        let f2 = &el[n_face..2 * n_face];
+
+        for (gp_i, &(s, w)) in nc_pts.iter().enumerate() {
+            let gp_global = e * nc_pts.len() + gp_i;
+            let gp_p_old = prev_plastic.get(gp_global).copied().unwrap_or([0.0, 0.0]);
+            let (n, dnds) = edge_shape_1d(n_face, s);
+            let mut tx = 0.0;
+            let mut ty = 0.0;
+            let mut xg = 0.0;
+            let mut pj = 0.0;
+            for a in 0..n_face {
+                let c = mesh.coords[f1[a]];
+                tx += dnds[a] * c[0];
+                ty += dnds[a] * c[1];
+                xg += n[a] * c[0];
+                let p1 = nodal_pore.get(f1[a]).copied().unwrap_or(f64::NAN);
+                let p2 = nodal_pore.get(f2[a]).copied().unwrap_or(f64::NAN);
+                let p_node = match (p1.is_finite(), p2.is_finite()) {
+                    (true, true) => 0.5 * (p1 + p2),
+                    (true, false) => p1,
+                    (false, true) => p2,
+                    (false, false) => 0.0,
+                };
+                pj += n[a] * p_node;
+            }
+            let jac = tx.hypot(ty);
+            if jac <= 1e-15 {
+                results.push(InterfacePointResult {
+                    traction: [0.0, 0.0],
+                    rel_disp: [0.0, 0.0],
+                    plastic_disp: gp_p_old,
+                    flag: PlasticFlag::Elastic,
+                });
+                continue;
+            }
+            let t_unit = [tx / jac, ty / jac];
+            let n_unit = [-t_unit[1], t_unit[0]];
+
+            let mut du_x = 0.0;
+            let mut du_y = 0.0;
+            for a in 0..n_face {
+                let d1 = dm.u_dof[f1[a]];
+                let d2 = dm.u_dof[f2[a]];
+                let (u1x, u1y, u2x, u2y) = if spec.law == InterfaceLaw::UnilateralNormal {
+                    (u_curr[d1[0]], u_curr[d1[1]], u_curr[d2[0]], u_curr[d2[1]])
+                } else {
+                    (
+                        u_curr[d1[0]] - u_ref[d1[0]],
+                        u_curr[d1[1]] - u_ref[d1[1]],
+                        u_curr[d2[0]] - u_ref[d2[0]],
+                        u_curr[d2[1]] - u_ref[d2[1]],
+                    )
+                };
+                du_x += n[a] * (u2x - u1x);
+                du_y += n[a] * (u2y - u1y);
+            }
+            let gap_n = du_x * n_unit[0] + du_y * n_unit[1];
+            let slip_s = du_x * t_unit[0] + du_y * t_unit[1];
+            let t0 = init_tractions.get(gp_global).copied().unwrap_or([0.0, 0.0]);
+
+            let (sig_n_eff, tau_s, k_loc, gp_p_new, flag, p_water) = match spec.law {
+                InterfaceLaw::UnilateralNormal => {
+                    let g_eff = gap_n + spec.initial_gap;
+                    if g_eff < 0.0 {
+                        (
+                            spec.kn * g_eff,
+                            0.0,
+                            [[spec.kn, 0.0], [0.0, 0.0]],
+                            [0.0, 0.0],
+                            PlasticFlag::Elastic,
+                            0.0,
+                        )
+                    } else {
+                        (
+                            0.0,
+                            0.0,
+                            [[0.0, 0.0], [0.0, 0.0]],
+                            [0.0, 0.0],
+                            PlasticFlag::Tension,
+                            0.0,
+                        )
+                    }
+                }
+                InterfaceLaw::Goodman => {
+                    // Elastic trial effective tractions relative to accumulated plastic uplift/slip.
+                    let sn_tr = t0[0] + spec.kn * (gap_n - gp_p_old[0]);
+                    let ts_tr = t0[1] + spec.ks * (slip_s - gp_p_old[1]);
+                    if sn_tr > spec.sig_t {
+                        // Tensile separation: effective normal traction drops to sig_t, shear to 0.
+                        (
+                            spec.sig_t,
+                            0.0,
+                            [[0.0, 0.0], [0.0, 0.0]],
+                            gp_p_old,
+                            PlasticFlag::Tension,
+                            pj,
+                        )
+                    } else {
+                        let tau_lim = (spec.c - sn_tr * tan_phi).max(0.0);
+                        if ts_tr.abs() <= tau_lim {
+                            (
+                                sn_tr,
+                                ts_tr,
+                                [[spec.kn, 0.0], [0.0, spec.ks]],
+                                gp_p_old,
+                                PlasticFlag::Elastic,
+                                pj,
+                            )
+                        } else {
+                            // Dilatant shear slip: plastic uplift `dgn_p = +dlam * tan(psi) >= 0`
+                            // INCREASES normal compression (`sn = sn_tr - dlam * kn * tan(psi)`).
+                            let sgn = if ts_tr >= 0.0 { 1.0 } else { -1.0 };
+                            let denom = (spec.ks + spec.kn * tan_phi * tan_psi).max(1e-30);
+                            let dlam = (ts_tr.abs() - tau_lim) / denom;
+                            let sn = sn_tr - dlam * spec.kn * tan_psi;
+                            let ts = ts_tr - sgn * dlam * spec.ks;
+                            let gn_p = gp_p_old[0] + dlam * tan_psi;
+                            let gs_p = gp_p_old[1] + sgn * dlam;
+                            let fac = (spec.kn * spec.ks) / denom;
+                            let dsn_dgn = fac;
+                            let dsn_dgs = -sgn * fac * tan_psi;
+                            let dts_dgn = -sgn * fac * tan_phi;
+                            let dts_dgs = fac * tan_phi * tan_psi;
+                            (
+                                sn,
+                                ts,
+                                [[dsn_dgn, dsn_dgs], [dts_dgn, dts_dgs]],
+                                [gn_p, gs_p],
+                                PlasticFlag::Shear,
+                                pj,
+                            )
+                        }
+                    }
+                }
+            };
+
+            results.push(InterfacePointResult {
+                traction: [sig_n_eff, tau_s],
+                rel_disp: [gap_n, slip_s],
+                plastic_disp: gp_p_new,
+                flag,
+            });
+
+            let r_fac = if analysis == Analysis::Axisymmetric {
+                xg.max(0.0)
+            } else {
+                1.0
+            };
+            let wt = w * jac * r_fac;
+
+            // Total normal traction transmitted across joint = effective normal traction - joint pore pressure.
+            let sig_n_tot = sig_n_eff - p_water;
+            let fx = (sig_n_tot * n_unit[0] + tau_s * t_unit[0]) * wt;
+            let fy = (sig_n_tot * n_unit[1] + tau_s * t_unit[1]) * wt;
+            for a in 0..n_face {
+                let d1 = dm.u_dof[f1[a]];
+                let d2 = dm.u_dof[f2[a]];
+                f_int[d1[0]] -= n[a] * fx;
+                f_int[d1[1]] -= n[a] * fy;
+                f_int[d2[0]] += n[a] * fx;
+                f_int[d2[1]] += n[a] * fy;
+            }
+
+            if let Some(ref mut b) = kb {
+                let r = [n_unit, t_unit];
+                let mut kg = [[0.0; 2]; 2];
+                for i in 0..2 {
+                    for j in 0..2 {
+                        let mut sum = 0.0;
+                        for p in 0..2 {
+                            for q in 0..2 {
+                                sum += r[p][i] * k_loc[p][q] * r[q][j];
+                            }
+                        }
+                        kg[i][j] = sum * wt;
+                    }
+                }
+                for a in 0..n_face {
+                    let na = n[a];
+                    let d1a = dm.u_dof[f1[a]];
+                    let d2a = dm.u_dof[f2[a]];
+                    for b_idx in 0..n_face {
+                        let nb = n[b_idx];
+                        let d1b = dm.u_dof[f1[b_idx]];
+                        let d2b = dm.u_dof[f2[b_idx]];
+                        let fac = na * nb;
+                        for i in 0..2 {
+                            for j in 0..2 {
+                                let v = fac * kg[i][j];
+                                if v != 0.0 {
+                                    b.add(d1a[i], d1b[j], v);
+                                    b.add(d2a[i], d2b[j], v);
+                                    b.add(d1a[i], d2b[j], -v);
+                                    b.add(d2a[i], d1b[j], -v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(results)
+}
