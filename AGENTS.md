@@ -4,6 +4,28 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ---
 
+## 0. Mevcut Durum (24 Aralık 2026)
+
+- **Tamamlanan:** P0 ile P1.1, P1.2, P1.3 ve P1.4. **Sıradaki iş: P1.5** (yakalama modları, tuvalde düzenleme, kayıt akışı, DXF).
+- **Doğrulama:** `cargo check` uyarısız, 108 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
+
+### Bilinen sınırlar
+- Bölge köşesi sürüklenince üzerindeki kaplama, kazık ve eklem çizgileri birlikte taşınmıyor (P1.5'te çözülecek).
+- Enjeksiyonlu bulon veya ankraj kökü bir eklemi ya da arayüzlü duvarı kesiyorsa ağ üretimi nedenini söyleyip duruyor.
+- Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
+- Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
+- Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
+- Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
+
+### Sonuçları değiştiren düzeltmeler
+Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
+- İki taraflı arayüzlü duvarlar ve `Reset disp` kullanan aşamalar.
+- Kürlenen püskürtme beton ve kohezyonlu `Goodman` arayüzleri.
+- Duvarsız arayüz içeren sızma modelleri ve birden fazla poligondan oluşan CAD modelleri.
+
+---
+
 ## 1. Mimari Yapı (`L0`–`L6` Katmanlı DAG)
 
 Çalışma alanı birbirine çevrimsiz yönlü çizge (DAG) olarak bağlı **10 Rust crate**'inden oluşur. **Alt katmanlar hiçbir zaman üst katmanlara (`gui`, `cli`, `io`, `cad`) bağımlı olamaz.**
@@ -12,10 +34,10 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 |---|---|---|
 | **L0** | `crates/tensolyth-core` | Birimler (`GAMMA_W`), temel enum'lar (`Analysis`, `Drainage`, `ElemType`, `PlasticFlag`), `TensoLythError` |
 | **L1** | `crates/tensolyth-model` | `Mesh`, `ElementBlock`, `MaterialSpec`, `LinerSpec`, `BoltSpec`, `BondSlipSpec`, `InterfaceSpec`, `Stage`, `WaterCondition`, `InitialStress`, `Model::validate()` |
-| **L2** | `crates/tensolyth-mesh` | Yapısal ve yapısal olmayan (`spade` CDT) ağ üretimi, kesişim bölme, `DistanceSize`, `add_beams`, `add_bar`, `add_embedded_bonded_bar`, `add_unbonded_tendon`, `insert_interface`, `mesh_quality`, düzlemsel çizge ve yüz çıkarımı (`planar.rs`) |
+| **L2** | `crates/tensolyth-mesh` | Yapısal ve yapısal olmayan (`spade` CDT) ağ üretimi, kesişim bölme, `DistanceSize`, `add_beams`, `add_bar`, `add_embedded_bonded_bar`, `add_unbonded_tendon`, `insert_interface`, `mesh_quality`, düzlemsel çizge ve yüz çıkarımı (`planar.rs`), kaya eklemleri (`joints.rs`), üçgenden dörtgene dönüşüm (`quads.rs`) |
 | **L3** | `crates/tensolyth-fem` | Eleman kinematiği (`T3`, `T6`, B-bar `Q4`, `Q8`), elasto-plastik bünye modelleri, `faer` + Ruiz ölçeklemeli paralel seyrek LU (`linsolve.rs`), `rayon` paralel Gauss integrasyonu, aşamalı sızma (`seepage.rs`), statik/SRF çözücü |
 | **L4** | `crates/tensolyth-post` | Zienkiewicz-Zhu `spr_stress`, asal gerilmeler, `line_profile`, `gravity_equilibrium_budget`, `compute_contact_resultants`, `beam_force_profile` |
-| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel/kaplama tasarımcısı (`tunnel.rs`, `lining.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), DXF içe/dışa aktarım |
+| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), DXF içe/dışa aktarım |
 | **L5b** | `crates/tensolyth-io` | `.tlproj` ZIP paketi (`ProjectBundle`: `manifest.json`, `drawing.json`, `model.json`, `results.json`, `srf.json`), VTU, CSV ve HTML rapor çıktıları |
 | **L6** | `crates/tensolyth-examples` | Analitik ve geoteknik doğrulama modelleri (Prandtl, Kirsch, Dupuit, Bishop şevi, RS2 B5 ankrajlı palplanş, NATM tünel) |
 | **L6** | `crates/tensolyth-cli` | Başsız (headless) toplu çözüm, SRF ve benchmark komut satırı aracı (`tensolyth-cli`) |
@@ -33,7 +55,7 @@ Her özellik veya hata düzeltmesinden sonra aşağıdaki üç kontrol **sıfır
 # 1. Tüm hedeflerde hızlı tip ve uyarı kontrolü
 cargo check --workspace --all-targets
 
-# 2. Doğrulama ve regresyon test paketi (release modunda ~5 sn sürer)
+# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~40 sn sürer)
 cargo test --workspace --release
 
 # 3. Geoteknik benchmark doğrulaması (8 örnek model)
@@ -60,6 +82,9 @@ cargo run --release --bin tensolyth
    - Arayüz bağıl açılması `gap_n > 0` (çekme/ayrılma), kapanması `gap_n < 0` (basınç/temas) işaretlidir. Goodman dilatasyonlu kaymada plastik açılma normal sıkışmayı artırır: `sn = sn_tr - dlam * kn * tan_psi`.
    - Gömülü açık poligon uçları (örn. zemin içinde biten palplanş/kazık alt ucu) `insert_interface` sırasında **tekil/mafsallı** kalmalı, kazık ucu altındaki sürekli zemin yırtılmamalıdır. Uç bir katman veya kazı kademesi çizgisine denk gelse de kural aynıdır.
    - Etkin bir arayüz elemanı yalnızca iki yüzü de aktif zemine, aktif kirişe veya arka arkaya bağlı başka bir arayüze dayanıyorsa gerilme aktarır (`DofMap::live_interfaces`). Kazılan taraftaki çıplak duvar yüzü su basıncını doğrudan alır.
+   - `Goodman` kayma dayanımı ayrılmaya yaklaşırken sıfıra sürekli iner (`SEPARATION_SLOPE`). Ani düşüş, kohezyonlu arayüzde dengesi olmayan yük seviyeleri bırakır.
+   - Kaya eklemleri zeminin parçasıdır: yeni eklem bütün aşamalarda etkin başlar ve su geçirir. Suyu yalnızca etkin duvar veya kaplama boyunca uzanan arayüz keser.
+   - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`).
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
    - `rayon` ile paralel hesaplanan eleman kuvvetleri ve rijitlik matrisleri global vektör/`SparseBuilder` içine **deterministik eleman sırasıyla** indirgenmelidir.
@@ -120,7 +145,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - Su tablasını metin kutusuna `(x, y)` yazmak yerine doğrudan tuval üzerinde çoklu kırıklı çizgi (`DrawPiezoLine`) olarak çizme ve köşe noktalarını sürükleyerek düzenleme aracı ekle.
 
 ### P1.4 Çok Kademeli NATM Tünel, Birleşik Ankraj/Bulon ve Hazır Model Alanlarının Bağlanması
-*Hedef dosyalar:* `crates/tensolyth-cad/src/tunnel.rs`, `crates/tensolyth-cad/src/lining.rs`, `crates/tensolyth-cad/src/lib.rs`, `crates/tensolyth-gui/src/editors.rs`
+*Hedef dosyalar:* `crates/tensolyth-cad/src/tunnel.rs`, `crates/tensolyth-cad/src/natm.rs`, `crates/tensolyth-cad/src/lib.rs`, `crates/tensolyth-gui/src/editors.rs`
 
 - [x] **Çok Kademeli NATM Tünel Kazısı ve Otomatik Kaplama** (`crates/tensolyth-cad/src/natm.rs`)**:**
   - `TunnelSection` içinde tanımlı olup henüz kullanılmayan `parts` (`1..=3`), `heading_level` ve `invert_level` alanlarını devreye alarak tünel kesitini otomatik olarak **Üstyarı (Top Heading)**, **Altyarı (Bench)** ve **Radye (Invert)** bölgelerine böl.
@@ -261,7 +286,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 *Hedef dosyalar:* `crates/tensolyth-mesh/src/mesher.rs`, `crates/tensolyth-mesh/src/quality.rs`
 
 - [ ] **Yapısal Olmayan Dörtgen (`Q4`/`Q8`) ve Radyal Tünel Ağlama:**
-  - Serbest poligon bölgelerde üçgen birleştirme (Blossom-Quad / advancing-front paving) ile dörtgen ağırlıklı (`Q4` / `Q8`) ağ üretimi ve tünel kesitleri çevresinde radyal/transfinite eşlemeli (mapped) ağlama.
+  - (Mevcut: `quads.rs` her üçgeni üç dörtgene bölerek `Q4`/`Q8` ağ üretiyor.) Serbest poligon bölgelerde üçgen birleştirme (Blossom-Quad / advancing-front paving) ile dörtgen ağırlıklı (`Q4` / `Q8`) ağ üretimi ve tünel kesitleri çevresinde radyal/transfinite eşlemeli (mapped) ağlama.
   - Eğrisel tünel ve kemer sınırlarında `T6`/`Q8` orta-kenar düğümlerinin gerçek yay geometrisine izdüşümü ve tüm Gauss noktalarında Jacobian determinantı doğrulaması (`Mesh::validate()` ve `mesh_quality()`).
   - Laplacian / açı-tabanlı / Winslow ağ yumuşatma (mesh smoothing) ve basık eleman (sliver) temizleme geçişi.
 
@@ -269,7 +294,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 *Hedef dosyalar:* `crates/*/src/**`, `crates/tensolyth-examples/src/lib.rs`, `.github/workflows/ci.yml`
 
 - [ ] **Tüm Crate'lerde Birim Test Kapsamı:**
-  - Şu an tüm testler `crates/tensolyth-fem/tests/verification.rs` altında toplanmış durumda; `tensolyth-core`, `tensolyth-model`, `tensolyth-mesh`, `tensolyth-cad` (`transfer_model`, DXF, tünel/kaplama), `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerinin her birine modül içi birim testleri ekle.
+  - `tensolyth-mesh`, `tensolyth-cad`, `tensolyth-fem` ve `tensolyth-gui` testli. `tensolyth-core`, `tensolyth-model`, `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerine modül içi birim testleri, `tensolyth-cad` içine de DXF testleri ekle.
 - [ ] **Örnek Modeller ve Kantitatif Benchmark Kontrolleri:**
   - `tensolyth-examples/src/lib.rs` içinde `plaxis_dupuit_seepage` örneğine mansap `seepage_faces` tanımını, `rs2_intro_tunnel_trench` örneğine yüzey sürşarj aşamasını ve `rs2_b5_embedded_tieback` palplanş duvarına zemin-duvar `Goodman` arayüzlerini ekle; ayrıca `HoekBrown`, `ModifiedCamClay`, çok katmanlı `K0Field` ve psödo-statik deprem örnekleri oluştur.
   - `tensolyth-cli benchmark` komutuna yalnızca çözümün bitmesini değil, analitik/referans hedef aralıklara uygunluğu (kantitatif tolerans doğrulaması) ve çalışma süresi raporlamasını ekle.
