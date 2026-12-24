@@ -28,3 +28,19 @@ fn curing_alone_does_not_change_forces() {
     assert!(scale > 100.0);
     assert!(change < 5e-3 * scale, "curing changed forces by {change:.1} of {scale:.1}");
 }
+
+#[test]
+fn stiffness_given_for_a_stage_replaces_the_automatic_one() {
+    let mut model = tensolyth_examples::lined_tunnel().unwrap();
+    let liner = model.liners.get_mut("shotcrete").unwrap();
+    liner.set_curing(true);
+    liner.initial_capacity_percent = 30.0;
+    let thrust = |m: &tensolyth_model::Model| largest(forces(&run_model(m).unwrap().stages[1]).into_iter());
+    let automatic = thrust(&model);
+    model.stages[1].liner_capacity.insert("shotcrete".into(), 30.0);
+    assert_eq!(thrust(&model), automatic);
+    model.stages[1].liner_capacity.insert("shotcrete".into(), 80.0);
+    assert!(thrust(&model) > 1.2 * automatic);
+    model.stages[1].liner_capacity.insert("shotcrete".into(), 0.0);
+    assert!(run_model(&model).is_err());
+}

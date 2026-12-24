@@ -153,7 +153,7 @@ pub enum InterfaceSide {
 }
 
 /// Extract the boundary sub-edges of a continuum element as `Vec<Vec<usize>>` (`[c0, c1]` or `[c0, c1, mid]`).
-fn continuum_elem_edges(etype: ElemType, el: &[usize]) -> Vec<Vec<usize>> {
+pub(crate) fn continuum_elem_edges(etype: ElemType, el: &[usize]) -> Vec<Vec<usize>> {
     match etype {
         ElemType::T3 => vec![
             vec![el[0], el[1]],

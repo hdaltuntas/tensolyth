@@ -7,6 +7,7 @@
 
 pub mod bolts;
 pub mod boundary;
+pub mod meshing;
 pub mod natm;
 pub mod regions;
 mod sides;
@@ -15,6 +16,7 @@ pub mod tunnel;
 
 pub use bolts::*;
 pub use boundary::*;
+pub use meshing::*;
 pub use natm::*;
 pub use regions::*;
 pub use transfer::*;
@@ -25,8 +27,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    add_beams, circle, insert_interface, insert_joined_interface, unstructured_mesh_sized,
-    CompositeSize, ConstantSize, Domain, InterfaceSide, RefinementZone,
+    add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
+    unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
 };
 use tensolyth_model::{LinerSpec, Mesh};
 
@@ -54,6 +56,8 @@ pub enum CadLineKind {
     Split,
     Liner,
     Pile,
+    /// Rock joint, fault, or other contact between ground and ground.
+    Joint,
 }
 
 impl Default for CadLineKind {
@@ -91,6 +95,13 @@ pub struct Drawing {
     /// Picked boundary pieces that restraints, loads, and seepage conditions refer to by name.
     #[serde(default)]
     pub boundary_groups: Vec<BoundaryGroup>,
+    #[serde(default)]
+    pub element: ElementShape,
+    #[serde(default)]
+    pub grading: Option<MeshGrading>,
+    /// Positions of point loads, where the mesh gets nodes.
+    #[serde(default)]
+    pub load_points: Vec<[f64; 2]>,
 }
 
 impl Drawing {
@@ -264,6 +275,7 @@ impl Drawing {
             dom.add_line(line.vertices.clone(), line.name.clone());
         }
         self.add_bolts_to_domain(&mut dom);
+        self.add_load_points_to_domain(&mut dom);
         dom
     }
 
@@ -280,15 +292,14 @@ impl Drawing {
     pub fn remesh(&self, etype: ElemType, previous: Option<&Mesh>) -> Result<Mesh> {
         self.validate_bolts()?;
         let mut dom = self.domain();
-        for f in self.number_faces(&dom, previous)? {
+        let faces = self.number_faces(&dom, previous)?;
+        for f in &faces {
             dom.add_seed(f.face.seed, f.region);
         }
 
-        let sz = CompositeSize {
-            base: Box::new(ConstantSize(self.mesh_size.max(0.05))),
-            zones: self.refinement_zones.clone(),
-        };
+        let sz = self.size_field(&faces)?;
         let mut mesh = unstructured_mesh_sized(&dom, &sz, etype)?;
+        self.check_load_points(&mesh)?;
         sides::add_side_sets(self, &dom, &mut mesh);
         boundary::add_group_sets(self, &dom, &mut mesh);
 
@@ -326,6 +337,16 @@ impl Drawing {
                 .map(|(&line, tag)| (line, tag.as_str()))
                 .collect();
             mesh = insert_joined_interface(&mesh, &parts, InterfaceSide::Right)?;
+        }
+
+        let joints: Vec<(&str, &str)> = self
+            .lines
+            .iter()
+            .filter(|l| l.kind == CadLineKind::Joint)
+            .map(|l| (l.name.as_str(), l.name.as_str()))
+            .collect();
+        if !joints.is_empty() {
+            mesh = insert_joints(&mesh, &joints)?;
         }
 
         self.add_bolt_elements(mesh)

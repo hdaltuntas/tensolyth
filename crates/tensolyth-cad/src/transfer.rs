@@ -1,11 +1,11 @@
 //! Remesh model transfer and automatic CAD structure/interface property wiring.
 
 use crate::regions::covering_old_regions;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use tensolyth_core::ElemType;
 use tensolyth_model::{
-    BoltSpec, BondSlipSpec, Fixity, InterfaceLaw, InterfaceSpec, LinerSpec, Mesh, Model,
-    PointLoad, StageLoad, WaterCondition,
+    BoltSpec, BondSlipSpec, ConstitutiveParams, ElementBlock, Fixity, InterfaceLaw,
+    InterfaceSpec, LinerSpec, Mesh, Model, PointLoad, StageLoad, WaterCondition,
 };
 
 /// Starting properties for a bolt or, if `bonded`, for a grouted bar.
@@ -28,7 +28,6 @@ pub fn default_bolt_spec(tag: &str, bonded: bool) -> BoltSpec {
 /// or `InterfaceSpec` in `model` and is activated in at least one stage (preventing orphaned CAD
 /// piles, liners, bolt patterns, and split soil interfaces).
 pub fn populate_missing_structure_specs(model: &mut Model) {
-    let first_soil = model.materials.values().next().cloned();
     let mut newly_added_tags: Vec<String> = Vec::new();
 
     for (_, b) in model.mesh.structural_blocks() {
@@ -64,20 +63,7 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
             }
             ElemType::Iface4 | ElemType::Iface6 => {
                 if !model.interfaces.contains_key(tag) {
-                    let spec = first_soil
-                        .as_ref()
-                        .and_then(|soil| InterfaceSpec::from_soil(tag, soil, 0.7, 0.1, None).ok())
-                        .unwrap_or_else(|| InterfaceSpec {
-                            name: tag.clone(),
-                            kn: 1e6,
-                            ks: 1e5,
-                            c: 5.0,
-                            phi: 25.0,
-                            psi: 0.0,
-                            sig_t: 0.0,
-                            law: InterfaceLaw::Goodman,
-                            initial_gap: 0.0,
-                        });
+                    let spec = default_interface_spec(model, b, tag);
                     model.interfaces.insert(tag.clone(), spec);
                     newly_added_tags.push(tag.clone());
                 }
@@ -87,6 +73,62 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
     }
 
     activate_new_structures(model, newly_added_tags);
+}
+
+/// Starting properties for an interface: 70 % of the strength of the weakest ground beside it.
+fn default_interface_spec(model: &Model, block: &ElementBlock, tag: &str) -> InterfaceSpec {
+    let half = block.nen() / 2;
+    let faces: HashSet<(usize, usize)> = block
+        .conn
+        .chunks(half)
+        .map(|f| (f[0].min(f[1]), f[0].max(f[1])))
+        .collect();
+    let mut beside: BTreeSet<i32> = BTreeSet::new();
+    for (_, b) in model.mesh.continuum_blocks() {
+        let corners = match b.etype {
+            ElemType::Q4 | ElemType::Q8 => 4,
+            _ => 3,
+        };
+        let on_face = b.conn.chunks(b.nen()).any(|el| {
+            (0..corners).any(|i| {
+                let (n, m) = (el[i], el[(i + 1) % corners]);
+                faces.contains(&(n.min(m), n.max(m)))
+            })
+        });
+        if on_face {
+            beside.extend(b.region);
+        }
+    }
+    let specs = beside.iter().filter_map(|r| {
+        let ground = model.materials.get(model.region_material.get(r)?)?;
+        let has_strength = matches!(
+            ground.params,
+            ConstitutiveParams::MohrCoulomb { .. } | ConstitutiveParams::DruckerPrager { .. }
+        );
+        let mut spec = InterfaceSpec::from_soil(tag, ground, 0.7, 0.1, None).ok()?;
+        if !has_strength {
+            (spec.c, spec.phi) = (5.0, 25.0);
+        }
+        Some((has_strength, spec))
+    });
+    // Strengths compare at a normal stress of 100 kPa.
+    let strength = |s: &InterfaceSpec| s.c + 100.0 * s.phi.to_radians().tan();
+    specs
+        .min_by(|(known_a, a), (known_b, b)| {
+            known_b.cmp(known_a).then(strength(a).total_cmp(&strength(b)))
+        })
+        .map(|(_, spec)| spec)
+        .unwrap_or_else(|| InterfaceSpec {
+            name: tag.to_string(),
+            kn: 1e6,
+            ks: 1e5,
+            c: 5.0,
+            phi: 25.0,
+            psi: 0.0,
+            sig_t: 0.0,
+            law: InterfaceLaw::Goodman,
+            initial_gap: 0.0,
+        })
 }
 
 /// Tag of the wall, lining, or anchor that an interface or grouted part belongs to.
@@ -102,7 +144,7 @@ pub(crate) fn supported_by(tag: &str, name: &str) -> bool {
 }
 
 /// Activate structures in the last stage, or with the wall or anchor they belong to, unless a stage
-/// has them already.
+/// has them already. Joints are part of the ground, so they are there in every stage.
 fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
     // A parent's tag is a prefix of its parts' tags, so it comes first.
     tags.sort_unstable();
@@ -112,6 +154,14 @@ fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
             .iter()
             .any(|st| st.active_structures.contains(&tag));
         if already_referenced {
+            continue;
+        }
+        let mut blocks = model.mesh.blocks.iter();
+        let is_interface = blocks.any(|b| b.is_interface() && b.tag.as_ref() == Some(&tag));
+        if is_interface && parent_tag(&tag).is_none() {
+            for st in &mut model.stages {
+                st.active_structures.insert(tag.clone());
+            }
             continue;
         }
         let mut attached_to_parent = false;
@@ -129,6 +179,14 @@ fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
             }
         }
     }
+}
+
+/// Node closest to a position that can take a load.
+pub fn nearest_node(mesh: &Mesh, p: [f64; 2]) -> Option<usize> {
+    let slip = mesh.scalar_slip_nodes();
+    let off = |n: usize| (mesh.coords[n][0] - p[0]).hypot(mesh.coords[n][1] - p[1]);
+    let nodes = (0..mesh.nn()).filter(|&n| !slip[n]);
+    nodes.min_by(|&a, &b| off(a).total_cmp(&off(b)))
 }
 
 fn filter_water_sets(water: &mut WaterCondition, mesh: &Mesh) {
@@ -214,21 +272,11 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
         .cloned()
         .collect();
 
-    let new_scalar_mask = new_mesh.scalar_slip_nodes();
     let remap_point_load = |pl: &PointLoad| -> Option<PointLoad> {
-        let old_pt = *old_model.mesh.coords.get(pl.node)?;
-        let (nearest_nid, _) = new_mesh
-            .coords
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| !new_scalar_mask[i])
-            .min_by(|(_, a), (_, b)| {
-                (a[0] - old_pt[0])
-                    .hypot(a[1] - old_pt[1])
-                    .total_cmp(&(b[0] - old_pt[0]).hypot(b[1] - old_pt[1]))
-            })?;
+        let from = pl.at.or_else(|| old_model.mesh.coords.get(pl.node).copied())?;
         Some(PointLoad {
-            node: nearest_nid,
+            node: nearest_node(&new_mesh, from)?,
+            at: pl.at,
             fx: pl.fx,
             fy: pl.fy,
         })
@@ -270,6 +318,7 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
             .iter()
             .filter_map(|&r| Some((r, st.material_override.get(&predecessor(r)?)?.clone())))
             .collect();
+        st.liner_capacity.retain(|t, _| valid_struct_tags.contains(t));
         st.active_regions = st.active_regions.as_ref().map(transfer_active);
         st.active_structures
             .retain(|t| valid_struct_tags.contains(t));

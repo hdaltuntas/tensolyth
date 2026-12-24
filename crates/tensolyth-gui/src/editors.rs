@@ -8,7 +8,7 @@ use tensolyth_fem::materials::hoek_brown::hb_parameters;
 use tensolyth_model::{
     hoek_diederichs_ratio, BoltSpec, ConstitutiveParams, Displacement, DpMatch, EdgeLoad, Fixity,
     FluxBC, GaussOrder, HeadBC, InitialStressMode, InterfaceSpec, LinerSpec, MaterialSpec, Model,
-    NonlinearMethod, StageLoad, WaterCondition,
+    NonlinearMethod, Stage, StageLoad, WaterCondition,
 };
 
 pub struct EditorWindows {
@@ -48,6 +48,8 @@ pub struct EditorWindows {
     pub new_iface_name: String,
     pub new_iface_r: f64,
     pub new_iface_tv: f64,
+
+    pub initial_level: f64,
 }
 
 impl Default for EditorWindows {
@@ -85,8 +87,135 @@ impl Default for EditorWindows {
             new_iface_name: "if_wall".into(),
             new_iface_r: 0.67,
             new_iface_tv: 0.1,
+            initial_level: 0.0,
         }
     }
+}
+
+/// Checkbox for a value that is worked out automatically unless given. Returns `true` if changed.
+fn optional_value(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut Option<f64>,
+    start: f64,
+    speed: f64,
+    range: std::ops::RangeInclusive<f64>,
+) -> bool {
+    let mut given = value.is_some();
+    let mut changed = ui.checkbox(&mut given, label).changed();
+    if changed {
+        *value = given.then_some(start);
+    }
+    if let Some(v) = value {
+        changed |= ui.add(egui::DragValue::new(v).speed(speed).range(range)).changed();
+    }
+    changed
+}
+
+/// Settings of the stresses before the first stage. Returns `true` if changed.
+fn show_initial_stress(ui: &mut egui::Ui, level: &mut f64, model: &mut Model, selected: usize) -> bool {
+    let mut changed = false;
+    let initial = &mut model.initial;
+    match initial.mode {
+        InitialStressMode::Gravity => {
+            ui.weak("Self-weight on elastic ground: horizontal stress follows from nu.");
+        }
+        InitialStressMode::K0Field => {
+            ui.horizontal(|ui| {
+                let k0 = "One K0 for all";
+                changed |= optional_value(ui, k0, &mut initial.k0, 0.5, 0.01, 0.0..=5.0);
+                if initial.k0.is_none() {
+                    ui.weak("K0 of each material is used.");
+                }
+            });
+            ui.horizontal(|ui| {
+                let y = "Surface level y [m]";
+                let any = f64::MIN..=f64::MAX;
+                changed |= optional_value(ui, y, &mut initial.surface_y, 0.0, 0.1, any);
+                if initial.surface_y.is_none() {
+                    ui.weak("Top of the ground above each point.");
+                }
+            });
+        }
+        InitialStressMode::Field => {
+            let field = initial.field.get_or_insert([-100.0, -100.0, -100.0, 0.0]);
+            ui.horizontal(|ui| {
+                for (v, name) in field.iter_mut().zip(["sxx: ", "syy: ", "szz: ", "txy: "]) {
+                    changed |= ui.add(egui::DragValue::new(v).prefix(name)).changed();
+                }
+                ui.weak("kPa, compression negative");
+            });
+            let weight = "The ground has self-weight in the stages";
+            changed |= ui.checkbox(&mut initial.gravity, weight).changed();
+        }
+        InitialStressMode::None => return false,
+    }
+
+    ui.horizontal(|ui| {
+        ui.label("Initial water:");
+        let summary = match &initial.water {
+            WaterCondition::None => "dry".to_string(),
+            WaterCondition::PiezoLine { polyline } => match polyline[..] {
+                [[_, y]] => format!("level y = {y:.2} m"),
+                _ => format!("piezometric line of {} points", polyline.len()),
+            },
+            WaterCondition::Seepage { .. } => "seepage".to_string(),
+        };
+        ui.strong(summary);
+        if ui.button("Dry").clicked() && initial.water != WaterCondition::None {
+            initial.water = WaterCondition::None;
+            changed = true;
+        }
+        ui.add(egui::DragValue::new(level).prefix("y: ").speed(0.1));
+        if ui.button("Set level").clicked() {
+            if let Ok(water) = WaterCondition::piezo(vec![[0.0, *level]]) {
+                initial.water = water;
+                changed = true;
+            }
+        }
+        if let Some(stage) = model.stages.get(selected) {
+            let hint = "Copy the piezometric line or seepage conditions of the selected stage";
+            let copy = ui.button(format!("As in stage {}", selected + 1)).on_hover_text(hint);
+            if copy.clicked() && initial.water != stage.water {
+                initial.water = stage.water.clone();
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// Stiffness of the shotcrete linings installed in a stage. Returns `true` if changed.
+fn show_curing(
+    ui: &mut egui::Ui,
+    stages: &mut [Stage],
+    selected: usize,
+    liners: &std::collections::BTreeMap<String, LinerSpec>,
+) -> bool {
+    let mut changed = false;
+    let cures = |l: &LinerSpec| l.shotcrete_ea > 0.0 || l.shotcrete_ei > 0.0;
+    for (tag, liner) in liners.iter().filter(|(_, l)| cures(l)) {
+        if !stages[selected].active_structures.contains(tag) {
+            continue;
+        }
+        let earlier = stages[..selected].iter().any(|s| s.active_structures.contains(tag));
+        let own = if earlier { 100.0 } else { liner.initial_capacity_percent };
+        ui.horizontal(|ui| {
+            let mut value = stages[selected].liner_capacity.get(tag).copied();
+            let label = format!("Shotcrete stiffness of {tag} [%]");
+            if optional_value(ui, &label, &mut value, own, 1.0, 1.0..=100.0) {
+                match value {
+                    Some(v) => stages[selected].liner_capacity.insert(tag.clone(), v),
+                    None => stages[selected].liner_capacity.remove(tag),
+                };
+                changed = true;
+            }
+            if value.is_none() {
+                ui.weak(format!("{own:.0}"));
+            }
+        });
+    }
+    changed
 }
 
 /// Interactive Material Editor (all 6 constitutive models + drainage + hydraulics +
@@ -234,6 +363,28 @@ pub fn show_material_editor(
                         .changed()
                     {
                         modified = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Unsaturated flow:");
+                    let [alpha, n, kr_min] = &mut mat.vg;
+                    for (v, name, speed, range) in [
+                        (alpha, "alpha [1/m]: ", 0.05, 0.001..=100.0),
+                        (n, "n: ", 0.02, 1.01..=20.0),
+                        (kr_min, "kr min: ", 1e-4, 1e-9..=1.0),
+                    ] {
+                        let drag = egui::DragValue::new(v).prefix(name).speed(speed).range(range);
+                        modified |= ui.add(drag).changed();
+                    }
+                })
+                .response
+                .on_hover_text("van Genuchten-Mualem parameters");
+                ui.horizontal(|ui| {
+                    let own = mat.default_k0();
+                    let label = "K0 (used by the K0 initial stresses)";
+                    modified |= optional_value(ui, label, &mut mat.k0, own, 0.01, 0.05..=5.0);
+                    if mat.k0.is_none() {
+                        ui.weak(format!("{own:.3}"));
                     }
                 });
                 ui.separator();
@@ -413,6 +564,7 @@ pub fn show_stage_manager(
                     }
                 }
             });
+            modified |= show_initial_stress(ui, &mut ed.initial_level, model, *selected_stage);
             ui.separator();
 
             // Stage timeline strip.
@@ -433,6 +585,9 @@ pub fn show_stage_manager(
             });
             ui.separator();
 
+            if *selected_stage < model.stages.len() {
+                modified |= show_curing(ui, &mut model.stages, *selected_stage, &model.liners);
+            }
             if let Some(st) = model.stages.get_mut(*selected_stage) {
                 ui.horizontal(|ui| {
                     ui.label("Stage Name:");
@@ -707,7 +862,10 @@ pub fn show_stage_manager(
                                 value(ui, &mut el.qt, "qt: ");
                             }
                             StageLoad::Point(pl) => {
-                                ui.label(format!("Node {}", pl.node));
+                                ui.label(match pl.at {
+                                    Some([x, y]) => format!("Point ({x:.2}, {y:.2})"),
+                                    None => format!("Node {}", pl.node),
+                                });
                                 value(ui, &mut pl.fx, "Fx: ");
                                 value(ui, &mut pl.fy, "Fy: ");
                             }
@@ -867,14 +1025,35 @@ pub fn show_structure_editor(
             ui.separator();
             ui.strong(format!("Liners ({})", model.liners.len()));
             for (tag, l) in &mut model.liners {
+                // The shotcrete keeps its share of the section.
+                let share = [l.shotcrete_ea / (l.e * l.a), l.shotcrete_ei / (l.e * l.i)];
                 ui.horizontal(|ui| {
                     ui.label(tag);
-                    modified |= ui.add(egui::DragValue::new(&mut l.e).prefix("E: ").speed(1e5)).changed();
-                    modified |= ui.add(egui::DragValue::new(&mut l.a).prefix("A: ").speed(0.01)).changed();
-                    modified |= ui.add(egui::DragValue::new(&mut l.i).prefix("I: ").speed(1e-4)).changed();
-                    modified |= ui
-                        .add(egui::DragValue::new(&mut l.unit_weight).prefix("gam: ").speed(0.5))
-                        .changed();
+                    let mut value = |v: &mut f64, name: &str, speed: f64, least: f64| {
+                        let drag = egui::DragValue::new(v).prefix(name).speed(speed);
+                        ui.add(drag.range(least..=f64::MAX)).changed()
+                    };
+                    let mut section = value(&mut l.e, "E: ", 1e5, 1.0);
+                    section |= value(&mut l.a, "A: ", 0.01, 1e-6);
+                    section |= value(&mut l.i, "I: ", 1e-4, 1e-9);
+                    modified |= section | value(&mut l.unit_weight, "gam: ", 0.5, 0.0);
+                    if section {
+                        l.shotcrete_ea = share[0] * l.e * l.a;
+                        l.shotcrete_ei = share[1] * l.e * l.i;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let mut cures = l.shotcrete_ea > 0.0 || l.shotcrete_ei > 0.0;
+                    if ui.checkbox(&mut cures, "Shotcrete, cures").changed() {
+                        l.set_curing(cures);
+                        modified = true;
+                    }
+                    if cures {
+                        let drag = egui::DragValue::new(&mut l.initial_capacity_percent)
+                            .prefix("when installed [%]: ")
+                            .range(1.0..=100.0);
+                        modified |= ui.add(drag).changed();
+                    }
                 });
             }
             if ui.button("+ Default Liner").clicked() {
@@ -988,6 +1167,13 @@ pub fn show_structure_editor(
                                     .prefix("psi: ")
                                     .speed(0.5)
                                     .range(0.0..=iface.phi),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(&mut iface.sig_t)
+                                    .prefix("tension: ")
+                                    .range(0.0..=1e6),
                             )
                             .changed();
                     }

@@ -285,6 +285,78 @@ fn assignment_tool_and_drafting_do_not_mix() {
 }
 
 #[test]
+fn point_load_is_placed_on_the_surface_and_stays_there() {
+    let mut w = Window::open();
+    w.app.cad.snap = false;
+    w.app.cad.osnap = false;
+    w.app.cad.tool = CadTool::PlacePointLoad;
+    w.app.selected_stage = 1;
+    // Slightly below the surface: it belongs on it.
+    w.click([15.3, 9.97]);
+    let loads = |w: &Window| -> Vec<usize> {
+        w.model().stages.iter().map(|s| s.loads.len()).collect()
+    };
+    assert_eq!(loads(&w), [0, 1]);
+    let place = |w: &Window| {
+        let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
+        assert_eq!(p.at, Some(w.model().mesh.coords[p.node]));
+        p.at.unwrap()
+    };
+    let at = place(&w);
+    assert!((at[0] - 15.3).abs() < 0.02 && at[1] == 10.0, "{at:?}");
+    w.app.drawing.mesh_size = 0.7;
+    assert!(w.app.remesh());
+    assert_eq!(place(&w), at);
+    assert!(tensolyth_fem::run_model(w.model()).is_ok());
+
+    w.click([15.0, 12.0]);
+    assert_eq!(loads(&w), [0, 1], "in the air");
+    w.app.cad.cli_input = "3, 5".into();
+    w.app.cad.submit_cli(&mut w.app.drawing);
+    w.frame(vec![]);
+    assert_eq!(loads(&w), [0, 2]);
+    w.ctrl(Key::Z);
+    assert_eq!(loads(&w), [0, 1]);
+    assert_eq!(w.app.drawing.load_points, [at]);
+}
+
+#[test]
+fn joints_and_one_sided_walls_reach_the_model() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawJoint;
+    w.click([0.0, 3.0]);
+    w.click([20.0, 4.0]);
+    w.click_with([20.0, 4.0], PointerButton::Secondary);
+    w.app.cad.tool = CadTool::DrawPile;
+    w.app.cad.wall_sides = WallSides::Left;
+    w.click([15.0, 10.0]);
+    w.click([15.0, 6.0]);
+    w.click_with([15.0, 6.0], PointerButton::Secondary);
+    assert!(w.app.remesh());
+
+    let m = w.model();
+    let interfaces: Vec<&str> = m.interfaces.keys().map(String::as_str).collect();
+    assert_eq!(interfaces, ["joint_1", "pile_2_ifR"]);
+    let on = |tag: &str| -> Vec<bool> {
+        m.stages.iter().map(|s| s.active_structures.contains(tag)).collect()
+    };
+    assert_eq!(on("joint_1"), [true, true], "part of the ground");
+    assert_eq!(on("pile_2"), [false, true]);
+    // Down the wall, left is towards larger x: that side has nodes of its own.
+    let wall = m.mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("pile_2")).unwrap();
+    let ground_on = |right: bool| {
+        m.mesh.continuum_blocks().any(|(_, b)| {
+            b.conn.chunks(b.nen()).any(|el| {
+                let x = el[..3].iter().map(|&n| m.mesh.coords[n][0]).sum::<f64>() / 3.0;
+                (x > 15.0) == right && el.contains(wall.conn.last().unwrap())
+            })
+        })
+    };
+    assert!(!ground_on(true) && ground_on(false));
+    assert!(tensolyth_fem::run_model(m).is_ok());
+}
+
+#[test]
 fn designed_tunnel_comes_with_supports_and_stages() {
     let mut w = Window::open();
     let cad = &mut w.app.cad;

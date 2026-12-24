@@ -339,6 +339,11 @@ pub fn paint_cad_supports(
 
     for l in drawing.lines.iter().filter(|l| l.visible) {
         let path: Vec<Pos2> = l.vertices.iter().map(|&p| to_screen(p)).collect();
+        if l.kind == CadLineKind::Joint {
+            let shade = if installed(&l.name) { INTERFACE } else { faint(INTERFACE) };
+            painter.extend(Shape::dashed_line(&path, Stroke::new(2.5_f32, shade), 10.0, 4.0));
+            continue;
+        }
         if !matches!(l.kind, CadLineKind::Liner | CadLineKind::Pile) {
             painter.add(Shape::line(path, Stroke::new(1.5_f32, Color32::LIGHT_GRAY)));
             continue;

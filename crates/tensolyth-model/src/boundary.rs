@@ -51,6 +51,9 @@ pub struct EdgeLoad {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PointLoad {
     pub node: usize,
+    /// Where the load acts, if it was placed at a position. A new mesh finds its node from this.
+    #[serde(default)]
+    pub at: Option<[f64; 2]>,
     #[serde(default)]
     pub fx: f64,
     #[serde(default)]

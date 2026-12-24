@@ -13,6 +13,10 @@ pub struct Stage {
     pub active_regions: Option<BTreeSet<i32>>,
     #[serde(default)]
     pub active_structures: BTreeSet<String>,
+    /// Stiffness of the shotcrete in a lining in this stage [%]. Linings not listed have
+    /// `LinerSpec::initial_capacity_percent` in the stage that installs them and 100 % later.
+    #[serde(default)]
+    pub liner_capacity: BTreeMap<String, f64>,
     #[serde(default)]
     pub material_override: BTreeMap<i32, String>,
     #[serde(default)]
@@ -44,6 +48,7 @@ impl Stage {
             name: name.into(),
             active_regions: None,
             active_structures: BTreeSet::new(),
+            liner_capacity: BTreeMap::new(),
             material_override: BTreeMap::new(),
             loads: Vec::new(),
             water: WaterCondition::None,
@@ -84,6 +89,14 @@ impl Stage {
                 "stage '{}': seismic kh and kv must be finite and in [-1, 1]",
                 self.name
             )));
+        }
+        for (tag, percent) in &self.liner_capacity {
+            if !(0.0 < *percent && *percent <= 100.0) {
+                return Err(TensoLythError::Model(format!(
+                    "stage '{}': the shotcrete stiffness of '{tag}' must be in (0, 100] %",
+                    self.name
+                )));
+            }
         }
         self.water.validate()
     }

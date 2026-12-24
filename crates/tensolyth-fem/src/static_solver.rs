@@ -798,8 +798,14 @@ where
     for (tag, spec) in &model.liners {
         if active_structures.contains(tag) {
             let is_install_stage = state.struct_activation_stage.get(tag) == Some(&stage_idx);
-            let eff_spec = if is_install_stage && spec.initial_capacity_percent < 100.0 {
-                spec.at_shotcrete_capacity(spec.initial_capacity_percent)?
+            let own = if is_install_stage {
+                spec.initial_capacity_percent
+            } else {
+                100.0
+            };
+            let percent = stage.liner_capacity.get(tag).copied().unwrap_or(own);
+            let eff_spec = if percent < 100.0 {
+                spec.at_shotcrete_capacity(percent)?
             } else {
                 spec.clone()
             };

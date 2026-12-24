@@ -10,11 +10,13 @@ mod stage_canvas;
 mod workflow;
 
 use assign::{
-    apply_to_boundary, apply_to_regions, chain, distance_to, move_piezo_vertex, region_menu,
-    set_piezo_line, show_assign_panel, AssignState, BoundaryCommand, RegionCommand,
+    add_point_load, apply_to_boundary, apply_to_regions, chain, distance_to, move_piezo_vertex,
+    region_menu, set_piezo_line, show_assign_panel, AssignState, BoundaryCommand, RegionCommand,
+    Scope,
 };
 use cad_tools::{
     show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool, DraggedVertex,
+    WallSides,
 };
 use history::{Document, History};
 use eframe::egui;
@@ -40,8 +42,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use tensolyth_cad::{
-    append_tunnel_stages, export_dxf, import_dxf, populate_missing_structure_specs,
-    transfer_model, Drawing, PlacedTunnel,
+    append_tunnel_stages, export_dxf, import_dxf, nearest_node, populate_missing_structure_specs,
+    transfer_model, Drawing, ElementShape, MeshGrading, PlacedTunnel,
 };
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
 use tensolyth_fem::nonlinear::SolveProgress;
@@ -55,7 +57,7 @@ use tensolyth_io::{
 };
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::{
-    Fixity, InitialStress, MaterialSpec, Model, SolverSettings, Stage, WaterCondition,
+    Fixity, InitialStress, MaterialSpec, Model, PointLoad, SolverSettings, Stage, WaterCondition,
 };
 use tensolyth_post::{
     gravity_equilibrium_budget, nodal_scalar_field, principal_stresses, spr_stress,
@@ -321,6 +323,37 @@ impl TensoLythApp {
         }
     }
 
+    /// Add a point load of the chosen force to the stages in scope, and a mesh node to carry it.
+    fn place_point_load(&mut self, at: [f64; 2]) {
+        if self.model.is_none() {
+            self.status_text = "Generate a mesh before placing a point load.".into();
+            return;
+        }
+        let Some(at) = self.drawing.ground_point(at) else {
+            self.status_text = "A point load must act on the ground.".into();
+            return;
+        };
+        if !self.ready_to_assign() {
+            return;
+        }
+        let Some(ref mut model) = self.model else { return };
+        let Some(node) = nearest_node(&model.mesh, at) else { return };
+        let [fx, fy] = self.cad.point_force;
+        let load = PointLoad {
+            node,
+            at: Some(at),
+            fx,
+            fy,
+        };
+        add_point_load(&mut model.stages, &load, self.selected_stage, self.assign.scope);
+        if !self.drawing.load_points.contains(&at) {
+            self.drawing.load_points.push(at);
+        }
+        if self.remesh() {
+            self.status_text = format!("Point load at ({:.2}, {:.2}).", at[0], at[1]);
+        }
+    }
+
     /// Show a tunnel just drawn and generate its stages if asked for.
     fn tunnel_placed(&mut self, tunnel: &PlacedTunnel) {
         self.mode = WorkspaceMode::Cad;
@@ -460,9 +493,12 @@ impl TensoLythApp {
 
     /// Mesh the drawing and carry the model over. Returns `false` if meshing failed.
     fn remesh(&mut self) -> bool {
+        if let Some(ref model) = self.model {
+            self.drawing.prune_load_points(model);
+        }
         self.track_history();
         let previous = self.model.as_ref().map(|m| &m.mesh);
-        match self.drawing.remesh(ElemType::T6, previous) {
+        match self.drawing.remesh(self.drawing.element.into(), previous) {
             Ok(mesh) => {
                 let q = mesh_quality(&mesh);
                 let mut new_model = if let Some(ref old) = self.model {
@@ -1117,7 +1153,7 @@ impl TensoLythApp {
                         }
                     }
                     if ui
-                        .add_enabled(!self.solving, egui::Button::new("Mesh T6"))
+                        .add_enabled(!self.solving, egui::Button::new("Mesh"))
                         .clicked()
                     {
                         self.generate_mesh_from_cad();
@@ -1187,11 +1223,13 @@ impl TensoLythApp {
                         CadTool::DrawVoid,
                         CadTool::DrawLiner,
                         CadTool::DrawPile,
+                        CadTool::DrawJoint,
                         CadTool::DrawSplitLine,
                         CadTool::DrawBolt,
                         CadTool::DrawBoltPattern,
                         CadTool::PlaceRefinementZone,
                         CadTool::DrawPiezoLine,
+                        CadTool::PlacePointLoad,
                     ] {
                         let active = self.cad.tool == tool && self.assign.tool.is_none();
                         if ui.selectable_label(active, tool.label()).clicked() {
@@ -1199,8 +1237,35 @@ impl TensoLythApp {
                             self.assign.stop();
                         }
                     }
-                    if self.cad.tool == CadTool::DrawPiezoLine {
-                        ui.weak(self.assign.scope.label());
+                    if matches!(self.cad.tool, CadTool::DrawPiezoLine | CadTool::PlacePointLoad) {
+                        ui.horizontal(|ui| {
+                            for scope in [Scope::Onward, Scope::ThisStage] {
+                                ui.selectable_value(&mut self.assign.scope, scope, scope.label());
+                            }
+                        });
+                    }
+                    if self.cad.tool == CadTool::PlacePointLoad {
+                        ui.horizontal(|ui| {
+                            let [fx, fy] = &mut self.cad.point_force;
+                            ui.add(egui::DragValue::new(fx).prefix("Fx [kN/m]: "));
+                            ui.add(egui::DragValue::new(fy).prefix("Fy [kN/m]: "));
+                        });
+                        ui.weak("Click, or enter coordinates below. Fy is positive upward.");
+                    }
+                    if self.cad.tool == CadTool::DrawPile {
+                        ui.horizontal(|ui| {
+                            ui.label("Interface:");
+                            for (sides, label) in [
+                                (WallSides::Both, "Both sides"),
+                                (WallSides::Left, "Left"),
+                                (WallSides::Right, "Right"),
+                            ] {
+                                ui.selectable_value(&mut self.cad.wall_sides, sides, label);
+                            }
+                        });
+                        if self.cad.wall_sides != WallSides::Both {
+                            ui.weak("Seen from the first point to the last.");
+                        }
                     }
                     if matches!(self.cad.tool, CadTool::DrawBolt | CadTool::DrawBoltPattern) {
                         self.cad.bolt.show(ui, &self.drawing);
@@ -1241,6 +1306,38 @@ impl TensoLythApp {
                             .speed(0.1)
                             .range(0.05..=20.0),
                     );
+                    ui.horizontal(|ui| {
+                        ui.label("Elements:");
+                        for (shape, label) in [
+                            (ElementShape::T6, "T6"),
+                            (ElementShape::T3, "T3"),
+                            (ElementShape::Q8, "Q8"),
+                            (ElementShape::Q4, "Q4"),
+                        ] {
+                            ui.selectable_value(&mut self.drawing.element, shape, label);
+                        }
+                    });
+                    let mut graded = self.drawing.grading.is_some();
+                    let near = "Finer near excavations, supports, and joints";
+                    if ui.checkbox(&mut graded, near).changed() {
+                        self.drawing.grading = graded.then(MeshGrading::default);
+                    }
+                    if let Some(grading) = &mut self.drawing.grading {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut grading.h_near)
+                                    .prefix("h near [m]: ")
+                                    .speed(0.02)
+                                    .range(0.05..=20.0),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut grading.growth)
+                                    .prefix("Growth per m: ")
+                                    .speed(0.01)
+                                    .range(0.01..=2.0),
+                            );
+                        });
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("NATM Tunnel...").clicked() {
                             self.cad.show_tunnel_designer = true;
@@ -2057,6 +2154,9 @@ impl TensoLythApp {
         }
 
         self.take_new_specs();
+        if let Some(at) = self.cad.new_point_load.take() {
+            self.place_point_load(at);
+        }
 
         // An edit is one undo step once the mouse button is up and no text is being typed.
         self.notice_drawing_edits();

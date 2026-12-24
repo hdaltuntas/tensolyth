@@ -26,6 +26,10 @@ Before solving, the canvas shows how the selected stage is set up: regions colou
 
 ### Bolts and Anchors
 
+`Rock Joint / Contact` draws a discontinuity between ground and ground. `Pile` can have an interface on both sides or on one, seen from its first point to its last. `Point Load` places a force by click or by coordinates in the stages in scope; it keeps its position when the mesh changes. Below the global mesh size, choose the element type and a finer mesh near excavations, supports, and joints.
+
+The Stage Manager sets K0, surface level, stress tensor, and water of the initial stresses, and the shotcrete stiffness per stage. K0 and the van Genuchten parameters of each material are in the Material Library.
+
 The tunnel designer can divide the excavation into heading, bench, and invert, line the perimeter with the section of the Lining Designer, and generate the excavation stages. Generating stages meshes the drawing and appends, for each part, one stage that excavates it and releases a share of the ground forces, and one that installs its lining and bolts. Shotcrete has the given fresh stiffness in the stage that installs it and full stiffness afterwards.
 
 The bolt tools and the tunnel designer draw end-anchored bolts, fully bonded bolts, or tieback anchors with a grouted length. Bolts drawn with the same `Group` share properties and are installed together; an empty group makes a new one. `EA`, yield force `Ty`, and `Pre` (pretension) are per bolt in kN and divided by the out-of-plane spacing. They are set when a group is created and can be changed later under `Structure & Interface Properties`. The canvas draws grouted parts thicker.

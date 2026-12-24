@@ -106,11 +106,21 @@ pub enum CadTool {
     DrawVoid,
     DrawLiner,
     DrawPile,
+    DrawJoint,
     DrawSplitLine,
     DrawBolt,
     DrawBoltPattern,
     PlaceRefinementZone,
     DrawPiezoLine,
+    PlacePointLoad,
+}
+
+/// Sides of a wall that get an interface, seen from its first point to its last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallSides {
+    Both,
+    Left,
+    Right,
 }
 
 /// Vertex being dragged with the select tool.
@@ -129,11 +139,13 @@ impl CadTool {
             Self::DrawVoid => "Void / Hole",
             Self::DrawLiner => "Liner / Beam",
             Self::DrawPile => "Pile (+Interfaces)",
+            Self::DrawJoint => "Rock Joint / Contact",
             Self::DrawSplitLine => "Split / Constraint Line",
             Self::DrawBolt => "Single Bolt / Anchor",
             Self::DrawBoltPattern => "Bolt Pattern Along Edge",
             Self::PlaceRefinementZone => "Refinement Zone",
             Self::DrawPiezoLine => "Piezometric Line (stage)",
+            Self::PlacePointLoad => "Point Load (stage)",
         }
     }
 }
@@ -175,6 +187,11 @@ pub struct CadState {
     pub pattern_bolt_len: f64,
     pub pattern_bolt_spacing: f64,
     pub pattern_flip_side: bool,
+    pub wall_sides: WallSides,
+    /// Force of the next point load [kN/m].
+    pub point_force: [f64; 2],
+    /// Position picked for a point load, for the model to take over.
+    pub new_point_load: Option<[f64; 2]>,
     pub bolt: BoltOptions,
     /// Properties of newly drawn bolts, for the model to take over.
     pub new_bolt_specs: Vec<BoltSpec>,
@@ -214,6 +231,9 @@ impl Default for CadState {
             pattern_bolt_len: 3.0,
             pattern_bolt_spacing: 1.5,
             pattern_flip_side: false,
+            wall_sides: WallSides::Both,
+            point_force: [0.0, -100.0],
+            new_point_load: None,
             bolt: BoltOptions::default(),
             new_bolt_specs: Vec::new(),
             new_liner_specs: Vec::new(),
@@ -385,6 +405,10 @@ impl CadState {
     pub fn push_point(&mut self, pt: [f64; 2], drawing: &mut Drawing) -> bool {
         match self.tool {
             CadTool::SelectDrag => false,
+            CadTool::PlacePointLoad => {
+                self.new_point_load = Some(pt);
+                false
+            }
             CadTool::PlaceRefinementZone => {
                 let idx = drawing.refinement_zones.len() + 1;
                 drawing.add_refinement_zone(
@@ -463,7 +487,24 @@ impl CadState {
             }
             CadTool::DrawPile if pts.len() >= 2 => {
                 let idx = drawing.lines.len() + 1;
-                drawing.add_line(format!("pile_{idx}"), pts, CadLineKind::Pile);
+                let mut pts = pts;
+                if self.wall_sides == WallSides::Both {
+                    drawing.add_line(format!("pile_{idx}"), pts, CadLineKind::Pile);
+                    return true;
+                }
+                // A ring has its interface on the right side.
+                if self.wall_sides == WallSides::Left {
+                    pts.reverse();
+                }
+                drawing.add_line(format!("pile_{idx}"), pts, CadLineKind::Liner);
+                if let Some(line) = drawing.lines.last_mut() {
+                    line.ring = Some(line.name.clone());
+                }
+                true
+            }
+            CadTool::DrawJoint if pts.len() >= 2 => {
+                let idx = drawing.lines.len() + 1;
+                drawing.add_line(format!("joint_{idx}"), pts, CadLineKind::Joint);
                 true
             }
             CadTool::DrawSplitLine if pts.len() >= 2 => {

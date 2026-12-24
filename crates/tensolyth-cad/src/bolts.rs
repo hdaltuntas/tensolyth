@@ -221,8 +221,8 @@ fn check_bond(mesh: &Mesh, bolt: &CadBolt, set: &str, part: [[f64; 2]; 2]) -> Re
         return Ok(());
     }
     Err(TensoLythError::Cad(format!(
-        "the bonded part of '{}' must lie in the ground, without passing through a void or a wall \
-         with interfaces",
+        "the bonded part of '{}' must lie in the ground, without passing through a void, a joint, \
+         or a wall with interfaces",
         bolt.name
     )))
 }

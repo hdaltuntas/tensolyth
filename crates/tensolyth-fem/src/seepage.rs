@@ -1,6 +1,7 @@
 //! Steady saturated-unsaturated groundwater seepage solver (van Genuchten-Mualem + Picard
 //! iteration + seepage-face active-set switching).
 
+use crate::assembly::{active_beam_edges, beam_along};
 use crate::elements::{edge_shape_1d, gauss_1d, BlockGeometry};
 use crate::linsolve::{SparseBuilder, SparseLU, SymbolicCache};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +29,7 @@ pub struct SeepageResult {
     pub iterations: usize,
 }
 
-/// Solve steady saturated-unsaturated seepage on active continuum regions (treating all interfaces as active).
+/// Solve steady saturated-unsaturated seepage on active continuum regions (treating all structures as active).
 #[allow(clippy::too_many_arguments)]
 pub fn solve_seepage(
     mesh: &Mesh,
@@ -40,10 +41,9 @@ pub fn solve_seepage(
     flux_bcs: &[FluxBC],
     seepage_faces: &[String],
 ) -> Result<SeepageResult> {
-    let all_ifaces: BTreeSet<String> = mesh
+    let all_structures: BTreeSet<String> = mesh
         .blocks
         .iter()
-        .filter(|b| b.is_interface())
         .filter_map(|b| b.tag.clone())
         .collect();
     solve_seepage_staged(
@@ -51,7 +51,7 @@ pub fn solve_seepage(
         geoms,
         analysis,
         active_regions,
-        &all_ifaces,
+        &all_structures,
         region_mats,
         head_bcs,
         flux_bcs,
@@ -60,7 +60,8 @@ pub fn solve_seepage(
 }
 
 /// Solve steady saturated-unsaturated seepage on active continuum regions, tying hydraulic head
-/// DOFs across **inactive** interfaces so un-installed walls/joints never block groundwater flow.
+/// DOFs across interfaces unless an active wall or lining runs along them. Joints without one let
+/// water through.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_seepage_staged(
     mesh: &Mesh,
@@ -73,6 +74,7 @@ pub fn solve_seepage_staged(
     flux_bcs: &[FluxBC],
     seepage_faces: &[String],
 ) -> Result<SeepageResult> {
+    let beams = active_beam_edges(mesh, active_structures);
     let nn = mesh.nn();
     let mut active_node = vec![false; nn];
     let mut parent: Vec<usize> = (0..nn).collect();
@@ -98,10 +100,11 @@ pub fn solve_seepage_staged(
                 .tag
                 .as_ref()
                 .is_some_and(|t| active_structures.contains(t));
-            if !is_active {
-                let half = b.nen() / 2;
-                for e in 0..b.ne() {
-                    let el = b.elem(e);
+            let half = b.nen() / 2;
+            for e in 0..b.ne() {
+                let el = b.elem(e);
+                let along_beam = el.chunks(half).any(|face| beam_along(&beams, face));
+                if !(is_active && along_beam) {
                     for k in 0..half {
                         let r1 = find(&mut parent, el[k]);
                         let r2 = find(&mut parent, el[half + k]);

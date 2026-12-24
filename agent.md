@@ -129,9 +129,9 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 - [x] **Birleşik CAD Bulon / Ankraj (Grouted Bolt & Tieback) Aracı** (`crates/tensolyth-cad/src/bolts.rs`)**:**
   - `CadBolt` yapısına bulon tipi (`EndAnchoredBar2`, `FullyBondedBond4`, `AnchoredTiebackTendon3Bond4`), serbest boy / kök boyu oranı (`bond_ratio` veya `bonded_length`), öngerme (`pretension`) ve `BoltSpec` grup adı ekle.
   - Tekil ankrajlar, bulon dizileri (`BoltPattern`) ve radyal tünel bulonları için serbest boyda `Tendon3` + kök boyunda ağla uyumlu `Bond4` zincirini otomatik üret.
-- [ ] **Özel Kaya Eklemi / Tek Taraflı Arayüz Çizim Aracı (`DrawJoint`):**
+- [x] **Özel Kaya Eklemi / Tek Taraflı Arayüz Çizim Aracı (`DrawJoint`):**
   - Kazık (`Beam2` + çift taraflı arayüz) dışında, kiriş içermeyen saf süreksizlik/fay/kaya eklemi (`insert_interface` `Both`) ve istinat duvarı sırtı için tek taraflı (`Left` veya `Right`) arayüz çizim aracını CAD araç çubuğuna ekle.
-- [ ] **Veri Modelinde Hazır Olup GUI'de Eksik Olan Ayarların Açılması (`editors.rs`):**
+- [x] **Veri Modelinde Hazır Olup GUI'de Eksik Olan Ayarların Açılması (`editors.rs`):**
   - **Başlangıç Gerilmesi (`InitialStress`):** `K0Field` için manuel `k0` ve `surface_y`, `Field` için tam `(sxx, syy, szz, txy)` tensörü, `Gravity` için malzeme bazlı `MaterialSpec.k0` ve başlangıç yeraltı suyu (`initial.water`) seçimi.
   - **Aşama Bazlı Kaplama Kürlenmesi:** Her aşamada yeni veya mevcut kaplamalar için püskürtme beton yaşlanma yüzdesi / aşama bazlı `LinerSpec` rijitlik çarpanı.
   - **Koordinat Tabanlı Tekil Yük (`PointLoad`):** Ham düğüm numarası (`usize`) yerine `(x, y)` koordinatına bağlı, yeniden ağlamada kaybolmayan tekil kuvvet (`fx, fy`) aracı ve editörü.

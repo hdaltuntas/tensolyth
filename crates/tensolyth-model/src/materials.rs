@@ -737,6 +737,16 @@ impl LinerSpec {
         Ok(())
     }
 
+    /// Let the whole section stiffen like shotcrete, or none of it.
+    pub fn set_curing(&mut self, cures: bool) {
+        let share = if cures { self.e } else { 0.0 };
+        self.shotcrete_ea = share * self.a;
+        self.shotcrete_ei = share * self.i;
+        if !cures {
+            self.initial_capacity_percent = 100.0;
+        }
+    }
+
     pub fn at_shotcrete_capacity(&self, percent: f64) -> Result<Self> {
         if !percent.is_finite() || !(0.0 < percent && percent <= 100.0) {
             return Err(TensoLythError::Model(

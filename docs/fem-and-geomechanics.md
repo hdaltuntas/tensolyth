@@ -31,13 +31,13 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
   - `UndrainedC`: Total-stress undrained analysis (`phi_u = 0, c = su, E_u, nu_u`); steady Biot pore forces are skipped automatically to prevent double counting.
 - **Steady Saturated-Unsaturated Seepage (`seepage.rs`):**
   - Solves $\nabla \cdot (\mathbf{K}_{\text{sat}} k_r(\psi) \nabla h) = 0$ with van Genuchten-Mualem relative permeability $k_r(\psi)$, Picard relaxation, and active-set seepage-face boundary switching ($h = y$ under outflow, zero-flux when inflow would be required).
-  - `solve_seepage_staged` ties hydraulic head DOFs across **inactive** interfaces so un-installed sheet piles or joints never obstruct groundwater flow prior to activation.
+  - `solve_seepage_staged` ties hydraulic head DOFs across interfaces except where an active wall or lining runs along them. Un-installed walls and rock joints therefore let water through.
 - **Submerged Ponded Water Tractions (`pore.rs`):**
   - `add_submerged_boundary_pressure` dynamically detects active exposed continuum faces (`count == 1` among active regions, including newly excavated submerged pit/trench floors and walls) in both `PiezoLine` and `Seepage` (`HeadBC`) modes while skipping normal-restrained far-field truncation boundaries.
 
 ## 4. Structural & Interface Elements (`structural.rs`, `assembly.rs`)
 
-- **Timoshenko Liners / Walls (`BEAM2`):** Exact Przemieniecki (1968) plane-strain (`E / (1 - nu^2)`) and axisymmetric (`r`-weighted) Timoshenko beam element with zero shear locking, gravity/seismic self-weight (`unit_weight * a`), and installation-stage green-shotcrete stiffness scaling (`initial_capacity_percent`). When the shotcrete cures in the next stage, the forces already in the lining stay; the full stiffness applies to later deformation only.
+- **Timoshenko Liners / Walls (`BEAM2`):** Exact Przemieniecki (1968) plane-strain (`E / (1 - nu^2)`) and axisymmetric (`r`-weighted) Timoshenko beam element with zero shear locking, gravity/seismic self-weight (`unit_weight * a`), and installation-stage green-shotcrete stiffness scaling (`initial_capacity_percent`). When the shotcrete cures in the next stage, the forces already in the lining stay; the full stiffness applies to later deformation only. `Stage::liner_capacity` gives the stiffness for a stage explicitly.
 - **Bolts & Pretensioned Tiebacks (`BAR2`, `BOND4`, `TENDON3`):**
   - `BAR2`: End-anchored bolt with out-of-plane spacing, pretension, and incremental elasto-plastic yield history (`+- T_y`).
   - `BOND4`: 4-node (`[host0, host1, slip0, slip1]`) embedded grouted bar with dedicated scalar slip DOFs and incremental 2-point Newton-Cotes elastic-perfectly-plastic bond-slip springs (`k_bond`, `tau_max`).

@@ -253,8 +253,24 @@ pub fn unstructured_mesh(domain: &Domain, h: f64, etype: ElemType) -> Result<Mes
     unstructured_mesh_sized(domain, &crate::sizing::ConstantSize(h), etype)
 }
 
-/// Generate a conforming unstructured T3 or T6 mesh from a `Domain` using a graded `SizeField`
-/// (e.g., `DistanceSize` or `CompositeSize` with local circular `RefinementZone`s).
+/// A size field multiplied by a factor.
+struct Scaled<'a>(&'a dyn crate::sizing::SizeField, f64);
+
+impl crate::sizing::SizeField for Scaled<'_> {
+    fn size_at(&self, x: f64, y: f64) -> f64 {
+        self.1 * self.0.size_at(x, y)
+    }
+    fn min_size(&self) -> f64 {
+        self.1 * self.0.min_size()
+    }
+    fn max_size(&self) -> f64 {
+        self.1 * self.0.max_size()
+    }
+}
+
+/// Generate a conforming unstructured mesh from a `Domain` using a graded `SizeField`
+/// (e.g., `DistanceSize` or `CompositeSize` with local circular `RefinementZone`s). `Q4` and `Q8`
+/// elements come from dividing triangles of twice the size.
 pub fn unstructured_mesh_sized(
     domain: &Domain,
     size_field: &dyn crate::sizing::SizeField,
@@ -267,10 +283,18 @@ pub fn unstructured_mesh_sized(
             "size_field must produce finite positive sizes".into(),
         ));
     }
-    if etype != ElemType::T3 && etype != ElemType::T6 {
-        return Err(TensoLythError::Mesh(
-            "unstructured_mesh only produces T3 or T6 elements".into(),
-        ));
+    match etype {
+        ElemType::T3 | ElemType::T6 => {}
+        ElemType::Q4 | ElemType::Q8 => {
+            let coarse = Scaled(size_field, 2.0);
+            let triangles = unstructured_mesh_sized(domain, &coarse, ElemType::T3)?;
+            return crate::quads::triangles_to_quads(&triangles, etype);
+        }
+        _ => {
+            return Err(TensoLythError::Mesh(
+                "unstructured_mesh only produces T3, T6, Q4, or Q8 elements".into(),
+            ));
+        }
     }
     if domain.polygons.is_empty() {
         return Err(TensoLythError::Mesh(

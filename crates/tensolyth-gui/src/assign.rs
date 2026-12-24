@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use tensolyth_cad::{BoundarySegment, EdgeSpan};
 use tensolyth_core::Result;
-use tensolyth_model::{EdgeLoad, FluxBC, HeadBC, Model, Stage, StageLoad, WaterCondition};
+use tensolyth_model::{
+    EdgeLoad, FluxBC, HeadBC, Model, PointLoad, Stage, StageLoad, WaterCondition,
+};
 
 /// Stages an assignment applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +385,14 @@ pub fn apply_to_boundary(
                 BoundaryCommand::Restrain(..) | BoundaryCommand::Load(..) => {}
             }
         }
+    }
+}
+
+/// Add a point load to the selected stage, and to later ones with `Scope::Onward`.
+pub fn add_point_load(stages: &mut [Stage], load: &PointLoad, selected: usize, scope: Scope) {
+    let range = scope.stages(selected, stages.len());
+    for stage in &mut stages[range] {
+        stage.loads.push(StageLoad::Point(load.clone()));
     }
 }
 
