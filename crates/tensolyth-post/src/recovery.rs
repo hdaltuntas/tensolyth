@@ -297,7 +297,7 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
 }
 
 /// Scalar nodal field selector shared across Canvas, Query Line, and VTU/CSV exports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarField {
     DispMag,
     Ux,
@@ -334,6 +334,57 @@ impl ScalarField {
             Self::Head => "total head [m]",
         }
     }
+
+    /// The value of a stress field, tension positive; `None` for fields that are not stresses.
+    pub fn of_stress(self, s: &Stress4) -> Option<f64> {
+        let principal = || principal_stresses(s);
+        let value = match self {
+            Self::Sxx => s[0],
+            Self::Syy => s[1],
+            Self::Szz => s[2],
+            Self::Txy => s[3],
+            Self::S1 => principal().s1,
+            Self::S3 => principal().s3,
+            Self::VonMises => principal().von_mises,
+            _ => return None,
+        };
+        Some(if s[0].is_finite() { value } else { f64::NAN })
+    }
+}
+
+/// Sign convention for showing stresses. Results are always stored tension positive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StressSign {
+    #[default]
+    TensionPositive,
+    /// Geotechnical convention, with `s1` the largest compression.
+    CompressionPositive,
+}
+
+impl StressSign {
+    /// The stored field that shows `field` in this convention, and the factor to multiply it by.
+    ///
+    /// Pore pressures are compression positive in both conventions.
+    pub fn source(self, field: ScalarField) -> (ScalarField, f64) {
+        use ScalarField::*;
+        match (self, field) {
+            (Self::CompressionPositive, S1) => (S3, -1.0),
+            (Self::CompressionPositive, S3) => (S1, -1.0),
+            (Self::CompressionPositive, Sxx | Syy | Szz | Txy) => (field, -1.0),
+            _ => (field, 1.0),
+        }
+    }
+
+    /// What to write next to the name of a field whose sign depends on the convention.
+    pub fn note(self, field: ScalarField) -> &'static str {
+        use ScalarField::*;
+        match (self, field) {
+            (_, Pore | ExcessPore) => "compression +",
+            (Self::TensionPositive, Sxx | Syy | Szz | Txy | S1 | S3) => "tension +",
+            (Self::CompressionPositive, Sxx | Syy | Szz | Txy | S1 | S3) => "compression +",
+            _ => "",
+        }
+    }
 }
 
 /// Compute a canonical nodal scalar field (used identically by GUI, Query Line, and Exports — Fixes Post #3).
@@ -365,23 +416,7 @@ pub fn nodal_scalar_field(mesh: &Mesh, stage: &StageResult, field: ScalarField) 
         | ScalarField::S3
         | ScalarField::VonMises => {
             let sigs = spr_stress(mesh, stage);
-            sigs.iter()
-                .map(|s| {
-                    if !s[0].is_finite() {
-                        return f64::NAN;
-                    }
-                    match field {
-                        ScalarField::Sxx => s[0],
-                        ScalarField::Syy => s[1],
-                        ScalarField::Szz => s[2],
-                        ScalarField::Txy => s[3],
-                        ScalarField::S1 => principal_stresses(s).s1,
-                        ScalarField::S3 => principal_stresses(s).s3,
-                        ScalarField::VonMises => principal_stresses(s).von_mises,
-                        _ => f64::NAN,
-                    }
-                })
-                .collect()
+            sigs.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
         }
         ScalarField::EpsP => average_gp_scalar(mesh, stage, &stage.eps_p, false),
         ScalarField::Pore => average_gp_scalar(mesh, stage, &stage.pore, false),
@@ -439,4 +474,29 @@ fn average_gp_scalar(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compression_positive_fields_match_the_geotechnical_stresses() {
+        let sig = [-120.0, -300.0, -90.0, 40.0];
+        let pr = principal_stresses(&sig);
+        let shown = |field| {
+            let (source, factor) = StressSign::CompressionPositive.source(field);
+            source.of_stress(&sig).unwrap() * factor
+        };
+        assert_eq!(shown(ScalarField::S1), pr.geotech_sigma1());
+        assert_eq!(shown(ScalarField::S3), pr.geotech_sigma3());
+        assert!(shown(ScalarField::S1) >= shown(ScalarField::S3));
+        assert_eq!(shown(ScalarField::Syy), 300.0);
+        assert_eq!(shown(ScalarField::VonMises), pr.von_mises);
+        for field in [ScalarField::Pore, ScalarField::Uy, ScalarField::Head] {
+            assert_eq!(StressSign::CompressionPositive.source(field), (field, 1.0));
+            assert_eq!(field.of_stress(&sig), None);
+        }
+        assert!(ScalarField::S1.of_stress(&[f64::NAN; 4]).unwrap().is_nan());
+    }
 }

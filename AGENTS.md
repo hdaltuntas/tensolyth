@@ -6,8 +6,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (24 Aralık 2026)
 
-- **Tamamlanan:** P0 ve P1'in tamamı (P1.1–P1.5). **Sıradaki iş: P2.1** (yumuşak kontur çizimi, renk haritaları, ölçek kilidi).
-- **Doğrulama:** `cargo check` uyarısız, 130 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5) ve P2.1. **Sıradaki iş: P2.2** (kritik SRF durumu, canlı SRF ilerlemesi, SRF–deplasman eğrisi).
+- **Doğrulama:** `cargo check` uyarısız, 138 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -185,11 +185,11 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 ## 6. Yapılacaklar — Faz P2: RS2 Interpret (Görselleştirme, SRF Kayma Mekanizması ve Raporlama)
 
 ### P2.1 GPU Batch Yumuşak Kontur Çizimi (`egui::epaint::Mesh`) ve Ölçek Kontrolleri
-*Hedef dosyalar:* `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-gui/src/results_tools.rs`
+*Dosyalar:* `crates/tensolyth-gui/src/contour.rs`, `crates/tensolyth-post/src/recovery.rs` (`StressSign`)
 
-- [ ] **Tek Çizim Çağrılı (Single-Batch) Alt-Üçgen Kontur Motoru:**
+- [x] **Tek Çizim Çağrılı (Single-Batch) Alt-Üçgen Kontur Motoru:**
   - Eleman başına tek düz renk çizen `Shape::convex_polygon` döngüsünü kaldırıp tüm aktif elemanları tek bir `egui::epaint::Mesh` içinde GPU'ya gönder (`T3` -> 1 üçgen, `T6` -> 4 alt üçgen, `Q4` -> 2/4 alt üçgen, `Q8` -> 6/8 alt üçgen; köşe düğümlerinde 1B renk haritası UV koordinatı veya Gouraud renk interpolasyonu).
-- [ ] **Renk Haritaları, Kesikli Bantlar ve Sabit Ölçek Kilidi:**
+- [x] **Renk Haritaları, Kesikli Bantlar ve Sabit Ölçek Kilidi:**
   - Algısal olarak dengeli renk paletleri (**Turbo**, **Viridis**, **Coolwarm**, **Blues** su basıncı için, **Jet/Rainbow** klasik RS2 uyumu için) ekle.
   - Sürekli geçiş (smooth) yanında **ayrık kontur bantları (stepped iso-bands)** ve **eşdeğer kontur çizgileri (iso-contour lines)** çizim modlarını ekle.
   - Aşamalar arasında geçiş yaparken renk ölçeğinin kaymaması için **Özel / Tüm Aşamalar Sabit Min-Max Ölçek Kilidi** ekle.

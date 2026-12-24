@@ -76,6 +76,11 @@ Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager 
 ## 3. Cached 60 FPS Post-Processing & Interpret Tools
 
 - **`PostCache` Memoization:** Zienkiewicz-Zhu SPR nodal stress recovery (`spr_stress`), active scalar contour arrays, mesh quality diagnostics, and multi-stage gravity equilibrium budgets are cached per stage/field and invalidated only when the model or solve result changes—keeping viewport panning, zooming, and deformation-slider scrubbing smooth at 60 FPS.
+- **Contours (`contour.rs`):** Elements are split at their mid-side nodes and centers and drawn as one GPU mesh that looks its values up in the palette, so colours and band limits also hold inside elements. Where a field has no values, the material colour shows.
+  - **Palette:** Turbo, Viridis, Coolwarm, Blues, or Jet (classic RS2). Pore pressures and heads have a palette of their own, Blues at first.
+  - **Fill:** `Smooth`, `Bands`, or `Off`, with or without contour lines between 2 to 40 bands.
+  - **Scale:** the selected `Stage`, `All stages`, or a `Custom` range kept for each field. The last two do not move when the stage changes. Values beyond a custom range get the colour at its end.
+  - **Stress sign:** `Tension +` as stored, or geotechnical `Compression +` with `s1` the largest compression. It applies to the canvas, Query Line (with its CSV), and the node inspector. VTU, nodal CSV, and HTML exports stay tension positive, and pore pressure is compression positive in both.
 - **Deformed Overlays & Yield Symbols:**
   - Scrubbing `Deform x` updates the continuum mesh, structural elements, filled `Beam2` `Axial N` / `Shear V` / `Moment M` diagrams, principal stress trajectories, boundary restraint/load symbols, and plastic markers coherently in deformed space.
   - Plastic elements distinguish **shear yielding (`✕`)** from **tensile / apex yielding (`○`)**.

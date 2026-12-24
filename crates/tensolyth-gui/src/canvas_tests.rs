@@ -11,6 +11,8 @@ struct Window {
     time: f64,
     /// What the last frames asked of the window itself.
     commands: Vec<egui::ViewportCommand>,
+    /// What the last frame drew.
+    shapes: Vec<egui::Shape>,
 }
 
 impl Window {
@@ -33,6 +35,7 @@ impl Window {
             ctx: egui::Context::default(),
             time: 0.0,
             commands: Vec::new(),
+            shapes: Vec::new(),
         };
         w.frame(vec![]);
         w.frame(vec![]);
@@ -60,6 +63,7 @@ impl Window {
             ..input
         };
         let output = self.ctx.run(input, |ctx| self.app.show(ctx));
+        self.shapes = output.shapes.into_iter().map(|s| s.shape).collect();
         let windows = output.viewport_output.into_values();
         self.commands.extend(windows.flat_map(|w| w.commands));
     }
@@ -668,4 +672,109 @@ fn dxf_comes_with_its_piezometric_line() {
     assert_eq!(other.app.drawing.regions.len(), 2);
     assert!(other.model().stages.iter().all(|s| s.water == water));
     assert!(other.app.mesh_outdated && other.app.remesh());
+}
+
+/// The default model with a second stage that carries more load, solved.
+fn solved() -> Window {
+    let mut w = Window::open();
+    w.app.load_example(0);
+    let model = w.app.model.as_mut().unwrap();
+    let mut heavy = model.stages[0].clone();
+    heavy.name = "heavy".into();
+    for load in &mut heavy.loads {
+        if let StageLoad::Edge(e) = load {
+            e.qn *= 3.0;
+        }
+    }
+    model.stages.push(heavy);
+    w.app.restart_history();
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    assert_eq!(w.app.result.as_ref().unwrap().stages.len(), 2, "{}", w.app.status_text);
+    w.app.selected_stage = 0;
+    w.frame(vec![]);
+    w
+}
+
+impl Window {
+    /// Meshes drawn with the palette: the elements and the legend.
+    fn contour_meshes(&self) -> Vec<&egui::Mesh> {
+        let meshes = self.shapes.iter().filter_map(|s| match s {
+            egui::Shape::Mesh(m) => Some(&**m),
+            _ => None,
+        });
+        meshes.filter(|m| m.texture_id != egui::TextureId::default()).collect()
+    }
+
+    /// Lowest and highest place in the palette among the elements, over the drawn vertices.
+    fn palette_use(&self) -> (f32, f32) {
+        let mesh = self.contour_meshes()[0];
+        let used = mesh.indices.iter().map(|&i| mesh.vertices[i as usize].uv.x);
+        used.fold((f32::MAX, f32::MIN), |(lo, hi), u| (lo.min(u), hi.max(u)))
+    }
+}
+
+#[test]
+fn elements_are_drawn_as_one_smooth_mesh() {
+    let mut w = solved();
+    let ne: usize = w.model().mesh.continuum_blocks().map(|(_, b)| b.ne()).sum();
+    let meshes = w.contour_meshes();
+    assert_eq!(meshes.len(), 2, "elements and legend");
+    assert_eq!(meshes[0].indices.len(), 3 * 4 * ne);
+    let (lo, hi) = w.palette_use();
+    assert!(lo < 0.01 && hi > 0.99);
+
+    // Contour lines alone leave the ground in the colours of its materials.
+    w.app.contour.fill = contour::Fill::Off;
+    w.app.contour.lines = true;
+    w.frame(vec![]);
+    assert_eq!(w.contour_meshes().len(), 1, "only the legend");
+
+    // Without excess pore pressure there is nothing to scale by.
+    w.app.selected_field = ScalarField::ExcessPore;
+    w.frame(vec![]);
+    assert!(w.contour_meshes().is_empty());
+}
+
+#[test]
+fn locked_scale_is_the_same_in_every_stage() {
+    let mut w = solved();
+    w.app.contour.range = contour::RangeMode::AllStages;
+    w.frame(vec![]);
+    let light = w.palette_use().1;
+    w.app.selected_stage = 1;
+    w.frame(vec![]);
+    let heavy = w.palette_use().1;
+    assert!(heavy > 0.99 && light < 0.9, "{light} {heavy}");
+
+    // A custom range starts out as that one and then stays as it is set.
+    w.app.contour.range = contour::RangeMode::Custom;
+    w.frame(vec![]);
+    assert!((w.palette_use().1 - heavy).abs() < 1e-6);
+    let key = (ScalarField::DispMag, StressSign::TensionPositive);
+    w.app.contour.custom.get_mut(&key).unwrap().1 *= 2.0;
+    w.frame(vec![]);
+    assert!((w.palette_use().1 - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn stress_sign_turns_the_scale_around() {
+    let mut w = solved();
+    w.app.selected_field = ScalarField::S1;
+    w.app.contour.range = contour::RangeMode::Custom;
+    w.frame(vec![]);
+    w.app.results_win.stress_sign = StressSign::CompressionPositive;
+    w.frame(vec![]);
+    let range = |field, sign| w.app.contour.custom[&(field, sign)];
+    let largest = range(ScalarField::S1, StressSign::CompressionPositive);
+    assert!(largest.1 > 0.0, "the ground is compressed");
+    w.app.selected_field = ScalarField::S3;
+    w.app.results_win.stress_sign = StressSign::TensionPositive;
+    w.frame(vec![]);
+    let s3 = w.app.contour.custom[&(ScalarField::S3, StressSign::TensionPositive)];
+    assert_eq!(largest, (-s3.1, -s3.0));
 }

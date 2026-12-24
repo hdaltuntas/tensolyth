@@ -107,6 +107,7 @@ impl TensoLythApp {
             }
         };
         self.post_cache.clear_all();
+        self.contour.custom.clear();
         self.mesh_from_drawing = bundle.drawing.is_some() && !bundle.drawing_unrelated;
         if let Some(d) = bundle.drawing {
             self.drawing = d;
@@ -128,11 +129,12 @@ impl TensoLythApp {
         self.status_text = format!("Opened {}", path.display());
     }
 
-    fn load_example(&mut self, index: usize) {
+    pub fn load_example(&mut self, index: usize) {
         let ex = &tensolyth_examples::EXAMPLES[index];
         match (ex.build)() {
             Ok(m) => {
                 self.post_cache.clear_all();
+                self.contour.custom.clear();
                 self.model = Some(m);
                 self.invalidate_results();
                 self.mesh_outdated = false;

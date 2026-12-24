@@ -17,7 +17,7 @@ use tensolyth_model::Model;
 use tensolyth_post::{
     beam_force_profile, compute_contact_resultants, extract_contact_history,
     extract_contact_results, gravity_equilibrium_budget, line_profile, principal_stresses,
-    spr_stress, EquilibriumBudget, ScalarField,
+    spr_stress, EquilibriumBudget, ScalarField, StressSign,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub struct ResultsWindows {
     pub diagram_kind: DiagramKind,
     pub diagram_scale: f32,
     pub show_principal_arrows: bool,
+    pub stress_sign: StressSign,
 
     pub query_start: [f64; 2],
     pub query_end: [f64; 2],
@@ -76,6 +77,7 @@ impl Default for ResultsWindows {
             diagram_kind: DiagramKind::MomentM,
             diagram_scale: 0.01,
             show_principal_arrows: false,
+            stress_sign: StressSign::default(),
             query_start: [0.0, 5.0],
             query_end: [20.0, 5.0],
             query_all_stages: true,
@@ -252,6 +254,11 @@ pub fn show_query_window(
         return;
     }
     let mut open = rw.show_query;
+    let (source, factor) = rw.stress_sign.source(field);
+    let label = match rw.stress_sign.note(field) {
+        "" => field.label().to_string(),
+        note => format!("{} ({note})", field.label()),
+    };
     egui::Window::new("Query Line Profile (Multi-Stage)")
         .open(&mut open)
         .default_size([480.0, 340.0])
@@ -277,19 +284,17 @@ pub fn show_query_window(
                                 .add_filter("CSV", &["csv"])
                                 .save_file()
                             {
-                                let prof = line_profile(
+                                let mut prof = line_profile(
                                     &m.mesh,
                                     st,
-                                    field,
+                                    source,
                                     rw.query_start,
                                     rw.query_end,
                                     80,
                                 );
-                                let _ = tensolyth_io::export_query_profile_csv(
-                                    &path,
-                                    &prof,
-                                    field.label(),
-                                );
+                                prof.values.iter_mut().for_each(|v| *v *= factor);
+                                let _ =
+                                    tensolyth_io::export_query_profile_csv(&path, &prof, &label);
                             }
                         }
                     }
@@ -298,6 +303,7 @@ pub fn show_query_window(
             if let (Some(m), Some(r)) = (model, result) {
                 Plot::new("multi_query_plot")
                     .legend(Legend::default())
+                    .y_axis_label(label.as_str())
                     .height(220.0)
                     .show(ui, |plot_ui| {
                         let indices: Vec<usize> = if rw.query_all_stages {
@@ -310,7 +316,7 @@ pub fn show_query_window(
                             let prof = line_profile(
                                 &m.mesh,
                                 st,
-                                field,
+                                source,
                                 rw.query_start,
                                 rw.query_end,
                                 80,
@@ -320,7 +326,7 @@ pub fn show_query_window(
                                 .iter()
                                 .zip(&prof.values)
                                 .filter(|(_, v)| v.is_finite())
-                                .map(|(&s, &v)| [s, v])
+                                .map(|(&s, &v)| [s, v * factor])
                                 .collect();
                             plot_ui.line(Line::new(pts).name(format!("{}. {}", si + 1, st.name)));
                         }
@@ -550,18 +556,27 @@ pub fn show_interpret_window(
                             }
                         };
                         let s = sigs[nid];
-                        let pr = principal_stresses(&s);
+                        let shown = |field| {
+                            let (source, factor) = rw.stress_sign.source(field);
+                            source.of_stress(&s).map_or(f64::NAN, |v| v * factor)
+                        };
                         ui.separator();
                         ui.strong(format!("Queried Node #{nid} ({:.3}, {:.3})", c[0], c[1]));
                         ui.monospace(format!("u = ({:.4e}, {:.4e}) m", u[0], u[1]));
                         ui.monospace(format!(
                             "sig = [{:.2}, {:.2}, {:.2}, {:.2}] kPa",
-                            s[0], s[1], s[2], s[3]
+                            shown(ScalarField::Sxx),
+                            shown(ScalarField::Syy),
+                            shown(ScalarField::Szz),
+                            shown(ScalarField::Txy)
                         ));
                         ui.monospace(format!(
                             "s1={:.2}, s3={:.2}, q={:.2} kPa",
-                            pr.s1, pr.s3, pr.von_mises
+                            shown(ScalarField::S1),
+                            shown(ScalarField::S3),
+                            shown(ScalarField::VonMises)
                         ));
+                        ui.weak(format!("Stresses: {}", rw.stress_sign.note(ScalarField::S1)));
                     }
                 } else {
                     ui.weak("Double-click any node on the mesh canvas to inspect it here.");
@@ -670,57 +685,6 @@ pub fn paint_bcs_and_loads(
         paint_loads(painter, model, outlines, stage, |n| {
             world_to_screen(deformed_coord(n))
         });
-    }
-}
-
-/// Draw a smooth vertical Turbo colorbar with 5 numeric ticks.
-pub fn paint_colorbar(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    label: &str,
-    vmin: f64,
-    vmax: f64,
-    colormap: impl Fn(f64) -> Color32,
-) {
-    let box_rect = egui::Rect::from_min_size(
-        rect.right_top() + egui::vec2(-118.0, 28.0),
-        egui::vec2(106.0, 190.0),
-    );
-    painter.rect_filled(
-        box_rect,
-        4.0,
-        Color32::from_rgba_unmultiplied(15, 20, 28, 220),
-    );
-    painter.text(
-        box_rect.left_top() + egui::vec2(8.0, 6.0),
-        egui::Align2::LEFT_TOP,
-        label,
-        egui::FontId::proportional(11.0),
-        Color32::WHITE,
-    );
-    let bar_x = box_rect.left() + 10.0;
-    let bar_y0 = box_rect.top() + 26.0;
-    let bar_h = 150.0_f32;
-    let bar_w = 16.0_f32;
-    let steps = 32usize;
-    for i in 0..steps {
-        let t = 1.0 - (i as f64) / ((steps - 1) as f64);
-        let y0 = bar_y0 + (i as f32) * (bar_h / steps as f32);
-        let y1 = y0 + (bar_h / steps as f32) + 0.5;
-        let seg = egui::Rect::from_min_max(egui::pos2(bar_x, y0), egui::pos2(bar_x + bar_w, y1));
-        painter.rect_filled(seg, 0.0, colormap(t));
-    }
-    for k in 0..=4 {
-        let frac = (k as f64) / 4.0;
-        let val = vmax - frac * (vmax - vmin);
-        let y = bar_y0 + (frac as f32) * bar_h;
-        painter.text(
-            egui::pos2(bar_x + bar_w + 6.0, y),
-            egui::Align2::LEFT_CENTER,
-            format!("{val:.2e}"),
-            egui::FontId::monospace(9.5),
-            Color32::LIGHT_GRAY,
-        );
     }
 }
 

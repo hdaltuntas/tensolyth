@@ -3,6 +3,7 @@
 mod assign;
 mod cad_tools;
 mod canvas_edit;
+mod contour;
 mod editors;
 mod history;
 mod project_file;
@@ -19,6 +20,7 @@ use assign::{
 use cad_tools::{
     show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool, WallSides,
 };
+use contour::{ContourSettings, Faces, Range};
 use history::{Document, History};
 use project_file::{Leave, ProjectFile};
 use eframe::egui;
@@ -28,19 +30,19 @@ use editors::{
 };
 use egui_plot::{Line, Plot, PlotPoints};
 use results_tools::{
-    paint_bcs_and_loads, paint_beam_diagrams, paint_colorbar, paint_principal_arrows,
+    paint_bcs_and_loads, paint_beam_diagrams, paint_principal_arrows,
     paint_rulers, show_balance_audit_window, show_contact_window, show_interpret_window,
     show_mesh_quality_window, show_query_window, show_structures_window, DiagramKind,
     ResultsWindows,
 };
 use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
 use stage_canvas::{
-    corner_count, in_window, is_active, mesh_region_at, paint_cad_labels, paint_cad_regions,
+    in_window, is_active, mesh_region_at, paint_cad_labels, paint_cad_regions,
     paint_cad_supports, paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_picks,
     paint_piezo_handles, paint_piezo_line, paint_window, region_color, x_range, CadGeometry,
     MeshOutlines,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use tensolyth_cad::{
@@ -51,7 +53,7 @@ use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
 use tensolyth_fem::nonlinear::SolveProgress;
 use tensolyth_fem::{
     run_consolidation, run_model_with_callbacks, strength_reduction, ConsolidationInput,
-    ConsolidationResult, DrainageBoundary, SolveResult, SrfOptions, SrfResult,
+    ConsolidationResult, DrainageBoundary, SolveResult, SrfOptions, SrfResult, StageResult,
 };
 use tensolyth_io::{
     export_beams_csv, export_html_report, export_nodes_csv, export_vtu, load_model_json,
@@ -59,29 +61,36 @@ use tensolyth_io::{
 };
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::{
-    Fixity, InitialStress, MaterialSpec, Model, PointLoad, SolverSettings, Stage, WaterCondition,
+    Fixity, InitialStress, MaterialSpec, Mesh, Model, PointLoad, SolverSettings, Stage, WaterCondition,
 };
 use tensolyth_post::{
-    gravity_equilibrium_budget, nodal_scalar_field, principal_stresses, spr_stress,
-    EquilibriumBudget, ScalarField,
+    gravity_equilibrium_budget, nodal_scalar_field, spr_stress, EquilibriumBudget, ScalarField,
+    StressSign,
 };
 use workflow::{show_workflow_bar, WorkflowStatus, WorkflowStep};
+
+/// A field of one stage at the nodes, with its range over the active ground.
+struct NodalField {
+    values: Vec<f64>,
+    range: Option<Range>,
+}
 
 /// Frame-level post-processing cache eliminating 60 Hz redundant SPR least-squares,
 /// mesh quality scans, and multi-stage equilibrium budget integrations.
 #[derive(Default)]
 struct PostCache {
-    scalar_field: Option<(usize, ScalarField, Vec<f64>, (f64, f64))>,
+    fields: HashMap<(usize, ScalarField), NodalField>,
     spr_by_stage: BTreeMap<usize, Vec<Stress4>>,
     quality: Option<MeshQuality>,
     budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
     outlines: Option<MeshOutlines>,
+    faces: Option<Faces>,
     cad_geometry: Option<CadGeometry>,
 }
 
 impl PostCache {
     fn clear_results(&mut self) {
-        self.scalar_field = None;
+        self.fields.clear();
         self.spr_by_stage.clear();
         self.budgets = None;
     }
@@ -90,7 +99,35 @@ impl PostCache {
         self.clear_results();
         self.quality = None;
         self.outlines = None;
+        self.faces = None;
         self.cad_geometry = None;
+    }
+
+    fn field(
+        &mut self,
+        mesh: &Mesh,
+        stages: &[StageResult],
+        stage: usize,
+        field: ScalarField,
+    ) -> &NodalField {
+        self.fields.entry((stage, field)).or_insert_with(|| {
+            let st = &stages[stage];
+            let values = if field.of_stress(&[0.0; 4]).is_some() {
+                let stress = self.spr_by_stage.entry(stage).or_insert_with(|| spr_stress(mesh, st));
+                stress.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
+            } else {
+                nodal_scalar_field(mesh, st, field)
+            };
+            let blocks = mesh.continuum_blocks().map(|(_, b)| b);
+            let range = blocks
+                .filter(|b| b.region.is_some_and(|r| st.active_regions.contains(&r)))
+                .flat_map(|b| b.conn.iter().map(|&n| values[n]))
+                .filter(|v| v.is_finite())
+                .fold(None, |r: Option<Range>, v| {
+                    Some(r.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+                });
+            NodalField { values, range }
+        })
     }
 }
 
@@ -125,6 +162,7 @@ struct TensoLythApp {
     srf_result: Option<SrfResult>,
     selected_stage: usize,
     selected_field: ScalarField,
+    contour: ContourSettings,
     deform_scale: f32,
     show_mesh_edges: bool,
     show_plastic_pts: bool,
@@ -172,6 +210,7 @@ impl Default for TensoLythApp {
             srf_result: None,
             selected_stage: 0,
             selected_field: ScalarField::DispMag,
+            contour: ContourSettings::default(),
             deform_scale: 10.0,
             show_mesh_edges: true,
             show_plastic_pts: true,
@@ -828,14 +867,6 @@ impl TensoLythApp {
     }
 }
 
-fn colormap_turbo(t: f64) -> egui::Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let r = (255.0 * (1.5 - (4.0 * t - 3.0).abs()).clamp(0.0, 1.0)) as u8;
-    let g = (255.0 * (1.5 - (4.0 * t - 2.0).abs()).clamp(0.0, 1.0)) as u8;
-    let b = (255.0 * (1.5 - (4.0 * t - 1.0).abs()).clamp(0.0, 1.0)) as u8;
-    egui::Color32::from_rgb(r, g, b)
-}
-
 impl eframe::App for TensoLythApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.show(ctx);
@@ -1480,6 +1511,13 @@ impl TensoLythApp {
                                 ui.selectable_value(&mut self.selected_field, f, f.label());
                             }
                         });
+                    self.contour.show(ui, self.selected_field, self.results_win.stress_sign);
+                    ui.horizontal(|ui| {
+                        ui.label("Stress sign:");
+                        let sign = &mut self.results_win.stress_sign;
+                        ui.selectable_value(sign, StressSign::TensionPositive, "Tension +");
+                        ui.selectable_value(sign, StressSign::CompressionPositive, "Compression +");
+                    });
                     ui.add(egui::Slider::new(&mut self.deform_scale, 0.0..=500.0).text("Deform x"));
                     ui.horizontal(|ui| {
                         ui.label("Diagram:");
@@ -1792,77 +1830,25 @@ impl TensoLythApp {
                     .as_ref()
                     .and_then(|r| r.stages.get(self.selected_stage));
 
-                if let Some(st) = stage_opt {
-                    let cache_hit = self
-                        .post_cache
-                        .scalar_field
-                        .as_ref()
-                        .is_some_and(|(si, f, _, _)| *si == self.selected_stage && *f == self.selected_field);
-                    if !cache_hit {
-                        let v = match self.selected_field {
-                            ScalarField::Sxx
-                            | ScalarField::Syy
-                            | ScalarField::Szz
-                            | ScalarField::Txy
-                            | ScalarField::S1
-                            | ScalarField::S3
-                            | ScalarField::VonMises => {
-                                let sigs = self
-                                    .post_cache
-                                    .spr_by_stage
-                                    .entry(self.selected_stage)
-                                    .or_insert_with(|| spr_stress(&model.mesh, st));
-                                sigs.iter()
-                                    .map(|s| {
-                                        if !s[0].is_finite() {
-                                            return f64::NAN;
-                                        }
-                                        match self.selected_field {
-                                            ScalarField::Sxx => s[0],
-                                            ScalarField::Syy => s[1],
-                                            ScalarField::Szz => s[2],
-                                            ScalarField::Txy => s[3],
-                                            ScalarField::S1 => principal_stresses(s).s1,
-                                            ScalarField::S3 => principal_stresses(s).s3,
-                                            ScalarField::VonMises => principal_stresses(s).von_mises,
-                                            _ => f64::NAN,
-                                        }
-                                    })
-                                    .collect()
-                            }
-                            other => nodal_scalar_field(&model.mesh, st, other),
-                        };
-                        let mut lo = f64::INFINITY;
-                        let mut hi = f64::NEG_INFINITY;
-                        for &x in &v {
-                            if x.is_finite() {
-                                lo = lo.min(x);
-                                hi = hi.max(x);
-                            }
-                        }
-                        let range = if lo.is_finite() && hi > lo {
-                            (lo, hi)
-                        } else {
-                            (0.0, 1.0)
-                        };
-                        self.post_cache.scalar_field =
-                            Some((self.selected_stage, self.selected_field, v, range));
-                    }
-                } else {
-                    self.post_cache.scalar_field = None;
-                }
+                let contour = self.result.as_ref().filter(|_| stage_opt.is_some()).and_then(|r| {
+                    self.contour.prepare(
+                        ui.ctx(),
+                        &mut self.post_cache,
+                        &model.mesh,
+                        &r.stages,
+                        self.selected_stage,
+                        (self.selected_field, self.results_win.stress_sign),
+                    )
+                });
 
-                let vals_ref = self
-                    .post_cache
-                    .scalar_field
-                    .as_ref()
-                    .map(|(_, _, v, _)| v.as_slice());
-                let (vmin, vmax) = self
-                    .post_cache
-                    .scalar_field
-                    .as_ref()
-                    .map(|(_, _, _, r)| *r)
-                    .unwrap_or((0.0, 1.0));
+                let stage_cfg = model.stages.get(self.selected_stage);
+                let active = Faces::active(&model.mesh, |reg| match stage_opt {
+                    Some(st) => st.active_regions.contains(&reg),
+                    None => is_active(stage_cfg, reg),
+                });
+                if self.post_cache.faces.as_ref().is_none_or(|f| f.regions != active) {
+                    self.post_cache.faces = Some(Faces::new(&model.mesh, active));
+                }
 
                 let node_pos = |nid: usize| -> egui::Pos2 {
                     let mut p = model.mesh.coords[nid];
@@ -1876,46 +1862,10 @@ impl TensoLythApp {
                     self.world_to_screen(rect, p)
                 };
 
-                let stage_cfg = model.stages.get(self.selected_stage);
-                for (_, b) in model.mesh.continuum_blocks() {
-                    let Some(reg) = b.region else { continue };
-                    let active = match stage_opt {
-                        Some(st) => st.active_regions.contains(&reg),
-                        None => is_active(stage_cfg, reg),
-                    };
-                    if !active {
-                        continue;
-                    }
-                    let n_corners = corner_count(b.etype);
-                    let base_reg_col = region_color(model, stage_cfg, reg);
-                    for e in 0..b.ne() {
-                        let el = b.elem(e);
-                        let pts: Vec<egui::Pos2> =
-                            el[..n_corners].iter().map(|&n| node_pos(n)).collect();
-                        let fill = if let Some(v) = vals_ref {
-                            let mut sum = 0.0;
-                            let mut cnt = 0usize;
-                            for &n in &el[..n_corners] {
-                                if v[n].is_finite() {
-                                    sum += v[n];
-                                    cnt += 1;
-                                }
-                            }
-                            let avg = if cnt > 0 { sum / (cnt as f64) } else { vmin };
-                            colormap_turbo((avg - vmin) / (vmax - vmin))
-                        } else {
-                            base_reg_col
-                        };
-                        let stroke = if self.show_mesh_edges {
-                            egui::Stroke::new(
-                                0.6_f32,
-                                egui::Color32::from_rgba_unmultiplied(15, 20, 25, 160),
-                            )
-                        } else {
-                            egui::Stroke::NONE
-                        };
-                        painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
-                    }
+                if let Some(faces) = &self.post_cache.faces {
+                    let nodes: Vec<egui::Pos2> = (0..model.mesh.nn()).map(node_pos).collect();
+                    let color = |reg| region_color(model, stage_cfg, reg);
+                    faces.paint(&painter, &nodes, contour.as_ref(), color, self.show_mesh_edges);
                 }
 
                 // Without results, show how the stage is set up.
@@ -2052,15 +2002,17 @@ impl TensoLythApp {
                     );
                 }
 
-                // Smooth vertical Turbo colorbar with numeric ticks.
-                if vals_ref.is_some() {
-                    paint_colorbar(
-                        &painter,
-                        rect,
-                        self.selected_field.label(),
-                        vmin,
-                        vmax,
-                        colormap_turbo,
+                if let Some(contour) = &contour {
+                    let field = self.selected_field;
+                    let note = self.results_win.stress_sign.note(field);
+                    contour.paint_legend(&painter, rect, field.label(), note);
+                } else if stage_opt.is_some() {
+                    painter.text(
+                        rect.right_top() + egui::vec2(-12.0, 28.0),
+                        egui::Align2::RIGHT_TOP,
+                        format!("No values: {}", self.selected_field.label()),
+                        egui::FontId::proportional(11.0),
+                        egui::Color32::LIGHT_GRAY,
                     );
                 }
             }
