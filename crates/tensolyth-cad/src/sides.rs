@@ -101,7 +101,7 @@ pub(crate) fn add_side_sets(drawing: &Drawing, domain: &Domain, mesh: &mut Mesh)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TunnelSection;
+    use crate::{TunnelLayout, TunnelSection};
     use tensolyth_core::ElemType;
 
     fn ground() -> Drawing {
@@ -181,7 +181,11 @@ mod tests {
             invert_depth: 0.0,
             ..TunnelSection::default()
         };
-        d.add_natm_tunnel(&section, true).unwrap();
+        let layout = TunnelLayout::Excavation {
+            lined: true,
+            interface: true,
+        };
+        d.add_natm_tunnel(&section, layout).unwrap();
         assert_sides(&mesh(&d), [20.0, 20.0, 10.0, 10.0]);
     }
 }

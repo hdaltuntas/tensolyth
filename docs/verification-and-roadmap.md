@@ -25,7 +25,7 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 - **Persistent Pre-Solve Stage Tabs & Live Canvas Styling (done):** Display bottom stage tabs in both CAD and Mesh views before solving, showing material fills, excavated voids, active supports, restraints, loads, and piezometric lines per stage.
 - **Direct Pick-on-Canvas Assignment (done):** Click/paint material and excavation assignments on regions, pick boundary segments on canvas for restraints/loads/seepage BCs, and draw piezometric lines.
 - **Advanced Snapping & DXF:** Add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
-- **Multi-Bench NATM & Unified CAD Tiebacks:** Wire `TunnelSection::{parts, heading_level, invert_level}` to auto-generate top-heading/bench/invert regions + perimeter liners, and author `TENDON3 + BOND4` grouted tiebacks directly from CAD.
+- **Multi-Bench NATM & Unified CAD Tiebacks (done):** Wire `TunnelSection::{parts, heading_level, invert_level}` to auto-generate top-heading/bench/invert regions + perimeter liners, and author `TENDON3 + BOND4` grouted tiebacks directly from CAD.
 
 ### Milestone P2 — RS2 Interpret Visualization & Reporting
 - **Batched GPU Gouraud Contours (`egui::epaint::Mesh`):** Subdivide `T6`/`Q8` elements into per-vertex interpolated sub-triangles in a single GPU draw call with discrete iso-bands, contour lines, cross-stage range locking, and geotechnical compression-positive ($\sigma_1 \ge \sigma_3$) toggles.

@@ -22,7 +22,10 @@
 - **Refinement Zones (`RefinementZone`):** Circular local mesh-refinement zones (`center, radius, h_local`).
 - **NATM Tunnel & Composite Lining Designers (`tunnel.rs`, `LiningSystem`):**
   - Parametric circular and multi-arc NATM horseshoe tunnel profiles with radial crown bolt generators.
-  - Composite shotcrete + steel-rib homogenization (`EA_eq`, `EI_eq`, shear area `A_s`, and `shotcrete_ea` / `shotcrete_ei` curing properties).
+  - `Drawing::add_natm_tunnel` (`natm.rs`) divides an excavation into 1 to 3 parts (heading, bench, invert) at `heading_level` and `invert_level`, relative to the center. The perimeter lining is one `Liner` line per part and side, so each piece is installed with its part.
+  - Lining lines with the same `CadLine::ring` get one unbroken interface on the ground side (`insert_joined_interface`), with a block `{line}_ifR` per line.
+  - `append_tunnel_stages` adds two stages per part to the meshed model: excavation with `load_split` equal to the released share, then installation of its lining, interface, and bolts.
+  - Composite shotcrete + steel-rib homogenization, with ribs off the middle of the shotcrete by `cover` and `rib_height` (parallel axis theorem) (`EA_eq`, `EI_eq`, shear area `A_s`, and `shotcrete_ea` / `shotcrete_ei` curing properties).
 - **CLI Coordinate Parser (`parse_cli_coord`) & DXF Exchange (`import_dxf`, `export_dxf`):**
   - Supports absolute `"x,y"`, relative Cartesian `"@dx,dy"`, and relative polar `"@L<angle_deg"` coordinate entry.
   - Imports and exports 2D `LWPOLYLINE` and `LINE` DXF geometry.

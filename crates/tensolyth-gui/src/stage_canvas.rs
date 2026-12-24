@@ -343,16 +343,19 @@ pub fn paint_cad_supports(
             painter.add(Shape::line(path, Stroke::new(1.5_f32, Color32::LIGHT_GRAY)));
             continue;
         }
-        if l.add_interfaces {
-            for (suffix, side) in [("ifL", 1.0), ("ifR", -1.0)] {
-                let color = if installed(&format!("{}_{suffix}", l.name)) {
-                    INTERFACE
-                } else {
-                    faint(INTERFACE)
-                };
-                for w in path.windows(2) {
-                    paint_beside(painter, w[0], w[1], side, color);
-                }
+        let sides: &[(&str, f32)] = match (l.add_interfaces, &l.ring) {
+            (true, _) => &[("ifL", 1.0), ("ifR", -1.0)],
+            (false, Some(_)) => &[("ifR", -1.0)],
+            (false, None) => &[],
+        };
+        for &(suffix, side) in sides {
+            let color = if installed(&format!("{}_{suffix}", l.name)) {
+                INTERFACE
+            } else {
+                faint(INTERFACE)
+            };
+            for w in path.windows(2) {
+                paint_beside(painter, w[0], w[1], side, color);
             }
         }
         let color = if installed(&l.name) { BEAM } else { faint(BEAM) };

@@ -283,3 +283,52 @@ fn assignment_tool_and_drafting_do_not_mix() {
     assert_eq!(w.app.view_center, center);
     assert!(!w.app.history.can_undo(), "restoring existing ground changes nothing");
 }
+
+#[test]
+fn designed_tunnel_comes_with_supports_and_stages() {
+    let mut w = Window::open();
+    let cad = &mut w.app.cad;
+    cad.tunnel_cfg = tensolyth_cad::TunnelSection {
+        center: [15.5, 4.5],
+        radius: 1.5,
+        wall_radius: 3.0,
+        wall_height: 0.8,
+        invert_depth: 0.4,
+        parts: 2,
+        heading_level: 0.0,
+        ..Default::default()
+    };
+    cad.tunnel_lining = true;
+    cad.tunnel_fresh_percent = 30.0;
+    cad.tunnel_add_bolts = true;
+    cad.tunnel_bolt_len = 1.5;
+    cad.tunnel_bolt_spacing = 0.5;
+    cad.tunnel_stages = true;
+    cad.tunnel_released_percent = 50.0;
+    let tunnel = cad.insert_tunnel(&mut w.app.drawing).unwrap();
+    w.app.tunnel_placed(&tunnel);
+    w.frame(vec![]);
+
+    let m = w.model();
+    assert_eq!(w.app.status_text, "Added 4 stages for 'NATM'.");
+    assert_eq!(w.app.selected_stage, 2);
+    assert_eq!(m.liners["NATM_heading_lining"].initial_capacity_percent, 30.0);
+    assert!(m.liners["NATM_bench_lining"].shotcrete_ea > 0.0);
+    let bolts: Vec<&str> = m.bolts.keys().map(String::as_str).collect();
+    assert_eq!(bolts, ["NATM_bolts_bench_1", "NATM_bolts_heading_1"]);
+    let count: Vec<usize> = m.stages.iter().map(|s| s.active_structures.len()).collect();
+    assert_eq!(count, [0, 0, 0, 3, 3, 6]);
+    assert_eq!(m.stages[2].load_split, 0.5);
+    assert!(tensolyth_fem::run_model(m).is_ok());
+
+    w.ctrl(Key::Z);
+    assert_eq!(w.model().stages.len(), 2, "first the stages go");
+    w.ctrl(Key::Z);
+    assert!(w.app.drawing.lines.is_empty() && w.app.drawing.bolts.is_empty());
+
+    // A tieback longer than its bolt is refused before anything is drawn.
+    w.app.cad.bolt.kind = tensolyth_cad::BoltKind::Tieback;
+    assert!(w.app.cad.insert_tunnel(&mut w.app.drawing).is_err());
+    assert_eq!(w.app.drawing.regions.len(), 2);
+    assert!(w.app.cad.new_liner_specs.is_empty());
+}

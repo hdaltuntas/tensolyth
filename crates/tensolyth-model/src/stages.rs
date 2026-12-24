@@ -56,6 +56,18 @@ impl Stage {
         }
     }
 
+    /// A stage after this one that changes nothing by itself: regions, supports, overrides, loads,
+    /// and water are totals in every stage, so they are kept. One-time settings start fresh.
+    pub fn following(&self, name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            load_split: 1.0,
+            reset_displacements: false,
+            drained: false,
+            ..self.clone()
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !(0.0 < self.load_split && self.load_split <= 1.0) {
             return Err(TensoLythError::Model(format!(

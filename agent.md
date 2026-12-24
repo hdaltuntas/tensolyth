@@ -122,7 +122,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 ### P1.4 Çok Kademeli NATM Tünel, Birleşik Ankraj/Bulon ve Hazır Model Alanlarının Bağlanması
 *Hedef dosyalar:* `crates/tensolyth-cad/src/tunnel.rs`, `crates/tensolyth-cad/src/lining.rs`, `crates/tensolyth-cad/src/lib.rs`, `crates/tensolyth-gui/src/editors.rs`
 
-- [ ] **Çok Kademeli NATM Tünel Kazısı ve Otomatik Kaplama:**
+- [x] **Çok Kademeli NATM Tünel Kazısı ve Otomatik Kaplama** (`crates/tensolyth-cad/src/natm.rs`)**:**
   - `TunnelSection` içinde tanımlı olup henüz kullanılmayan `parts` (`1..=3`), `heading_level` ve `invert_level` alanlarını devreye alarak tünel kesitini otomatik olarak **Üstyarı (Top Heading)**, **Altyarı (Bench)** ve **Radye (Invert)** bölgelerine böl.
   - Tünel tasarımcısına `"Çevreye Kaplama (Beam2) + Arayüz Ekle"` ve `"Kademeli NATM Aşamalarını Otomatik Oluştur (Gevşeme + Püskürtme Beton Kürlenmesi)"` seçeneklerini ekle.
   - `LiningSystem::to_liner_spec()` içinde şu an kullanılmayan `cover` (paspayı / çelik iksa eksantrikliği) parametresini paralel eksen teoremiyle kompozit `EI` hesabına dahil et.

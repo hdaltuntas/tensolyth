@@ -26,6 +26,8 @@ Before solving, the canvas shows how the selected stage is set up: regions colou
 
 ### Bolts and Anchors
 
+The tunnel designer can divide the excavation into heading, bench, and invert, line the perimeter with the section of the Lining Designer, and generate the excavation stages. Generating stages meshes the drawing and appends, for each part, one stage that excavates it and releases a share of the ground forces, and one that installs its lining and bolts. Shotcrete has the given fresh stiffness in the stage that installs it and full stiffness afterwards.
+
 The bolt tools and the tunnel designer draw end-anchored bolts, fully bonded bolts, or tieback anchors with a grouted length. Bolts drawn with the same `Group` share properties and are installed together; an empty group makes a new one. `EA`, yield force `Ty`, and `Pre` (pretension) are per bolt in kN and divided by the out-of-plane spacing. They are set when a group is created and can be changed later under `Structure & Interface Properties`. The canvas draws grouted parts thicker.
 
 Pretension is the tendon force before the ground and the wall yield to it, so the force after the installation stage is lower.

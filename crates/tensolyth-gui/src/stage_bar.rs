@@ -129,9 +129,7 @@ pub fn apply_stage_action(
     }
 }
 
-/// Append a stage that changes nothing by itself: loads, water, overrides, regions, and supports are
-/// totals in every stage, so they continue from the last one. One-time settings start fresh. An empty
-/// `name` gives the stage a numbered one.
+/// Append a stage that continues from the last one. An empty `name` gives it a numbered one.
 pub fn add_stage(stages: &mut Vec<Stage>, name: &str) {
     let name = if name.is_empty() {
         unused_name(stages, &format!("stage_{}", stages.len() + 1))
@@ -139,13 +137,7 @@ pub fn add_stage(stages: &mut Vec<Stage>, name: &str) {
         unused_name(stages, name)
     };
     let next = match stages.last() {
-        Some(last) => Stage {
-            name,
-            load_split: 1.0,
-            reset_displacements: false,
-            drained: false,
-            ..last.clone()
-        },
+        Some(last) => last.following(name),
         None => Stage::new(name),
     };
     stages.push(next);

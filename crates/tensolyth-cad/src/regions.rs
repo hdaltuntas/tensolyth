@@ -206,6 +206,14 @@ fn element_corners(mesh: &Mesh) -> impl Iterator<Item = (i32, Vec<[f64; 2]>)> + 
     })
 }
 
+/// Regions whose elements lie in a polygon that no element crosses.
+pub(crate) fn regions_inside(mesh: &Mesh, polygon: &[[f64; 2]]) -> BTreeSet<i32> {
+    element_corners(mesh)
+        .filter(|(_, corners)| point_in_polygon(centroid(corners), polygon))
+        .map(|(region, _)| region)
+        .collect()
+}
+
 fn centroid(pts: &[[f64; 2]]) -> [f64; 2] {
     let n = pts.len() as f64;
     [

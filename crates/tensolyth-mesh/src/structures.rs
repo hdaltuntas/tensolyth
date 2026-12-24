@@ -515,6 +515,56 @@ pub fn insert_interface(
     Ok(out)
 }
 
+/// Insert one interface along several connected edge sets, given as `(edge_set, tag)`, with a block
+/// for each tag. Unlike separate `insert_interface` calls, the faces also come apart where one edge
+/// set meets the next.
+pub fn insert_joined_interface(
+    mesh: &Mesh,
+    parts: &[(&str, &str)],
+    side: InterfaceSide,
+) -> Result<Mesh> {
+    const JOINED: &str = "__joined";
+    let mut joined = mesh.clone();
+    let mut edges: Vec<Vec<usize>> = Vec::new();
+    let mut counts = Vec::with_capacity(parts.len());
+    for (set, _) in parts {
+        let part = mesh.edge_sets.get(*set).ok_or_else(|| {
+            TensoLythError::Mesh(format!("insert_joined_interface: unknown edge_set '{set}'"))
+        })?;
+        counts.push(part.len());
+        edges.extend_from_slice(part);
+    }
+    joined.edge_sets.insert(JOINED.into(), edges);
+
+    let mut out = insert_interface(&joined, JOINED, JOINED, side)?;
+    out.edge_sets.remove(JOINED);
+    let faces = [1, 2].map(|f| {
+        let set = format!("{JOINED}:face{f}");
+        out.node_sets.remove(&set);
+        out.edge_sets.remove(&set).unwrap_or_default()
+    });
+    let Some(whole) = out.blocks.pop() else {
+        return Ok(out);
+    };
+    let mut start = 0;
+    for ((_, tag), count) in parts.iter().zip(counts) {
+        let range = start..start + count;
+        start += count;
+        let conn = whole.conn[range.start * whole.nen()..range.end * whole.nen()].to_vec();
+        let block = ElementBlock::new(whole.etype, conn, None, Some(tag.to_string()))?;
+        out.blocks.push(block);
+        for (f, all) in faces.iter().enumerate() {
+            let own = all[range.clone()].to_vec();
+            let mut nodes: Vec<usize> = own.iter().flatten().copied().collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            out.node_sets.insert(format!("{tag}:face{}", f + 1), nodes);
+            out.edge_sets.insert(format!("{tag}:face{}", f + 1), own);
+        }
+    }
+    Ok(out)
+}
+
 /// Summary of node/edge sets for convenience.
 pub fn list_sets(mesh: &Mesh) -> BTreeMap<String, usize> {
     mesh.node_sets

@@ -7,6 +7,7 @@
 
 pub mod bolts;
 pub mod boundary;
+pub mod natm;
 pub mod regions;
 mod sides;
 pub mod transfer;
@@ -14,6 +15,7 @@ pub mod tunnel;
 
 pub use bolts::*;
 pub use boundary::*;
+pub use natm::*;
 pub use regions::*;
 pub use transfer::*;
 pub use tunnel::*;
@@ -23,8 +25,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    add_beams, circle, insert_interface, unstructured_mesh_sized, CompositeSize,
-    ConstantSize, Domain, InterfaceSide, RefinementZone,
+    add_beams, circle, insert_interface, insert_joined_interface, unstructured_mesh_sized,
+    CompositeSize, ConstantSize, Domain, InterfaceSide, RefinementZone,
 };
 use tensolyth_model::{LinerSpec, Mesh};
 
@@ -68,6 +70,10 @@ pub struct CadLine {
     pub kind: CadLineKind,
     #[serde(default)]
     pub add_interfaces: bool,
+    /// Lines of a common ring share one unbroken interface on their right side, which is the outside
+    /// of a ring drawn counterclockwise.
+    #[serde(default)]
+    pub ring: Option<String>,
     #[serde(default = "default_true")]
     pub visible: bool,
 }
@@ -190,25 +196,6 @@ impl Drawing {
         });
     }
 
-    pub fn add_natm_tunnel(&mut self, section: &TunnelSection, as_excavation_region: bool) -> Result<()> {
-        let pts = section.outline()?;
-        let id = if as_excavation_region {
-            self.next_region_id()
-        } else {
-            0
-        };
-        let name = self.unused_name(&section.name);
-        self.regions.push(CadRegion {
-            id,
-            name,
-            vertices: pts,
-            hole: !as_excavation_region,
-            visible: true,
-            edge_names: Vec::new(),
-        });
-        Ok(())
-    }
-
     pub fn add_line(&mut self, name: impl Into<String>, vertices: Vec<[f64; 2]>, kind: CadLineKind) {
         let name = self.unused_name(&name.into());
         self.lines.push(CadLine {
@@ -216,6 +203,7 @@ impl Drawing {
             vertices,
             kind,
             add_interfaces: kind == CadLineKind::Pile,
+            ring: None,
             visible: true,
         });
     }
@@ -304,11 +292,15 @@ impl Drawing {
         sides::add_side_sets(self, &dom, &mut mesh);
         boundary::add_group_sets(self, &dom, &mut mesh);
 
+        let mut rings: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for line in &self.lines {
             if matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile)
                 && mesh.edge_sets.contains_key(&line.name)
             {
                 mesh = add_beams(&mesh, &line.name, &line.name)?;
+                if let Some(ring) = &line.ring {
+                    rings.entry(ring).or_default().push(&line.name);
+                }
                 if line.add_interfaces {
                     mesh = insert_interface(
                         &mesh,
@@ -326,6 +318,16 @@ impl Drawing {
             }
         }
 
+        for lines in rings.values() {
+            let tags: Vec<String> = lines.iter().map(|l| format!("{l}_ifR")).collect();
+            let parts: Vec<(&str, &str)> = lines
+                .iter()
+                .zip(&tags)
+                .map(|(&line, tag)| (line, tag.as_str()))
+                .collect();
+            mesh = insert_joined_interface(&mesh, &parts, InterfaceSide::Right)?;
+        }
+
         self.add_bolt_elements(mesh)
     }
 }
@@ -339,10 +341,19 @@ pub struct LiningSystem {
     pub nu: f64,
     pub unit_weight: f64,
     pub e_steel: f64,
+    /// Shotcrete between the ribs and the face they are closer to [m].
     pub cover: f64,
+    /// Height of the rib section [m].
+    #[serde(default = "default_rib_height")]
+    pub rib_height: f64,
     pub rib_area: f64,
     pub rib_inertia: f64,
     pub rib_spacing: f64,
+}
+
+/// HEB 140, like the default area and inertia.
+fn default_rib_height() -> f64 {
+    0.14
 }
 
 impl Default for LiningSystem {
@@ -355,6 +366,7 @@ impl Default for LiningSystem {
             unit_weight: 24.0,
             e_steel: 2.1e8,
             cover: 0.05,
+            rib_height: default_rib_height(),
             rib_area: 0.004,
             rib_inertia: 1.5e-5,
             rib_spacing: 1.5,
@@ -386,6 +398,18 @@ impl LiningSystem {
                 self.name
             )));
         }
+        if !self.rib_height.is_finite() || self.rib_height < 0.0 {
+            return Err(TensoLythError::Cad(format!(
+                "lining '{}': the rib height must not be negative",
+                self.name
+            )));
+        }
+        if self.rib_area > 0.0 && self.cover + self.rib_height > self.thickness * (1.0 + 1e-9) {
+            return Err(TensoLythError::Cad(format!(
+                "lining '{}': ribs {:.2} m high with {:.2} m cover do not fit into {:.2} m of shotcrete",
+                self.name, self.rib_height, self.cover, self.thickness
+            )));
+        }
         Ok(())
     }
 
@@ -397,7 +421,9 @@ impl LiningSystem {
         let ea_st = self.e_steel * (self.rib_area / self.rib_spacing);
         let ei_st = self.e_steel * (self.rib_inertia / self.rib_spacing);
         let ea_tot = ea_sc + ea_st;
-        let ei_tot = ei_sc + ei_st;
+        // Parallel axis theorem for ribs off the middle of the shotcrete.
+        let offset = 0.5 * (t - self.rib_height) - self.cover;
+        let ei_tot = ei_sc + ei_st + ea_sc * ea_st / ea_tot * offset * offset;
         let a_eq = ea_tot / self.e_shotcrete;
         let i_eq = ei_tot / self.e_shotcrete;
         let spec = LinerSpec {
@@ -496,6 +522,7 @@ pub fn import_dxf(path: &Path, scale: f64) -> Result<Drawing> {
                         vertices: pts,
                         kind: CadLineKind::Constraint,
                         add_interfaces: false,
+                        ring: None,
                         visible: true,
                     });
                 }
@@ -509,6 +536,7 @@ pub fn import_dxf(path: &Path, scale: f64) -> Result<Drawing> {
                     ],
                     kind: CadLineKind::Constraint,
                     add_interfaces: false,
+                    ring: None,
                     visible: true,
                 });
             }
@@ -608,4 +636,33 @@ pub fn auto_classify_polygon_edges(
         out.push(Some(ename));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ribs_off_the_middle_stiffen_the_lining() {
+        let bending = |cover: f64| {
+            let lining = LiningSystem {
+                cover,
+                ..LiningSystem::default()
+            };
+            lining.to_liner_spec().map(|s| s.e * s.i)
+        };
+        let l = LiningSystem::default();
+        let shotcrete = l.e_shotcrete * l.thickness;
+        let steel = l.e_steel * l.rib_area / l.rib_spacing;
+        let centered = l.e_shotcrete * l.thickness.powi(3) / 12.0
+            + l.e_steel * l.rib_inertia / l.rib_spacing;
+        let middle = 0.5 * (l.thickness - l.rib_height);
+        assert!((bending(middle).unwrap() / centered - 1.0).abs() < 1e-12);
+        // Two bars 0.04 m apart act about their common centroid.
+        let to_steel = 0.04 * shotcrete / (shotcrete + steel);
+        let expected =
+            centered + steel * to_steel.powi(2) + shotcrete * (0.04 - to_steel).powi(2);
+        assert!((bending(middle - 0.04).unwrap() / expected - 1.0).abs() < 1e-12);
+        assert!(bending(0.12).is_err(), "ribs would stick out");
+    }
 }

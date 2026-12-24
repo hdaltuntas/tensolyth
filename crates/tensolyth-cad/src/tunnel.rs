@@ -10,6 +10,18 @@ pub enum TunnelShape {
     Circle,
 }
 
+/// One step of a tunnel excavated in parts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TunnelPart {
+    /// `heading`, `bench`, or `invert`; empty if the tunnel is excavated at once.
+    pub name: &'static str,
+    /// Counterclockwise outline of the part.
+    pub outline: Vec<[f64; 2]>,
+    /// Where the part borders on the ground around the tunnel, counterclockwise along the tunnel.
+    /// Closed if the first and last points are equal.
+    pub perimeter: Vec<Vec<[f64; 2]>>,
+}
+
 /// Parametric NATM or circular tunnel section about springline center `(cx, cy)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TunnelSection {
@@ -22,7 +34,9 @@ pub struct TunnelSection {
     pub invert_depth: f64,
     /// Number of excavation parts: 1 (full face), 2 (heading + bench), 3 (heading + bench + invert).
     pub parts: u8,
+    /// Floor of the heading relative to the center [m], used with 2 or 3 parts.
     pub heading_level: f64,
+    /// Floor of the bench relative to the center [m], used with 3 parts.
     pub invert_level: f64,
     pub segments: usize,
 }
@@ -144,6 +158,76 @@ impl TunnelSection {
         Ok(pts)
     }
 
+    /// Excavation parts from top to bottom.
+    pub fn excavation_parts(&self) -> Result<Vec<TunnelPart>> {
+        let mut outline = self.outline()?;
+        let height_range = |pts: &[[f64; 2]]| {
+            pts.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p[1]), hi.max(p[1]))
+                })
+        };
+        let (floor, crown) = height_range(&outline);
+        let (names, levels): (&[&'static str], Vec<f64>) = match self.parts {
+            1 => (&[""], vec![]),
+            2 => (&["heading", "bench"], vec![self.heading_level]),
+            _ => (
+                &["heading", "bench", "invert"],
+                vec![self.heading_level, self.invert_level],
+            ),
+        };
+        // Floors between crown and invert, each part at least a sliver high.
+        let mut limits = vec![crown];
+        limits.extend(levels.iter().map(|l| self.center[1] + l));
+        limits.push(floor);
+        let least = 0.02 * (crown - floor);
+        if !limits.windows(2).all(|w| w[0] - w[1] >= least) {
+            return Err(TensoLythError::Cad(format!(
+                "the part levels must go down from the crown ({:.2}) to the invert ({:.2})",
+                crown - self.center[1],
+                floor - self.center[1]
+            )));
+        }
+
+        let tol = 1e-6 * self.radius;
+        for &level in &limits[1..limits.len() - 1] {
+            outline = cut_at_level(&outline, level, tol);
+        }
+        let n = outline.len();
+        let parts = names.iter().zip(limits.windows(2)).map(|(&name, w)| {
+            let (hi, lo) = (w[0], w[1]);
+            let borders = |i: usize| {
+                let mid = 0.5 * (outline[i % n][1] + outline[(i + 1) % n][1]);
+                lo < mid && mid < hi
+            };
+            let start = (0..n).find(|&i| borders(i) && !borders(i + n - 1));
+            let mut perimeter: Vec<Vec<[f64; 2]>> = Vec::new();
+            // Without a start, the part takes the whole outline.
+            let first = start.unwrap_or(0);
+            for i in first..first + n {
+                if !borders(i) && start.is_some() {
+                    continue;
+                }
+                if i == first || (start.is_some() && !borders(i + n - 1)) {
+                    perimeter.push(vec![outline[i % n]]);
+                }
+                if let Some(run) = perimeter.last_mut() {
+                    run.push(outline[(i + 1) % n]);
+                }
+            }
+            TunnelPart {
+                name,
+                outline: outline
+                    .iter()
+                    .copied()
+                    .filter(|p| lo - tol <= p[1] && p[1] <= hi + tol)
+                    .collect(),
+                perimeter,
+            }
+        });
+        Ok(parts.collect())
+    }
+
     /// Generate radial rock bolts around the crown/walls of the tunnel outline.
     pub fn radial_bolts(
         &self,
@@ -184,4 +268,19 @@ impl TunnelSection {
         let _ = ox;
         Ok(bolts)
     }
+}
+
+/// Add vertices to a closed polygon where it crosses a level.
+fn cut_at_level(outline: &[[f64; 2]], level: f64, tol: f64) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(outline.len() + 2);
+    for (i, &a) in outline.iter().enumerate() {
+        let b = outline[(i + 1) % outline.len()];
+        out.push(a);
+        let (da, db) = (a[1] - level, b[1] - level);
+        if da.abs() > tol && db.abs() > tol && da * db < 0.0 {
+            let t = da / (da - db);
+            out.push([a[0] + t * (b[0] - a[0]), level]);
+        }
+    }
+    out
 }

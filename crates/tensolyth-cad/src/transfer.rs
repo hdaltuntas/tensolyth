@@ -89,6 +89,18 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
     activate_new_structures(model, newly_added_tags);
 }
 
+/// Tag of the wall, lining, or anchor that an interface or grouted part belongs to.
+fn parent_tag(tag: &str) -> Option<&str> {
+    tag.strip_suffix("_ifL")
+        .or_else(|| tag.strip_suffix("_ifR"))
+        .or_else(|| tag.strip_suffix("_bond"))
+}
+
+/// Whether `tag` is the support `name` or a part of it.
+pub(crate) fn supported_by(tag: &str, name: &str) -> bool {
+    tag == name || parent_tag(tag) == Some(name)
+}
+
 /// Activate structures in the last stage, or with the wall or anchor they belong to, unless a stage
 /// has them already.
 fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
@@ -102,12 +114,8 @@ fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
         if already_referenced {
             continue;
         }
-        let parent = tag
-            .strip_suffix("_ifL")
-            .or_else(|| tag.strip_suffix("_ifR"))
-            .or_else(|| tag.strip_suffix("_bond"));
         let mut attached_to_parent = false;
-        if let Some(p_tag) = parent {
+        if let Some(p_tag) = parent_tag(&tag) {
             for st in &mut model.stages {
                 if st.active_structures.contains(p_tag) {
                     st.active_structures.insert(tag.clone());

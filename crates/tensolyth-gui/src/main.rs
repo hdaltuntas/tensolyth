@@ -40,7 +40,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use tensolyth_cad::{
-    export_dxf, import_dxf, populate_missing_structure_specs, transfer_model, Drawing,
+    append_tunnel_stages, export_dxf, import_dxf, populate_missing_structure_specs,
+    transfer_model, Drawing, PlacedTunnel,
 };
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
 use tensolyth_fem::nonlinear::SolveProgress;
@@ -307,6 +308,39 @@ impl TensoLythApp {
         }
         // The mesh needs the new sets.
         self.remesh();
+    }
+
+    /// Give the model the properties of newly drawn supports.
+    fn take_new_specs(&mut self) {
+        let Some(ref mut model) = self.model else { return };
+        for spec in self.cad.new_bolt_specs.drain(..) {
+            model.bolts.insert(spec.name.clone(), spec);
+        }
+        for spec in self.cad.new_liner_specs.drain(..) {
+            model.liners.insert(spec.name.clone(), spec);
+        }
+    }
+
+    /// Show a tunnel just drawn and generate its stages if asked for.
+    fn tunnel_placed(&mut self, tunnel: &PlacedTunnel) {
+        self.mode = WorkspaceMode::Cad;
+        self.need_fit = true;
+        self.status_text = format!("Inserted tunnel '{}' into CAD.", tunnel.name);
+        if !self.cad.stages_tunnel() || !self.remesh() {
+            return;
+        }
+        self.take_new_specs();
+        let Some(ref mut model) = self.model else { return };
+        let first = model.stages.len();
+        let released = self.cad.tunnel_released_percent / 100.0;
+        self.status_text = match append_tunnel_stages(model, tunnel, released) {
+            Ok(()) => {
+                self.selected_stage = first;
+                format!("Added {} stages for '{}'.", model.stages.len() - first, tunnel.name)
+            }
+            Err(e) => format!("No stages for '{}': {e}", tunnel.name),
+        };
+        self.invalidate_results();
     }
 
     /// Finish the polygon or line being drawn.
@@ -1997,10 +2031,10 @@ impl TensoLythApp {
 
         // Floating Designer & Editor Windows (locked while solving; pre-mutation CAD undo preserved!).
         if !self.solving {
-            if show_tunnel_designer_window(ctx, &mut self.cad, &mut self.drawing) {
-                self.mode = WorkspaceMode::Cad;
-                self.need_fit = true;
-                self.status_text = "Inserted tunnel section into CAD.".into();
+            if let Some(tunnel) =
+                show_tunnel_designer_window(ctx, &mut self.cad, &mut self.drawing)
+            {
+                self.tunnel_placed(&tunnel);
             }
             if let Some(spec) = show_lining_designer_window(ctx, &mut self.cad) {
                 if let Some(ref mut m) = self.model {
@@ -2022,11 +2056,7 @@ impl TensoLythApp {
             }
         }
 
-        if let Some(ref mut model) = self.model {
-            for spec in self.cad.new_bolt_specs.drain(..) {
-                model.bolts.insert(spec.name.clone(), spec);
-            }
-        }
+        self.take_new_specs();
 
         // An edit is one undo step once the mouse button is up and no text is being typed.
         self.notice_drawing_edits();

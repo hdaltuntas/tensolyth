@@ -3,8 +3,10 @@
 //! NATM Tunnel Designer, and Composite Lining Designer).
 
 use tensolyth_cad::{
-    bond_tag, default_bolt_spec, parse_cli_coord, BoltKind, CadLineKind, Drawing, LiningSystem, TunnelSection, TunnelShape,
+    bond_tag, default_bolt_spec, parse_cli_coord, BoltKind, CadLineKind, Drawing, LiningSystem,
+    PlacedTunnel, TunnelLayout, TunnelSection, TunnelShape,
 };
+use tensolyth_core::Result;
 use tensolyth_model::{BoltSpec, LinerSpec};
 
 /// Type and properties of the bolts to draw next.
@@ -155,6 +157,15 @@ pub struct CadState {
     pub tunnel_add_bolts: bool,
     pub tunnel_bolt_len: f64,
     pub tunnel_bolt_spacing: f64,
+    pub tunnel_lining: bool,
+    pub tunnel_interface: bool,
+    /// Stiffness of the shotcrete in the stage it is installed in [%].
+    pub tunnel_fresh_percent: f64,
+    /// Generate a stage sequence; only for excavations.
+    pub tunnel_stages: bool,
+    /// Share of the ground forces released before the supports are installed [%].
+    pub tunnel_released_percent: f64,
+    pub tunnel_error: String,
 
     pub show_lining_designer: bool,
     pub lining_cfg: LiningSystem,
@@ -167,6 +178,8 @@ pub struct CadState {
     pub bolt: BoltOptions,
     /// Properties of newly drawn bolts, for the model to take over.
     pub new_bolt_specs: Vec<BoltSpec>,
+    /// Same for newly drawn tunnel linings.
+    pub new_liner_specs: Vec<LinerSpec>,
 }
 
 impl Default for CadState {
@@ -188,6 +201,12 @@ impl Default for CadState {
             tunnel_add_bolts: false,
             tunnel_bolt_len: 3.0,
             tunnel_bolt_spacing: 1.5,
+            tunnel_lining: false,
+            tunnel_interface: true,
+            tunnel_fresh_percent: 40.0,
+            tunnel_stages: false,
+            tunnel_released_percent: 40.0,
+            tunnel_error: String::new(),
             show_lining_designer: false,
             lining_cfg: LiningSystem::default(),
             ref_zone_radius: 4.0,
@@ -197,6 +216,7 @@ impl Default for CadState {
             pattern_flip_side: false,
             bolt: BoltOptions::default(),
             new_bolt_specs: Vec::new(),
+            new_liner_specs: Vec::new(),
         }
     }
 }
@@ -258,12 +278,8 @@ impl CadState {
             "" => drawing.new_bolt_tag(prefix),
             tag => tag.to_string(),
         };
-        let before: Vec<String> = drawing.bolts.iter().map(|b| b.tag().to_string()).collect();
-        match drawing.add_bolts(&tag, self.bolt.kind, self.bolt.bonded_length, axes) {
-            Ok(tag) => {
-                if !before.contains(&tag) {
-                    self.new_bolt_specs.extend(self.bolt.specs(&tag));
-                }
+        match self.add_bolts(drawing, &tag, axes) {
+            Ok(_) => {
                 self.cli_error.clear();
                 true
             }
@@ -272,6 +288,97 @@ impl CadState {
                 false
             }
         }
+    }
+
+    fn add_bolts(
+        &mut self,
+        drawing: &mut Drawing,
+        tag: &str,
+        axes: &[([f64; 2], [f64; 2])],
+    ) -> Result<String> {
+        let before: Vec<String> = drawing.bolts.iter().map(|b| b.tag().to_string()).collect();
+        let tag = drawing.add_bolts(tag, self.bolt.kind, self.bolt.bonded_length, axes)?;
+        if !before.contains(&tag) {
+            self.new_bolt_specs.extend(self.bolt.specs(&tag));
+        }
+        Ok(tag)
+    }
+
+    /// Whether the tunnel of the designer comes with a stage sequence.
+    pub fn stages_tunnel(&self) -> bool {
+        self.tunnel_as_excavation && self.tunnel_stages
+    }
+
+    /// Draw the tunnel of the designer with its supports. On failure nothing is drawn.
+    pub fn insert_tunnel(&mut self, drawing: &mut Drawing) -> Result<PlacedTunnel> {
+        let mut edited = drawing.clone();
+        let specs = (self.new_bolt_specs.len(), self.new_liner_specs.len());
+        let placed = self.draw_tunnel(&mut edited);
+        if placed.is_ok() {
+            *drawing = edited;
+        } else {
+            self.new_bolt_specs.truncate(specs.0);
+            self.new_liner_specs.truncate(specs.1);
+        }
+        placed
+    }
+
+    fn draw_tunnel(&mut self, drawing: &mut Drawing) -> Result<PlacedTunnel> {
+        let lined = self.tunnel_lining;
+        let layout = if self.tunnel_as_excavation {
+            TunnelLayout::Excavation {
+                lined,
+                interface: self.tunnel_interface,
+            }
+        } else {
+            TunnelLayout::Void { lined }
+        };
+        let mut tunnel = drawing.add_natm_tunnel(&self.tunnel_cfg, layout)?;
+        if lined {
+            let spec = self.lining_cfg.to_liner_spec()?;
+            for line in tunnel.parts.iter().flat_map(|p| &p.supports) {
+                self.new_liner_specs.push(LinerSpec {
+                    name: line.clone(),
+                    initial_capacity_percent: self.tunnel_fresh_percent,
+                    ..spec.clone()
+                });
+            }
+        }
+        if !self.tunnel_add_bolts {
+            return Ok(tunnel);
+        }
+
+        let mut bolts = self.tunnel_cfg.radial_bolts(
+            self.tunnel_bolt_len,
+            self.tunnel_bolt_spacing,
+            -self.tunnel_cfg.wall_height * 0.5,
+        )?;
+        let group = self.bolt.tag.trim().to_string();
+        if !self.stages_tunnel() {
+            let tag = match group.as_str() {
+                "" => drawing.new_bolt_tag(&format!("{}_bolts", tunnel.name)),
+                group => group.to_string(),
+            };
+            self.add_bolts(drawing, &tag, &bolts)?;
+            return Ok(tunnel);
+        }
+        // Each part installs its own bolts, so they need a group of their own.
+        let group = match group.as_str() {
+            "" => format!("{}_bolts", tunnel.name),
+            group => group.to_string(),
+        };
+        for part in &mut tunnel.parts {
+            let floor = part.outline.iter().fold(f64::INFINITY, |lo, p| lo.min(p[1]));
+            let (own, below): (Vec<_>, Vec<_>) =
+                bolts.into_iter().partition(|(head, _)| head[1] >= floor);
+            bolts = below;
+            if !own.is_empty() {
+                let prefix = [group.as_str(), part.name].join("_");
+                let tag = drawing.new_bolt_tag(prefix.trim_end_matches('_'));
+                part.supports.push(self.add_bolts(drawing, &tag, &own)?);
+            }
+        }
+        Ok(tunnel)
     }
 
     /// Push a drafted point; returns `true` if a complete entity was committed to `drawing`.
@@ -385,16 +492,16 @@ impl CadState {
     }
 }
 
-/// Show NATM Tunnel Designer floating window; returns `true` if a tunnel was placed.
+/// Show NATM Tunnel Designer floating window; returns the tunnel if one was placed.
 pub fn show_tunnel_designer_window(
     ctx: &egui::Context,
     cad: &mut CadState,
     drawing: &mut Drawing,
-) -> bool {
+) -> Option<PlacedTunnel> {
     if !cad.show_tunnel_designer {
-        return false;
+        return None;
     }
-    let mut placed = false;
+    let mut placed = None;
     let mut open = cad.show_tunnel_designer;
     egui::Window::new("NATM / Circular Tunnel Designer")
         .open(&mut open)
@@ -443,6 +550,44 @@ pub fn show_tunnel_designer_window(
                 &mut cad.tunnel_as_excavation,
                 "Add as excavation region (staged)",
             );
+            if cad.tunnel_as_excavation {
+                let cfg = &mut cad.tunnel_cfg;
+                ui.horizontal(|ui| {
+                    ui.label("Excavate:");
+                    ui.selectable_value(&mut cfg.parts, 1, "Full face");
+                    ui.selectable_value(&mut cfg.parts, 2, "Heading + bench");
+                    ui.selectable_value(&mut cfg.parts, 3, "+ invert");
+                });
+                if cfg.parts > 1 {
+                    ui.horizontal(|ui| {
+                        let level = |v| egui::DragValue::new(v).speed(0.05);
+                        ui.add(level(&mut cfg.heading_level).prefix("Heading floor [m]: "));
+                        if cfg.parts > 2 {
+                            ui.add(level(&mut cfg.invert_level).prefix("Bench floor [m]: "));
+                        }
+                    });
+                    ui.weak("Levels are relative to the center.");
+                }
+            }
+            ui.checkbox(&mut cad.tunnel_lining, "Line the perimeter");
+            if cad.tunnel_lining {
+                ui.horizontal(|ui| {
+                    let l = &cad.lining_cfg;
+                    ui.label(format!("{:.2} m shotcrete, ribs every {:.2} m", l.thickness, l.rib_spacing));
+                    if ui.button("Edit...").clicked() {
+                        cad.show_lining_designer = true;
+                    }
+                });
+                ui.add(
+                    egui::DragValue::new(&mut cad.tunnel_fresh_percent)
+                        .prefix("Stiffness of fresh shotcrete [%]: ")
+                        .range(1.0..=100.0),
+                )
+                .on_hover_text("For the stage that installs it; it has cured in the next one.");
+                if cad.tunnel_as_excavation {
+                    ui.checkbox(&mut cad.tunnel_interface, "Interface between lining and ground");
+                }
+            }
             ui.checkbox(&mut cad.tunnel_add_bolts, "Add radial rock bolts around crown");
             if cad.tunnel_add_bolts {
                 ui.horizontal(|ui| {
@@ -459,25 +604,37 @@ pub fn show_tunnel_designer_window(
                 });
                 cad.bolt.show(ui, drawing);
             }
-            if let Err(e) = cad.tunnel_cfg.validate() {
+            if cad.tunnel_as_excavation {
+                ui.checkbox(&mut cad.tunnel_stages, "Generate the excavation stages")
+                    .on_hover_text(
+                        "Meshes the drawing and appends, for each part, one stage that excavates \
+                         it and one that installs its lining and bolts.",
+                    );
+                if cad.tunnel_stages {
+                    ui.add(
+                        egui::DragValue::new(&mut cad.tunnel_released_percent)
+                            .prefix("Released before support [%]: ")
+                            .range(0.0..=95.0),
+                    );
+                }
+            }
+            let problem = (cad.tunnel_as_excavation)
+                .then(|| cad.tunnel_cfg.excavation_parts().err())
+                .unwrap_or_else(|| cad.tunnel_cfg.validate().err())
+                .or_else(|| cad.lining_cfg.validate().err().filter(|_| cad.tunnel_lining));
+            if let Some(e) = problem {
                 ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
             } else if ui.button("Insert Tunnel into CAD").clicked() {
-                if drawing
-                    .add_natm_tunnel(&cad.tunnel_cfg, cad.tunnel_as_excavation)
-                    .is_ok()
-                {
-                    if cad.tunnel_add_bolts {
-                        if let Ok(bolts) = cad.tunnel_cfg.radial_bolts(
-                            cad.tunnel_bolt_len,
-                            cad.tunnel_bolt_spacing,
-                            -cad.tunnel_cfg.wall_height * 0.5,
-                        ) {
-                            let prefix = format!("{}_bolts", cad.tunnel_cfg.name);
-                            cad.place_bolts(drawing, &prefix, &bolts);
-                        }
+                match cad.insert_tunnel(drawing) {
+                    Ok(tunnel) => {
+                        cad.tunnel_error.clear();
+                        placed = Some(tunnel);
                     }
-                    placed = true;
+                    Err(e) => cad.tunnel_error = e.to_string(),
                 }
+            }
+            if !cad.tunnel_error.is_empty() {
+                ui.colored_label(egui::Color32::LIGHT_RED, &cad.tunnel_error);
             }
         });
     cad.show_tunnel_designer = open;
@@ -525,6 +682,11 @@ pub fn show_lining_designer_window(
                     .speed(1e-6)
                     .range(0.0..=0.01),
             );
+            ui.horizontal(|ui| {
+                let size = |v| egui::DragValue::new(v).speed(0.005).range(0.0..=1.0);
+                ui.add(size(&mut cad.lining_cfg.rib_height).prefix("Rib height [m]: "));
+                ui.add(size(&mut cad.lining_cfg.cover).prefix("Cover [m]: "));
+            });
             ui.add(
                 egui::DragValue::new(&mut cad.lining_cfg.rib_spacing)
                     .prefix("Rib spacing [m]: ")
