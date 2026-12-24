@@ -12,6 +12,10 @@ use crate::linsolve::SparseBuilder;
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Result, TensoLythError};
 use tensolyth_model::{BoltSpec, ElementBlock, InterfaceLaw, InterfaceSpec, LinerSpec, Mesh};
 
+/// Shear strength gained per unit of compression just after an interface closes. Where friction and
+/// adhesion give less, they govern.
+const SEPARATION_SLOPE: f64 = 1.5;
+
 /// End forces `[N, V, M]` at start and end of each `BEAM2` element.
 pub type BeamEndForces = [[f64; 3]; 2];
 
@@ -163,6 +167,8 @@ pub fn add_liner_body_forces(
 }
 
 /// Assemble active `BEAM2` block into global tangent `k_builder` and internal force `f_int`.
+///
+/// `locked` holds the forces the elements carry at `u_rel = 0`; empty for none.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_beams(
     mesh: &Mesh,
@@ -171,6 +177,7 @@ pub fn assemble_beams(
     analysis: Analysis,
     dm: &DofMap,
     u_rel: &[f64],
+    locked: &[BeamEndForces],
     k_builder: Option<&mut SparseBuilder>,
     f_int: &mut [f64],
 ) -> Result<Vec<BeamEndForces>> {
@@ -197,7 +204,20 @@ pub fn assemble_beams(
         let p0 = mesh.coords[n0];
         let p1 = mesh.coords[n1];
         let r_fac = seg_radius_factor(analysis, p0, p1);
-        let (kg, ef, fg) = beam2_stiffness_and_forces(p0, p1, spec, &ue)?;
+        let (kg, mut ef, mut fg) = beam2_stiffness_and_forces(p0, p1, spec, &ue)?;
+        if let Some(locked) = locked.get(e) {
+            let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+            let (c, s) = ((p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l);
+            for (end, sign) in [(0, -1.0), (1, 1.0)] {
+                let [n, v, m] = locked[end];
+                fg[3 * end] += sign * (c * n - s * v);
+                fg[3 * end + 1] += sign * (s * n + c * v);
+                fg[3 * end + 2] += sign * m;
+                for (f, f0) in ef[end].iter_mut().zip([n, v, m]) {
+                    *f += f0;
+                }
+            }
+        }
         forces.push(ef);
         for i in 0..6 {
             if dofs[i] != usize::MAX {
@@ -603,8 +623,20 @@ pub fn assemble_interface(
                             pj,
                         )
                     } else {
-                        let tau_lim = (spec.c - sn_tr * tan_phi).max(0.0);
-                        if ts_tr.abs() <= tau_lim {
+                        // The strength fades out towards separation, which leaves no shear. A
+                        // sudden drop would leave load levels without any equilibrium.
+                        let rise = SEPARATION_SLOPE.max(2.0 * tan_phi);
+                        let lines = [(spec.c, tan_phi), (spec.sig_t * rise, rise)];
+                        let (dlam, denom, slope) = lines
+                            .map(|(at_zero, slope)| {
+                                let denom = (spec.ks + spec.kn * slope * tan_psi).max(1e-30);
+                                let limit = (at_zero - sn_tr * slope).max(0.0);
+                                ((ts_tr.abs() - limit) / denom, denom, slope)
+                            })
+                            .into_iter()
+                            .max_by(|a, b| a.0.total_cmp(&b.0))
+                            .unwrap_or_default();
+                        if dlam <= 0.0 {
                             (
                                 sn_tr,
                                 ts_tr,
@@ -617,8 +649,6 @@ pub fn assemble_interface(
                             // Dilatant shear slip: plastic uplift `dgn_p = +dlam * tan(psi) >= 0`
                             // INCREASES normal compression (`sn = sn_tr - dlam * kn * tan(psi)`).
                             let sgn = if ts_tr >= 0.0 { 1.0 } else { -1.0 };
-                            let denom = (spec.ks + spec.kn * tan_phi * tan_psi).max(1e-30);
-                            let dlam = (ts_tr.abs() - tau_lim) / denom;
                             let sn = sn_tr - dlam * spec.kn * tan_psi;
                             let ts = ts_tr - sgn * dlam * spec.ks;
                             let gn_p = gp_p_old[0] + dlam * tan_psi;
@@ -626,8 +656,8 @@ pub fn assemble_interface(
                             let fac = (spec.kn * spec.ks) / denom;
                             let dsn_dgn = fac;
                             let dsn_dgs = -sgn * fac * tan_psi;
-                            let dts_dgn = -sgn * fac * tan_phi;
-                            let dts_dgs = fac * tan_phi * tan_psi;
+                            let dts_dgn = -sgn * fac * slope;
+                            let dts_dgs = fac * slope * tan_psi;
                             (
                                 sn,
                                 ts,

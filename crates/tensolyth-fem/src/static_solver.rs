@@ -99,6 +99,10 @@ pub(crate) struct SolverState {
     pub struct_rz_ref: BTreeMap<String, Vec<f64>>,
     pub struct_slip_ref: BTreeMap<String, Vec<f64>>,
     pub struct_activation_stage: BTreeMap<String, usize>,
+    /// Section and end forces of each `BEAM2` tag at the end of the last stage it was active in.
+    pub beam_last: BTreeMap<String, (tensolyth_model::LinerSpec, Vec<BeamEndForces>)>,
+    /// Forces carried since before the section last changed, at the reference displacements.
+    pub beam_locked: BTreeMap<String, Vec<BeamEndForces>>,
     /// Committed elasto-plastic axial forces for `BAR2`/`BOND4`/`TENDON3` tags.
     pub bar_n: BTreeMap<String, Vec<f64>>,
     /// Committed elasto-plastic bond-slip shear tractions `[q0, q1]` for `BOND4` tags.
@@ -220,6 +224,8 @@ where
         struct_rz_ref: BTreeMap::new(),
         struct_slip_ref: BTreeMap::new(),
         struct_activation_stage: BTreeMap::new(),
+        beam_last: BTreeMap::new(),
+        beam_locked: BTreeMap::new(),
         bar_n: BTreeMap::new(),
         bond_q: BTreeMap::new(),
         iface_init_tractions: BTreeMap::new(),
@@ -797,6 +803,15 @@ where
             } else {
                 spec.clone()
             };
+            // A stiffer section takes its share of later deformation only: what the liner carries
+            // stays, and deformation counts from here on.
+            if let Some((last_spec, forces)) = state.beam_last.get(tag) {
+                if *last_spec != eff_spec {
+                    state.beam_locked.insert(tag.clone(), forces.clone());
+                    state.struct_u_ref.insert(tag.clone(), state.u.clone());
+                    state.struct_rz_ref.insert(tag.clone(), state.rz.clone());
+                }
+            }
             active_liner_specs.insert(tag.clone(), eff_spec);
         }
     }
@@ -1132,6 +1147,7 @@ where
                             model.analysis,
                             &dm,
                             &u_rel,
+                            state.beam_locked.get(tag).map(Vec::as_slice).unwrap_or(&[]),
                             kb.as_mut(),
                             &mut f_int,
                         )?;
@@ -1382,6 +1398,11 @@ where
     state.bar_n = final_sub.bar_n;
     state.bond_q = final_sub.bond_q;
     state.iface_plastic = final_sub.iface_plastic;
+    for (tag, spec) in active_liner_specs {
+        if let Some(forces) = stage_beams.get(&tag) {
+            state.beam_last.insert(tag, (spec, forces.clone()));
+        }
+    }
     state.prev_active_regions = active_regions.clone();
     dm.scatter_u(&u_final, &mut state.u, &mut state.rz, &mut state.slip);
 

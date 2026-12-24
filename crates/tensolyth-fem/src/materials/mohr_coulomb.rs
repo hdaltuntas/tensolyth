@@ -171,6 +171,16 @@ impl MohrCoulomb {
         }
     }
 
+    /// Whether three of the flow vectors span a cone that contains `x`.
+    fn in_any_cone(&self, x: [f64; 3], flows: &[[f64; 3]], scale: f64) -> bool {
+        let n = flows.len();
+        (0..n).any(|i| {
+            (i + 1..n).any(|j| {
+                (j + 1..n).any(|k| self.in_cone(x, &[flows[i], flows[j], flows[k]], scale))
+            })
+        })
+    }
+
     fn return_principal(&self, s_tr: [f64; 3]) -> Result<([f64; 3], [[f64; 3]; 3], PlasticFlag)> {
         let scale = s_tr[0]
             .abs()
@@ -313,32 +323,26 @@ impl MohrCoulomb {
             ) {
                 return Ok(res);
             }
-            // Shear-tension-tension corner (s1 = s2 = st, f_s(st, s3) = 0)
+            // Corners of the tension cut-off, each with every surface that meets there.
             let s3_st = st * self.n_phi - self.sig_c;
+            let shear = [b_s0, b_s1, b_s2];
+            let mut corners = Vec::with_capacity(3);
             if s3_st <= st + ftol {
-                let s_corner = [st, st, s3_st];
-                let x = [
-                    s_tr[0] - s_corner[0],
-                    s_tr[1] - s_corner[1],
-                    s_tr[2] - s_corner[2],
-                ];
-                if self.in_cone(x, &[a_t1, a_t2, b_s0], scale) {
-                    return Ok((s_corner, self.apex_cp(), PlasticFlag::Apex));
-                }
+                corners.push(([st, st, s3_st], vec![a_t1, a_t2, shear[0], shear[2]]));
+                corners.push(([st, s3_st, s3_st], vec![a_t1, shear[0], shear[1]]));
             }
-            // Pure tension apex (s1 = s2 = s3 = st)
             if self.f_shear(st, st) <= ftol {
-                let s_apex = [st, st, st];
-                let x = [
-                    s_tr[0] - s_apex[0],
-                    s_tr[1] - s_apex[1],
-                    s_tr[2] - s_apex[2],
-                ];
-                if self.in_cone(x, &[a_t1, a_t2, a_t3], scale)
-                    || self.in_cone(x, &[a_t1, a_t2, b_s0], scale)
-                    || (s_tr[0] >= st - ftol && s_tr[1] >= st - ftol && s_tr[2] >= st - ftol)
-                {
-                    return Ok((s_apex, self.apex_cp(), PlasticFlag::Apex));
+                let mut all = vec![a_t1, a_t2, a_t3];
+                // The cut-off may pass through the shear apex.
+                if s3_st >= st - ftol {
+                    all.extend(shear);
+                }
+                corners.push(([st; 3], all));
+            }
+            for (corner, flows) in corners {
+                let x = [0, 1, 2].map(|k| s_tr[k] - corner[k]);
+                if self.in_any_cone(x, &flows, scale) {
+                    return Ok((corner, self.apex_cp(), PlasticFlag::Apex));
                 }
             }
         }
@@ -438,5 +442,35 @@ impl ConstitutiveModel for MohrCoulomb {
             dep,
             flag,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_trial_stress_returns_with_a_tension_cutoff() {
+        let mut seed = 1_u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        let cutoffs = [(None, true), (Some(0.0), false), (Some(40.0), false)];
+        for (sig_t, at_apex) in cutoffs {
+            for (phi, psi) in [(32.0, 0.0), (32.0, 10.0), (32.0, 32.0), (20.0, 0.0), (0.0, 0.0)] {
+                if phi == 0.0 && at_apex {
+                    continue;
+                }
+                let mc = MohrCoulomb::new(5e5, 0.25, 60.0, phi, psi, sig_t, at_apex, 0.0).unwrap();
+                for _ in 0..20_000 {
+                    let mut s_tr = [0; 3].map(|_| 3000.0 * random() - 1500.0);
+                    s_tr.sort_by(|a, b| b.total_cmp(a));
+                    let (s, _, _) = mc.return_principal(s_tr).unwrap();
+                    let (hi, lo) = (s[0].max(s[1]).max(s[2]), s[0].min(s[1]).min(s[2]));
+                    assert!(mc.f_shear(hi, lo) < 1e-3 && mc.f_tension(hi) < 1e-3, "{s_tr:?}");
+                }
+            }
+        }
     }
 }

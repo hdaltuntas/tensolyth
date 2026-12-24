@@ -14,7 +14,7 @@ TensoLyth supports 2D **Plane Strain** and **Axisymmetric** (`x = r`, `y = z`, i
 All active continuum constitutive models implement `ConstitutiveModel: Send + Sync` and return **analytical consistent elasto-plastic tangent matrices** (`D_ep`), including the exact coaxial principal-axis spin modulus `G_spin` in principal-space models:
 
 1. **Linear Elastic (`elastic.rs`):** Isotropic Hookean elasticity (`E, nu`).
-2. **Mohr-Coulomb (`mohr_coulomb.rs`):** Exact multi-surface active-set return mapping in sorted principal stress space (`s1 >= s2 >= s3`), handling single shear/tension planes, two-surface shear-shear and shear-tension edges, and three-surface tensile corners/apices (optional Rankine apex `c * cot(phi)` or explicit tension cutoff `sig_t`, stabilized by `apex_stiffness_ratio`).
+2. **Mohr-Coulomb (`mohr_coulomb.rs`):** Exact multi-surface active-set return mapping in sorted principal stress space (`s1 >= s2 >= s3`), handling single shear/tension planes, two-surface shear-shear and shear-tension edges, and three-surface corners/apices, including those where the tension cutoff meets the shear planes (optional Rankine apex `c * cot(phi)` or explicit tension cutoff `sig_t`, stabilized by `apex_stiffness_ratio`).
 3. **Drucker-Prager & Von Mises (`drucker_prager.rs`):** Smooth conical / cylindrical return mapping with inscribed, circumscribed, or plane-strain Mohr-Coulomb matching (`DpMatch`), linear isotropic hardening `h`, and exact equivalent plastic strain `q[0] = sqrt(2/3 * e_p : e_p)`.
 4. **Generalized Hoek-Brown 2002 (`hoek_brown.rs`):**
    - Computes `(mb, s, a)` from `(GSI, mi, D)` with optional Hoek-Diederichs blast-disturbance modulus reduction (`MaterialSpec::with_disturbance`).
@@ -37,7 +37,7 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
 
 ## 4. Structural & Interface Elements (`structural.rs`, `assembly.rs`)
 
-- **Timoshenko Liners / Walls (`BEAM2`):** Exact Przemieniecki (1968) plane-strain (`E / (1 - nu^2)`) and axisymmetric (`r`-weighted) Timoshenko beam element with zero shear locking, gravity/seismic self-weight (`unit_weight * a`), and installation-stage green-shotcrete stiffness scaling (`initial_capacity_percent`).
+- **Timoshenko Liners / Walls (`BEAM2`):** Exact Przemieniecki (1968) plane-strain (`E / (1 - nu^2)`) and axisymmetric (`r`-weighted) Timoshenko beam element with zero shear locking, gravity/seismic self-weight (`unit_weight * a`), and installation-stage green-shotcrete stiffness scaling (`initial_capacity_percent`). When the shotcrete cures in the next stage, the forces already in the lining stay; the full stiffness applies to later deformation only.
 - **Bolts & Pretensioned Tiebacks (`BAR2`, `BOND4`, `TENDON3`):**
   - `BAR2`: End-anchored bolt with out-of-plane spacing, pretension, and incremental elasto-plastic yield history (`+- T_y`).
   - `BOND4`: 4-node (`[host0, host1, slip0, slip1]`) embedded grouted bar with dedicated scalar slip DOFs and incremental 2-point Newton-Cotes elastic-perfectly-plastic bond-slip springs (`k_bond`, `tau_max`).
@@ -48,6 +48,7 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
   - When ground is placed against such an element again, it starts free of traction.
   - `InterfaceLaw::Goodman`: Projects initial effective tractions strictly from active continuum elements on either face at installation, tracks persistent plastic uplift and shear slip `[gn_p, gs_p]`, couples joint pore water pressure (`sig_n_tot = sig_n' - p_j`), and uses the exact dilatant return mapping:
     $$\sigma'_n = \sigma'_{n,\text{tr}} - \Delta\lambda \, k_n \tan\psi, \qquad \mathbf{K}_{\text{loc}} = \frac{k_n k_s}{k_s + k_n \tan\phi \tan\psi} \begin{bmatrix} 1 & -s \tan\psi \\ -s \tan\phi & \tan\phi \tan\psi \end{bmatrix}$$
+  - Near separation, `Goodman` shear strength is also limited to `1.5 * (sig_t - sig_n')` (`SEPARATION_SLOPE`, or `2 tan(phi)` if steeper), so it fades to zero instead of dropping there. A sudden drop leaves load levels without equilibrium when the joint has cohesion.
   - `InterfaceLaw::UnilateralNormal`: Frictionless gap-based unilateral penalty contact.
 
 ## 5. Parallel Sparse Solver, Incremental Nonlinear Driver, & SRF
