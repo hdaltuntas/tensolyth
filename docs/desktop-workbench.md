@@ -24,6 +24,12 @@ The tabs below the canvas are visible in both `CAD Modeler` and `Mesh & Results`
 
 Before solving, the canvas shows how the selected stage is set up: regions coloured and labelled by material (including overrides), excavated regions as dashed outlines, supports that are not installed yet faint, restraints and loads on the remaining ground, and the piezometric line. In CAD mode, regions drawn since the last mesh show the assignments they will inherit; restraints and loads belong to mesh nodes and reappear after meshing.
 
+### Bolts and Anchors
+
+The bolt tools and the tunnel designer draw end-anchored bolts, fully bonded bolts, or tieback anchors with a grouted length. Bolts drawn with the same `Group` share properties and are installed together; an empty group makes a new one. `EA`, yield force `Ty`, and `Pre` (pretension) are per bolt in kN and divided by the out-of-plane spacing. They are set when a group is created and can be changed later under `Structure & Interface Properties`. The canvas draws grouted parts thicker.
+
+Pretension is the tendon force before the ground and the wall yield to it, so the force after the installation stage is lower.
+
 ### Assigning on the Canvas
 
 `Assign on Canvas` in the left panel works on the selected stage. `Esc` ends it.

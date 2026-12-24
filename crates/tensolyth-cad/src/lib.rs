@@ -5,12 +5,14 @@
 //! - `Drawing::rename_region` updates `material_assignments` AND `disturbance_regions`.
 //! - `LiningSystem::validate()` validates all geometric/material properties upfront.
 
+pub mod bolts;
 pub mod boundary;
 pub mod regions;
 mod sides;
 pub mod transfer;
 pub mod tunnel;
 
+pub use bolts::*;
 pub use boundary::*;
 pub use regions::*;
 pub use transfer::*;
@@ -21,7 +23,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    add_bar, add_beams, circle, insert_interface, unstructured_mesh_sized, CompositeSize,
+    add_beams, circle, insert_interface, unstructured_mesh_sized, CompositeSize,
     ConstantSize, Domain, InterfaceSide, RefinementZone,
 };
 use tensolyth_model::{LinerSpec, Mesh};
@@ -70,15 +72,6 @@ pub struct CadLine {
     pub visible: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CadBolt {
-    pub name: String,
-    pub head: [f64; 2],
-    pub anchor: [f64; 2],
-    #[serde(default = "default_true")]
-    pub visible: bool,
-}
-
 /// Parametric 2D geotechnical CAD drawing with undo-friendly value semantics.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Drawing {
@@ -98,19 +91,21 @@ impl Drawing {
     /// `wanted`, or a numbered variant if something in the drawing already has that name. Names
     /// become mesh sets, so equal names would merge.
     fn unused_name(&self, wanted: &str) -> String {
-        let taken = |n: &str| {
-            self.regions.iter().any(|r| r.name == n)
-                || self.lines.iter().any(|l| l.name == n)
-                || self.bolts.iter().any(|b| b.name == n)
-                || self.boundary_groups.iter().any(|g| g.name == n)
-        };
         let mut name = wanted.to_string();
         let mut k = 2;
-        while taken(&name) {
+        while !self.is_unused(&name) {
             name = format!("{wanted}_{k}");
             k += 1;
         }
         name
+    }
+
+    fn is_unused(&self, n: &str) -> bool {
+        let is_bolt = |b: &CadBolt| b.name == n || b.tag() == n || bond_tag(b.tag()) == n;
+        !self.regions.iter().any(|r| r.name == n)
+            && !self.lines.iter().any(|l| l.name == n)
+            && !self.bolts.iter().any(is_bolt)
+            && !self.boundary_groups.iter().any(|g| g.name == n)
     }
 
     /// Whether both drawings give the same mesh, whatever is hidden.
@@ -225,6 +220,7 @@ impl Drawing {
         });
     }
 
+    /// Add a single end-anchored bolt; see `add_bolts` for the other types and for groups.
     pub fn add_bolt(&mut self, name: impl Into<String>, head: [f64; 2], anchor: [f64; 2]) {
         let name = self.unused_name(&name.into());
         self.bolts.push(CadBolt {
@@ -232,6 +228,9 @@ impl Drawing {
             head,
             anchor,
             visible: true,
+            kind: BoltKind::EndAnchored,
+            bonded_length: 0.0,
+            group: None,
         });
     }
 
@@ -276,10 +275,7 @@ impl Drawing {
         for line in &self.lines {
             dom.add_line(line.vertices.clone(), line.name.clone());
         }
-        for (bi, bolt) in self.bolts.iter().enumerate() {
-            dom.add_point(bolt.head, format!("__bolt_h_{bi}"));
-            dom.add_point(bolt.anchor, format!("__bolt_a_{bi}"));
-        }
+        self.add_bolts_to_domain(&mut dom);
         dom
     }
 
@@ -294,6 +290,7 @@ impl Drawing {
     /// Like `to_mesh`, but keeps the region IDs of `previous`, the mesh of this drawing before the
     /// latest edits, so `transfer_model` can carry region assignments over.
     pub fn remesh(&self, etype: ElemType, previous: Option<&Mesh>) -> Result<Mesh> {
+        self.validate_bolts()?;
         let mut dom = self.domain();
         for f in self.number_faces(&dom, previous)? {
             dom.add_seed(f.face.seed, f.region);
@@ -329,22 +326,7 @@ impl Drawing {
             }
         }
 
-        for (bi, bolt) in self.bolts.iter().enumerate() {
-            let hn = mesh
-                .node_sets
-                .get(&format!("__bolt_h_{bi}"))
-                .and_then(|v| v.first().copied());
-            let an = mesh
-                .node_sets
-                .get(&format!("__bolt_a_{bi}"))
-                .and_then(|v| v.first().copied());
-            if let (Some(h), Some(a)) = (hn, an) {
-                if h != a {
-                    mesh = add_bar(&mesh, h, a, &bolt.name)?;
-                }
-            }
-        }
-        Ok(mesh)
+        self.add_bolt_elements(mesh)
     }
 }
 

@@ -168,7 +168,10 @@ pub(crate) fn add_group_sets(drawing: &Drawing, domain: &Domain, mesh: &mut Mesh
 impl Drawing {
     /// All boundaries, cut wherever they meet. A piece shared by several edges is listed once.
     pub fn boundary_segments(&self) -> Result<Vec<BoundarySegment>> {
-        let domain = self.domain();
+        // Bolts may end on a boundary without cutting it into pieces to pick.
+        let mut domain = self.domain();
+        domain.points.clear();
+        domain.embedded.clear();
         let arr = domain.arrangement()?;
         let edges = named_edges(&domain);
         let mut seen = HashSet::new();

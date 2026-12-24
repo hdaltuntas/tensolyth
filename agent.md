@@ -126,8 +126,8 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - `TunnelSection` içinde tanımlı olup henüz kullanılmayan `parts` (`1..=3`), `heading_level` ve `invert_level` alanlarını devreye alarak tünel kesitini otomatik olarak **Üstyarı (Top Heading)**, **Altyarı (Bench)** ve **Radye (Invert)** bölgelerine böl.
   - Tünel tasarımcısına `"Çevreye Kaplama (Beam2) + Arayüz Ekle"` ve `"Kademeli NATM Aşamalarını Otomatik Oluştur (Gevşeme + Püskürtme Beton Kürlenmesi)"` seçeneklerini ekle.
   - `LiningSystem::to_liner_spec()` içinde şu an kullanılmayan `cover` (paspayı / çelik iksa eksantrikliği) parametresini paralel eksen teoremiyle kompozit `EI` hesabına dahil et.
-- [ ] **Birleşik CAD Bulon / Ankraj (Grouted Bolt & Tieback) Aracı:**
-  - `Drawing::to_mesh` şu an tüm `CadBolt` nesnelerini yalnızca 2 düğümlü `Bar2` yayına çeviriyor. `CadBolt` yapısına bulon tipi (`EndAnchoredBar2`, `FullyBondedBond4`, `AnchoredTiebackTendon3Bond4`), serbest boy / kök boyu oranı (`bond_ratio` veya `bonded_length`), öngerme (`pretension`) ve `BoltSpec` grup adı ekle.
+- [x] **Birleşik CAD Bulon / Ankraj (Grouted Bolt & Tieback) Aracı** (`crates/tensolyth-cad/src/bolts.rs`)**:**
+  - `CadBolt` yapısına bulon tipi (`EndAnchoredBar2`, `FullyBondedBond4`, `AnchoredTiebackTendon3Bond4`), serbest boy / kök boyu oranı (`bond_ratio` veya `bonded_length`), öngerme (`pretension`) ve `BoltSpec` grup adı ekle.
   - Tekil ankrajlar, bulon dizileri (`BoltPattern`) ve radyal tünel bulonları için serbest boyda `Tendon3` + kök boyunda ağla uyumlu `Bond4` zincirini otomatik üret.
 - [ ] **Özel Kaya Eklemi / Tek Taraflı Arayüz Çizim Aracı (`DrawJoint`):**
   - Kazık (`Beam2` + çift taraflı arayüz) dışında, kiriş içermeyen saf süreksizlik/fay/kaya eklemi (`insert_interface` `Both`) ve istinat duvarı sırtı için tek taraflı (`Left` veya `Right`) arayüz çizim aracını CAD araç çubuğuna ekle.

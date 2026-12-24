@@ -2,6 +2,7 @@
 
 use crate::stage_bar::add_stage;
 use std::collections::BTreeSet;
+use tensolyth_cad::bond_tag;
 use tensolyth_core::{Analysis, Drainage};
 use tensolyth_fem::materials::hoek_brown::hb_parameters;
 use tensolyth_model::{
@@ -490,12 +491,21 @@ pub fn show_stage_manager(
                     ui.label("Active Structures:");
                     ui.horizontal_wrapped(|ui| {
                         for tag in &all_structs {
+                            // The grout of a tieback comes and goes with its tendon.
+                            let main = tag.strip_suffix("_bond");
+                            if main.is_some_and(|m| all_structs.iter().any(|t| t == m)) {
+                                continue;
+                            }
+                            let grout = bond_tag(tag);
+                            let parts = [tag, &grout].into_iter().filter(|t| all_structs.contains(t));
                             let mut on = st.active_structures.contains(tag);
                             if ui.checkbox(&mut on, tag).changed() {
-                                if on {
-                                    st.active_structures.insert(tag.clone());
-                                } else {
-                                    st.active_structures.remove(tag);
+                                for part in parts {
+                                    if on {
+                                        st.active_structures.insert(part.clone());
+                                    } else {
+                                        st.active_structures.remove(part);
+                                    }
                                 }
                                 modified = true;
                             }

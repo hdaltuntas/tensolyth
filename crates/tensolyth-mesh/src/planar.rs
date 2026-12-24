@@ -64,21 +64,29 @@ pub struct PlanarArrangement {
     pub nodes: Vec<[f64; 2]>,
     /// Unique undirected edges `(min, max)`; they only meet at shared nodes.
     pub edges: Vec<(usize, usize)>,
-    /// For each input segment, its node path from start to end (one node if degenerate).
+    /// For each input segment, boundaries before embedded ones, its node path from start to end
+    /// (one node if degenerate).
     pub chains: Vec<Vec<usize>>,
     pub faces: Vec<PlanarFace>,
 }
 
 impl PlanarArrangement {
-    /// Build the arrangement of `segments` and isolated `points`. Vertices closer than `tol` are
-    /// merged, and vertices closer than `tol` to a segment split it.
-    pub fn build(segments: &[([f64; 2], [f64; 2])], points: &[[f64; 2]], tol: f64) -> Result<Self> {
+    /// Build the arrangement of `boundaries`, `embedded` segments, and isolated `points`. Embedded
+    /// segments are part of the graph but do not bound faces. Vertices closer than `tol` are merged,
+    /// and vertices closer than `tol` to a segment split it.
+    pub fn build(
+        boundaries: &[([f64; 2], [f64; 2])],
+        embedded: &[([f64; 2], [f64; 2])],
+        points: &[[f64; 2]],
+        tol: f64,
+    ) -> Result<Self> {
         if !tol.is_finite() || tol <= 0.0 {
             return Err(TensoLythError::Mesh(
                 "planar arrangement tolerance must be finite and positive".into(),
             ));
         }
-        let all_pts = segments.iter().flat_map(|(a, b)| [a, b]).chain(points);
+        let segments = || boundaries.iter().chain(embedded);
+        let all_pts = segments().flat_map(|(a, b)| [a, b]).chain(points);
         if all_pts.into_iter().flatten().any(|v| !v.is_finite()) {
             return Err(TensoLythError::Mesh(
                 "domain geometry contains non-finite coordinates".into(),
@@ -86,8 +94,7 @@ impl PlanarArrangement {
         }
 
         let mut nodes = Vec::new();
-        let mut chains: Vec<Vec<usize>> = segments
-            .iter()
+        let mut chains: Vec<Vec<usize>> = segments()
             .map(|&(a, b)| {
                 let (na, nb) = (node_at(&mut nodes, a, tol), node_at(&mut nodes, b, tol));
                 if na == nb {
@@ -123,7 +130,7 @@ impl PlanarArrangement {
         }
 
         let edges = unique_links(&chains);
-        let faces = extract_faces(&nodes, &edges, tol);
+        let faces = extract_faces(&nodes, &unique_links(&chains[..boundaries.len()]), tol);
         Ok(Self {
             nodes,
             edges,
@@ -434,7 +441,7 @@ mod tests {
         // Lines overshoot the rectangle; the overhang must not create faces.
         segs.push(([-1.0, 2.0], [11.0, 2.0]));
         segs.push(([4.0, 7.0], [4.0, -1.0]));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[8.0, 12.0, 16.0, 24.0]);
         assert_eq!(arr.locate([-0.5, 2.0]), None);
     }
@@ -445,7 +452,7 @@ mod tests {
         let mut segs = closed(&[[0.0, 0.0], [9.0, 0.0], [7.0, 3.0], [0.0, 3.0]]);
         let on_edge = [9.0 - 2.0 / 3.0, 1.0];
         segs.push(([0.0, 1.0], [on_edge[0] - 0.5 * TOL, on_edge[1]]));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_eq!(arr.faces.len(), 2);
         assert_eq!(arr.chains[1].len(), 3, "sloping edge should be split once");
     }
@@ -454,9 +461,19 @@ mod tests {
     fn dead_end_line_does_not_split_a_face() {
         let mut segs = rect(0.0, 0.0, 10.0, 10.0);
         segs.push(([5.0, 10.0], [5.0, 4.0]));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[100.0]);
         assert_eq!(arr.edges.len(), 6);
+    }
+
+    #[test]
+    fn embedded_line_is_in_the_graph_but_does_not_split_a_face() {
+        let segs = rect(0.0, 0.0, 10.0, 10.0);
+        let across = [([0.0, 5.0], [10.0, 5.0])];
+        let arr = PlanarArrangement::build(&segs, &across, &[], TOL).unwrap();
+        assert_areas(&arr, &[100.0]);
+        assert_eq!(arr.edges.len(), 7);
+        assert_eq!(arr.chains[1].len(), 3, "the boundary has a node where the line meets it");
     }
 
     #[test]
@@ -464,13 +481,13 @@ mod tests {
         // Partial overlap: two rectangles sharing a 2 x 2 corner.
         let mut segs = rect(0.0, 0.0, 4.0, 4.0);
         segs.extend(rect(2.0, 2.0, 7.0, 6.0));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[4.0, 12.0, 16.0]);
 
         // Collinear overlap of different length: the shared edge appears once.
         let mut segs = rect(0.0, 0.0, 4.0, 4.0);
         segs.extend(rect(4.0, 1.0, 6.0, 3.0));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[4.0, 16.0]);
         assert_eq!(arr.edges.len(), 9);
 
@@ -478,7 +495,7 @@ mod tests {
         let mut segs = rect(0.0, 0.0, 10.0, 10.0);
         segs.extend(rect(2.0, 2.0, 8.0, 8.0));
         segs.extend(rect(4.0, 4.0, 6.0, 6.0));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[4.0, 32.0, 64.0]);
     }
 
@@ -493,7 +510,7 @@ mod tests {
             [0.0, 5.0],
         ]);
         segs.extend(rect(1.0, 1.0, 3.0, 3.0));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[4.0, 58.0]);
         for face in &arr.faces {
             let covered: f64 = face
@@ -512,7 +529,7 @@ mod tests {
         let mut segs = rect(e, n, e + 10.0, n + 6.0);
         segs.push(([e, n + 2.0], [e + 10.0, n + 3.0]));
         segs.push(([e + 3.0, n + 6.0], [e + 7.0, n]));
-        let arr = PlanarArrangement::build(&segs, &[], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_eq!(arr.faces.len(), 4);
         assert!((sorted_areas(&arr).iter().sum::<f64>() - 60.0).abs() < 1e-4);
     }
@@ -520,7 +537,7 @@ mod tests {
     #[test]
     fn isolated_point_near_an_edge_becomes_a_node_of_it() {
         let segs = rect(0.0, 0.0, 4.0, 4.0);
-        let arr = PlanarArrangement::build(&segs, &[[2.0, 0.5 * TOL], [1.0, 1.0]], TOL).unwrap();
+        let arr = PlanarArrangement::build(&segs, &[], &[[2.0, 0.5 * TOL], [1.0, 1.0]], TOL).unwrap();
         assert_eq!(arr.chains[0].len(), 3);
         assert_eq!(arr.nodes.len(), 6);
     }
@@ -528,6 +545,6 @@ mod tests {
     #[test]
     fn rejects_non_finite_geometry() {
         let segs = [([0.0, 0.0], [f64::NAN, 1.0])];
-        assert!(PlanarArrangement::build(&segs, &[], TOL).is_err());
+        assert!(PlanarArrangement::build(&segs, &[], &[], TOL).is_err());
     }
 }

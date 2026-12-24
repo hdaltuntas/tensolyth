@@ -359,11 +359,14 @@ pub fn paint_cad_supports(
         painter.add(Shape::line(path, Stroke::new(2.5_f32, color)));
     }
     for b in drawing.bolts.iter().filter(|b| b.visible) {
-        let color = if installed(&b.name) { BOLT } else { faint(BOLT) };
+        let color = if installed(b.tag()) { BOLT } else { faint(BOLT) };
         painter.line_segment(
             [to_screen(b.head), to_screen(b.anchor)],
             Stroke::new(2.0_f32, color),
         );
+        if let Some(part) = b.bonded_part() {
+            painter.line_segment(part.map(&to_screen), Stroke::new(5.0_f32, color));
+        }
     }
 }
 

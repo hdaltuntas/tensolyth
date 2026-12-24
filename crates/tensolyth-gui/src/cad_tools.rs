@@ -3,9 +3,99 @@
 //! NATM Tunnel Designer, and Composite Lining Designer).
 
 use tensolyth_cad::{
-    parse_cli_coord, CadLineKind, Drawing, LiningSystem, TunnelSection, TunnelShape,
+    bond_tag, default_bolt_spec, parse_cli_coord, BoltKind, CadLineKind, Drawing, LiningSystem, TunnelSection, TunnelShape,
 };
-use tensolyth_model::LinerSpec;
+use tensolyth_model::{BoltSpec, LinerSpec};
+
+/// Type and properties of the bolts to draw next.
+pub struct BoltOptions {
+    pub kind: BoltKind,
+    pub bonded_length: f64,
+    /// Tag to use or join; empty for a new one.
+    pub tag: String,
+    pub ea: f64,
+    pub t_yield: f64,
+    pub pretension: f64,
+    pub spacing: f64,
+}
+
+impl Default for BoltOptions {
+    fn default() -> Self {
+        let spec = default_bolt_spec("", false);
+        Self {
+            kind: BoltKind::EndAnchored,
+            bonded_length: 4.0,
+            tag: String::new(),
+            ea: spec.ea,
+            t_yield: spec.t_yield,
+            pretension: spec.pretension,
+            spacing: spec.spacing_out_of_plane,
+        }
+    }
+}
+
+impl BoltOptions {
+    /// Property sets of a new tag. A tieback has one for the free length and one for the grout.
+    fn specs(&self, tag: &str) -> Vec<BoltSpec> {
+        let spec = |tag: &str, bonded: bool| BoltSpec {
+            ea: self.ea,
+            t_yield: self.t_yield,
+            pretension: if bonded { 0.0 } else { self.pretension },
+            spacing_out_of_plane: self.spacing,
+            ..default_bolt_spec(tag, bonded)
+        };
+        match self.kind {
+            BoltKind::EndAnchored => vec![spec(tag, false)],
+            BoltKind::FullyBonded => vec![spec(tag, true)],
+            BoltKind::Tieback => vec![spec(tag, false), spec(&bond_tag(tag), true)],
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, drawing: &Drawing) {
+        let label = |k: BoltKind| match k {
+            BoltKind::EndAnchored => "End-anchored bolt",
+            BoltKind::FullyBonded => "Fully bonded bolt (no plate)",
+            BoltKind::Tieback => "Tieback anchor",
+        };
+        egui::ComboBox::from_id_salt("bolt_kind")
+            .selected_text(label(self.kind))
+            .show_ui(ui, |ui| {
+                for k in [BoltKind::EndAnchored, BoltKind::FullyBonded, BoltKind::Tieback] {
+                    ui.selectable_value(&mut self.kind, k, label(k));
+                }
+            });
+        if self.kind == BoltKind::Tieback {
+            ui.add(
+                egui::DragValue::new(&mut self.bonded_length)
+                    .prefix("Bonded length [m]: ")
+                    .speed(0.1)
+                    .range(0.1..=100.0),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label("Group:");
+            let edit = egui::TextEdit::singleline(&mut self.tag).hint_text("new");
+            ui.add(edit.desired_width(110.0));
+        });
+        let tag = self.tag.trim();
+        if drawing.bolts.iter().any(|b| b.tag() == tag && b.kind == self.kind) {
+            ui.weak("Joins this group and uses its properties.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut self.ea).prefix("EA: ").speed(1e3).range(1.0..=1e9));
+            ui.add(egui::DragValue::new(&mut self.t_yield).prefix("Ty: ").range(1.0..=1e6));
+        });
+        ui.horizontal(|ui| {
+            let spacing = egui::DragValue::new(&mut self.spacing).prefix("Out-of-plane: ");
+            ui.add(spacing.speed(0.1).range(0.1..=20.0));
+            if self.kind != BoltKind::FullyBonded {
+                let pre = egui::DragValue::new(&mut self.pretension).prefix("Pre: ");
+                ui.add(pre.range(0.0..=self.t_yield));
+            }
+        });
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CadTool {
@@ -74,6 +164,9 @@ pub struct CadState {
     pub pattern_bolt_len: f64,
     pub pattern_bolt_spacing: f64,
     pub pattern_flip_side: bool,
+    pub bolt: BoltOptions,
+    /// Properties of newly drawn bolts, for the model to take over.
+    pub new_bolt_specs: Vec<BoltSpec>,
 }
 
 impl Default for CadState {
@@ -102,6 +195,8 @@ impl Default for CadState {
             pattern_bolt_len: 3.0,
             pattern_bolt_spacing: 1.5,
             pattern_flip_side: false,
+            bolt: BoltOptions::default(),
+            new_bolt_specs: Vec::new(),
         }
     }
 }
@@ -151,6 +246,34 @@ impl CadState {
         p
     }
 
+    /// Add bolts of the chosen type to the drawing. Returns `false` and reports why if they are not
+    /// possible.
+    fn place_bolts(
+        &mut self,
+        drawing: &mut Drawing,
+        prefix: &str,
+        axes: &[([f64; 2], [f64; 2])],
+    ) -> bool {
+        let tag = match self.bolt.tag.trim() {
+            "" => drawing.new_bolt_tag(prefix),
+            tag => tag.to_string(),
+        };
+        let before: Vec<String> = drawing.bolts.iter().map(|b| b.tag().to_string()).collect();
+        match drawing.add_bolts(&tag, self.bolt.kind, self.bolt.bonded_length, axes) {
+            Ok(tag) => {
+                if !before.contains(&tag) {
+                    self.new_bolt_specs.extend(self.bolt.specs(&tag));
+                }
+                self.cli_error.clear();
+                true
+            }
+            Err(e) => {
+                self.cli_error = e.to_string();
+                false
+            }
+        }
+    }
+
     /// Push a drafted point; returns `true` if a complete entity was committed to `drawing`.
     pub fn push_point(&mut self, pt: [f64; 2], drawing: &mut Drawing) -> bool {
         match self.tool {
@@ -168,10 +291,9 @@ impl CadState {
             CadTool::DrawBolt => {
                 self.draft_pts.push(pt);
                 if self.draft_pts.len() == 2 {
-                    let idx = drawing.bolts.len() + 1;
-                    drawing.add_bolt(format!("bolt_{idx}"), self.draft_pts[0], self.draft_pts[1]);
+                    let axis = (self.draft_pts[0], self.draft_pts[1]);
                     self.draft_pts.clear();
-                    return true;
+                    return self.place_bolts(drawing, "bolt", &[axis]);
                 }
                 false
             }
@@ -189,6 +311,7 @@ impl CadState {
                         let ny = sign * (dx / len);
                         let spacing = self.pattern_bolt_spacing.max(0.2);
                         let n = ((len / spacing).floor() as usize).max(1);
+                        let mut axes = Vec::with_capacity(n + 1);
                         for k in 0..=n {
                             let t = (k as f64) / (n as f64);
                             let head = [a[0] + t * dx, a[1] + t * dy];
@@ -196,9 +319,9 @@ impl CadState {
                                 head[0] + self.pattern_bolt_len * nx,
                                 head[1] + self.pattern_bolt_len * ny,
                             ];
-                            let idx = drawing.bolts.len() + 1;
-                            drawing.add_bolt(format!("pat_bolt_{idx}"), head, anchor);
+                            axes.push((head, anchor));
                         }
+                        self.place_bolts(drawing, "bolts", &axes);
                     }
                     self.draft_pts.clear();
                     return true;
@@ -334,6 +457,7 @@ pub fn show_tunnel_designer_window(
                             .range(0.3..=10.0),
                     );
                 });
+                cad.bolt.show(ui, drawing);
             }
             if let Err(e) = cad.tunnel_cfg.validate() {
                 ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
@@ -348,9 +472,8 @@ pub fn show_tunnel_designer_window(
                             cad.tunnel_bolt_spacing,
                             -cad.tunnel_cfg.wall_height * 0.5,
                         ) {
-                            for (i, (h, a)) in bolts.into_iter().enumerate() {
-                                drawing.add_bolt(format!("{}_bolt_{}", cad.tunnel_cfg.name, i + 1), h, a);
-                            }
+                            let prefix = format!("{}_bolts", cad.tunnel_cfg.name);
+                            cad.place_bolts(drawing, &prefix, &bolts);
                         }
                     }
                     placed = true;

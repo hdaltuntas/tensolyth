@@ -16,7 +16,10 @@
   - `CadLineKind::Constraint` / `Split`: Region boundary and mesh constraint polylines.
   - `CadLineKind::Liner`: Generates conforming `Beam2` Timoshenko liner elements.
   - `CadLineKind::Pile`: Generates conforming `Beam2` pile/sheet-pile elements flanked by double-sided zero-thickness `Iface6` (`{name}_ifL`, `{name}_ifR`) soil-structure interfaces.
-- **Bolts & Refinement Zones (`CadBolt`, `RefinementZone`):** End-anchored rock bolts, multi-bolt patterns along edges, and circular local mesh-refinement zones (`center, radius, h_local`).
+- **Bolts & Anchors (`bolts.rs`):** `CadBolt` has one of three types: `EndAnchored` (`BAR2`), `FullyBonded` (`BOND4` over its whole length, without a face plate), or `Tieback` (`TENDON3` free length and a `BOND4` grouted part of `bonded_length`).
+  - Bolts of one `group` share a tag, and with it one `BoltSpec` and one activation. The grouted part of a tieback has its own spec, `{tag}_bond`.
+  - Grouted parts are embedded lines: the mesh follows them, but they do not separate regions. They must lie in the ground without crossing a void or a wall with interfaces.
+- **Refinement Zones (`RefinementZone`):** Circular local mesh-refinement zones (`center, radius, h_local`).
 - **NATM Tunnel & Composite Lining Designers (`tunnel.rs`, `LiningSystem`):**
   - Parametric circular and multi-arc NATM horseshoe tunnel profiles with radial crown bolt generators.
   - Composite shotcrete + steel-rib homogenization (`EA_eq`, `EI_eq`, shear area `A_s`, and `shotcrete_ea` / `shotcrete_ei` curing properties).

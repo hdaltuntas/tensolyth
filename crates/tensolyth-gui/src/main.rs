@@ -1168,6 +1168,9 @@ impl TensoLythApp {
                     if self.cad.tool == CadTool::DrawPiezoLine {
                         ui.weak(self.assign.scope.label());
                     }
+                    if matches!(self.cad.tool, CadTool::DrawBolt | CadTool::DrawBoltPattern) {
+                        self.cad.bolt.show(ui, &self.drawing);
+                    }
                     if self.cad.tool == CadTool::DrawBoltPattern {
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut self.cad.pattern_bolt_len).prefix("L: "));
@@ -1294,7 +1297,10 @@ impl TensoLythApp {
                         for (i, b) in self.drawing.bolts.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut b.visible, "");
-                                ui.label(format!("Bolt {}", b.name));
+                                ui.label(match &b.group {
+                                    Some(group) => format!("Bolt {} ({group})", b.name),
+                                    None => format!("Bolt {}", b.name),
+                                });
                                 if ui.small_button("x").clicked() {
                                     del_b = Some(i);
                                 }
@@ -2013,6 +2019,12 @@ impl TensoLythApp {
                 if changed {
                     self.invalidate_results();
                 }
+            }
+        }
+
+        if let Some(ref mut model) = self.model {
+            for spec in self.cad.new_bolt_specs.drain(..) {
+                model.bolts.insert(spec.name.clone(), spec);
             }
         }
 

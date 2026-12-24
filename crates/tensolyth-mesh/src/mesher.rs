@@ -55,6 +55,8 @@ pub struct RegionSeed {
 pub struct Domain {
     pub polygons: Vec<PolygonDef>,
     pub lines: Vec<LineDef>,
+    /// Lines the mesh follows without separating the regions beside them, such as grouted bolts.
+    pub embedded: Vec<LineDef>,
     pub points: Vec<PointDef>,
     pub seeds: Vec<RegionSeed>,
 }
@@ -84,6 +86,18 @@ impl Domain {
 
     pub fn add_line(&mut self, vertices: Vec<[f64; 2]>, name: impl Into<String>) -> &mut Self {
         self.lines.push(LineDef {
+            vertices,
+            name: name.into(),
+        });
+        self
+    }
+
+    pub fn add_embedded_line(
+        &mut self,
+        vertices: Vec<[f64; 2]>,
+        name: impl Into<String>,
+    ) -> &mut Self {
+        self.embedded.push(LineDef {
             vertices,
             name: name.into(),
         });
@@ -125,21 +139,35 @@ impl Domain {
         out
     }
 
+    fn embedded_segments(&self) -> Vec<([f64; 2], [f64; 2], Option<&str>)> {
+        let segments = |line: &'_ LineDef| line.vertices.windows(2).map(|w| (w[0], w[1])).collect();
+        self.embedded
+            .iter()
+            .flat_map(|line| {
+                let of_line: Vec<_> = segments(line);
+                of_line.into_iter().map(|(a, b)| (a, b, Some(line.name.as_str())))
+            })
+            .collect()
+    }
+
     /// Planar subdivision of all polygons, lines, and points. Gaps below one millionth of the
     /// model size are closed.
     pub fn arrangement(&self) -> Result<PlanarArrangement> {
         let segments: Vec<_> = self.segments().iter().map(|&(a, b, _)| (a, b)).collect();
+        let embedded = self.embedded_segments();
+        let embedded: Vec<_> = embedded.iter().map(|&(a, b, _)| (a, b)).collect();
         let points: Vec<_> = self.points.iter().map(|p| p.coord).collect();
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
-        for p in segments.iter().flat_map(|(a, b)| [a, b]).chain(&points) {
+        let ends = segments.iter().chain(&embedded).flat_map(|(a, b)| [a, b]);
+        for p in ends.chain(&points) {
             for k in 0..2 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
             }
         }
         let tol = (1e-6 * (hi[0] - lo[0]).hypot(hi[1] - lo[1])).max(1e-9);
-        PlanarArrangement::build(&segments, &points, tol)
+        PlanarArrangement::build(&segments, &embedded, &points, tol)
     }
 
     /// Index of the smallest polygon covering `pt` (the innermost one when polygons are nested).
@@ -308,7 +336,8 @@ pub fn unstructured_mesh_sized(
     // Each named segment records `(sequence_index, start_pt, end_pt, set_name)` so resulting mesh
     // edges are ordered topologically from start to end with consistent `start -> end` orientation.
     let mut named_segments: Vec<(usize, [f64; 2], [f64; 2], String)> = Vec::new();
-    for ((_, _, name), chain) in domain.segments().into_iter().zip(&arr.chains) {
+    let segments = domain.segments().into_iter().chain(domain.embedded_segments());
+    for ((_, _, name), chain) in segments.zip(&arr.chains) {
         let Some(name) = name else { continue };
         for w in chain.windows(2) {
             let (a, b) = (arr.nodes[w[0]], arr.nodes[w[1]]);

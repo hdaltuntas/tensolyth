@@ -127,6 +127,24 @@ pub fn add_unbonded_tendon(
     Ok(out)
 }
 
+/// Join bolt and tendon blocks of the same type and tag. Forces are stored per tag, so a tag must not
+/// be spread over several blocks.
+pub fn merge_bolt_blocks(mesh: &mut Mesh) {
+    let mut merged: Vec<ElementBlock> = Vec::with_capacity(mesh.blocks.len());
+    for block in std::mem::take(&mut mesh.blocks) {
+        let joins = matches!(
+            block.etype,
+            ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3
+        );
+        let same = |b: &&mut ElementBlock| b.etype == block.etype && b.tag == block.tag;
+        match merged.iter_mut().find(|b| joins && same(b)) {
+            Some(first) => first.conn.extend(block.conn),
+            None => merged.push(block),
+        }
+    }
+    mesh.blocks = merged;
+}
+
 /// Side of a named edge set on which to duplicate nodes for `insert_interface`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterfaceSide {

@@ -8,6 +8,22 @@ use tensolyth_model::{
     PointLoad, StageLoad, WaterCondition,
 };
 
+/// Starting properties for a bolt or, if `bonded`, for a grouted bar.
+pub fn default_bolt_spec(tag: &str, bonded: bool) -> BoltSpec {
+    BoltSpec {
+        name: tag.to_string(),
+        ea: 1e5,
+        t_yield: 250.0,
+        pretension: 0.0,
+        spacing_out_of_plane: 1.5,
+        bond: bonded.then(|| BondSlipSpec {
+            name: format!("{tag}_grout"),
+            stiffness: 5e4,
+            strength: 120.0,
+        }),
+    }
+}
+
 /// Ensure every structural or interface block in `model.mesh` has a valid `LinerSpec`, `BoltSpec`,
 /// or `InterfaceSpec` in `model` and is activated in at least one stage (preventing orphaned CAD
 /// piles, liners, bolt patterns, and split soil interfaces).
@@ -41,26 +57,8 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
             }
             ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3 => {
                 if !model.bolts.contains_key(tag) {
-                    let bond = if b.etype == ElemType::Bond4 {
-                        Some(BondSlipSpec {
-                            name: format!("{tag}_grout"),
-                            stiffness: 5e4,
-                            strength: 120.0,
-                        })
-                    } else {
-                        None
-                    };
-                    model.bolts.insert(
-                        tag.clone(),
-                        BoltSpec {
-                            name: tag.clone(),
-                            ea: 1e5,
-                            t_yield: 250.0,
-                            pretension: 0.0,
-                            spacing_out_of_plane: 1.5,
-                            bond,
-                        },
-                    );
+                    let spec = default_bolt_spec(tag, b.etype == ElemType::Bond4);
+                    model.bolts.insert(tag.clone(), spec);
                     newly_added_tags.push(tag.clone());
                 }
             }
@@ -88,9 +86,15 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
         }
     }
 
-    // Activate newly created CAD structures in the last stage (or matching parent pile stage)
-    // if no stage currently activates them.
-    for tag in newly_added_tags {
+    activate_new_structures(model, newly_added_tags);
+}
+
+/// Activate structures in the last stage, or with the wall or anchor they belong to, unless a stage
+/// has them already.
+fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
+    // A parent's tag is a prefix of its parts' tags, so it comes first.
+    tags.sort_unstable();
+    for tag in tags {
         let already_referenced = model
             .stages
             .iter()
@@ -100,7 +104,8 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
         }
         let parent = tag
             .strip_suffix("_ifL")
-            .or_else(|| tag.strip_suffix("_ifR"));
+            .or_else(|| tag.strip_suffix("_ifR"))
+            .or_else(|| tag.strip_suffix("_bond"));
         let mut attached_to_parent = false;
         if let Some(p_tag) = parent {
             for st in &mut model.stages {
@@ -277,6 +282,13 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
         bolts: old_model.bolts.clone(),
         interfaces: old_model.interfaces.clone(),
     };
+    let old_tags: BTreeSet<&String> = old_model
+        .mesh
+        .structural_blocks()
+        .filter_map(|(_, b)| b.tag.as_ref())
+        .collect();
+    let new_tags = valid_struct_tags.iter().filter(|t| !old_tags.contains(t));
+    activate_new_structures(&mut model, new_tags.cloned().collect());
     populate_missing_structure_specs(&mut model);
     model
 }

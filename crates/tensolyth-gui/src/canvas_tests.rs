@@ -234,6 +234,32 @@ fn piezo_line_is_drawn_and_dragged() {
 }
 
 #[test]
+fn drawn_tieback_brings_its_properties_and_solves() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawBolt;
+    w.app.cad.bolt.kind = tensolyth_cad::BoltKind::Tieback;
+    w.app.cad.bolt.bonded_length = 3.0;
+    w.app.cad.bolt.pretension = 60.0;
+    w.click([12.0, 9.0]);
+    w.click([18.0, 5.0]);
+    assert_eq!(w.app.drawing.bolts.len(), 1);
+    assert_eq!(w.model().bolts["bolt_1"].pretension, 60.0);
+    assert_eq!(w.model().bolts["bolt_1_bond"].pretension, 0.0);
+    assert!(w.app.remesh());
+    let last = w.model().stages.last().unwrap();
+    assert!(last.active_structures.contains("bolt_1_bond"));
+    let res = tensolyth_fem::run_model(w.model()).unwrap();
+    assert!(res.stages[1].bars["bolt_1"][0] > 0.0);
+    w.ctrl(Key::Z);
+    assert!(w.app.drawing.bolts.is_empty() && !w.model().bolts.contains_key("bolt_1"));
+
+    // Too short for its grout: refused with a reason.
+    w.click([12.0, 9.0]);
+    w.click([13.0, 9.0]);
+    assert!(w.app.drawing.bolts.is_empty() && !w.app.cad.cli_error.is_empty());
+}
+
+#[test]
 fn right_click_opens_the_menu_of_the_region_below() {
     let mut w = Window::open();
     w.click_with([9.0, 8.0], PointerButton::Secondary);
