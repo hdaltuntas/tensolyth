@@ -67,6 +67,7 @@ pub fn validate_solve_result(model: &Model, result: &SolveResult) -> Result<()> 
             || st.eps_p.len() != nblocks
             || st.pore.len() != nblocks
             || st.excess_pore.len() != nblocks
+            || !(st.strain.is_empty() || st.strain.len() == nblocks)
         {
             return Err(TensoLythError::Io(format!(
                 "results.json stage {} block count ({}) does not match mesh.blocks ({nblocks})",
@@ -174,7 +175,7 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
         if let Some(ref srf) = bundle.srf_result {
             zip.start_file("srf.json", opts)
                 .map_err(|e| TensoLythError::Io(format!("zip start srf.json: {e}")))?;
-            let s_bytes = serde_json::to_vec_pretty(srf)
+            let s_bytes = serde_json::to_vec(srf)
                 .map_err(|e| TensoLythError::Io(format!("serialize srf: {e}")))?;
             zip.write_all(&s_bytes)
                 .map_err(|e| TensoLythError::Io(format!("write srf.json: {e}")))?;
@@ -289,6 +290,9 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
             .map_err(|e| TensoLythError::Io(format!("read srf.json: {e}")))?;
         let srf: SrfResult = serde_json::from_str(&s)
             .map_err(|e| TensoLythError::Io(format!("parse srf.json: {e}")))?;
+        if let (Some(m), Some(critical)) = (&model, &srf.critical) {
+            validate_solve_result(m, critical)?;
+        }
         Some(srf)
     } else {
         None

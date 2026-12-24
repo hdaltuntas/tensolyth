@@ -778,3 +778,98 @@ fn stress_sign_turns_the_scale_around() {
     let s3 = w.app.contour.custom[&(ScalarField::S3, StressSign::TensionPositive)];
     assert_eq!(largest, (-s3.1, -s3.0));
 }
+
+impl Window {
+    /// Run the strength reduction on the slope example, coarsely.
+    fn slope_with_srf() -> Self {
+        let mut w = Window::open();
+        let slope = tensolyth_examples::EXAMPLES.iter().position(|e| e.id == "plaxis_bishop_slope");
+        w.app.load_example(slope.unwrap());
+        w.app.srf.options.tol = 0.2;
+        w.app.srf.options.f_max = 4.0;
+        let ctx = w.ctx.clone();
+        w.app.start_srf(&ctx);
+        let mut seen_running = false;
+        while w.app.solving {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            w.frame(vec![]);
+            seen_running |= w.app.solving && !w.app.srf.trials.is_empty();
+        }
+        assert!(seen_running, "trials arrive while the analysis runs");
+        assert!(w.app.srf_result.is_some(), "{}", w.app.status_text);
+        w.frame(vec![]);
+        w
+    }
+}
+
+#[test]
+fn critical_srf_state_is_shown_and_kept_in_the_file() {
+    let mut w = Window::slope_with_srf();
+    let factor = w.app.srf_result.as_ref().unwrap().factor;
+    assert_eq!(w.app.srf.trials.len(), w.app.srf_result.as_ref().unwrap().trials.len());
+    // It comes up by itself, though the model itself has not been solved.
+    assert!(w.app.result.is_none() && w.app.post_cache.critical);
+    let name = &w.app.shown_results().0.unwrap().stages[0].name;
+    assert!(name.ends_with(&format!("at SRF {factor:.3}")), "{name}");
+    w.app.selected_field = ScalarField::GammaMax;
+    w.app.results_win.show_query = true;
+    w.app.results_win.show_interpret = true;
+    w.app.results_win.queried_node = Some(0);
+    w.frame(vec![]);
+    assert_eq!(w.contour_meshes().len(), 2);
+
+    // The solved stage and the critical state do not mix up their fields.
+    let key = (0, ScalarField::GammaMax);
+    let critical = w.app.post_cache.fields[&key].values.clone();
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    w.frame(vec![]);
+    assert!(w.app.srf_result.is_some() && !w.app.post_cache.critical);
+    assert_ne!(w.app.post_cache.fields[&key].values, critical);
+    w.app.show_critical();
+    w.frame(vec![]);
+    assert_eq!(w.app.post_cache.fields[&key].values, critical);
+
+    let path = std::env::temp_dir().join(format!("tensolyth_srf_{}.tlproj", std::process::id()));
+    assert!(w.app.save_to(&path), "{}", w.app.status_text);
+    let mut other = Window::open();
+    other.app.open_from(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(other.app.srf.options, w.app.srf.options);
+    assert_eq!(other.app.srf.trials.len(), w.app.srf.trials.len());
+    other.app.show_critical();
+    other.app.selected_field = ScalarField::GammaMax;
+    other.frame(vec![]);
+    assert!(other.app.post_cache.critical && other.contour_meshes().len() == 2);
+
+    // Editing the model discards the state along with the other results.
+    other.app.invalidate_results();
+    other.frame(vec![]);
+    assert!(!other.app.post_cache.critical && other.app.srf.trials.is_empty());
+}
+
+#[test]
+fn search_area_is_picked_on_the_canvas() {
+    let mut w = Window::open();
+    w.app.mode = WorkspaceMode::MeshAndResults;
+    // The panels take two frames to settle.
+    w.frame(vec![]);
+    w.frame(vec![]);
+    w.app.srf.picking_area = true;
+    w.click([3.0, 2.0]);
+    assert!(w.app.srf.picking_area && w.app.srf.options.search_area.is_none());
+    w.click([9.0, 7.0]);
+    let [a, b] = w.app.srf.options.search_area.unwrap();
+    for (p, q) in [(a, [3.0, 2.0]), (b, [9.0, 7.0])] {
+        assert!((p[0] - q[0]).abs() < 0.05 && (p[1] - q[1]).abs() < 0.05);
+    }
+    assert!(!w.app.srf.picking_area);
+    w.app.srf.picking_area = true;
+    w.click([1.0, 1.0]);
+    w.key(Key::Escape);
+    assert!(!w.app.srf.picking_area && w.app.srf.first_corner.is_none());
+}

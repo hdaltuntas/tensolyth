@@ -81,6 +81,8 @@ Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager 
   - **Fill:** `Smooth`, `Bands`, or `Off`, with or without contour lines between 2 to 40 bands.
   - **Scale:** the selected `Stage`, `All stages`, or a `Custom` range kept for each field. The last two do not move when the stage changes. Values beyond a custom range get the colour at its end.
   - **Stress sign:** `Tension +` as stored, or geotechnical `Compression +` with `s1` the largest compression. It applies to the canvas, Query Line (with its CSV), and the node inspector. VTU, nodal CSV, and HTML exports stay tension positive, and pore pressure is compression positive in both.
+- **SRF Stability (`srf_window.rs`):** `SRF Options` opens the settings: first, smallest, and largest factor, tolerance, a search area typed in or picked with two clicks, and materials and interfaces that keep their strength. While it runs, each finished trial appears in the log and on the curve of SRF against maximum displacement. Trials without equilibrium are red along the top, since they have no displacement.
+  - `Critical SRF State` next to the stage tabs shows the last stage on the verge of failure in all contours, diagrams, result windows, and VTU/CSV exports. `gamma_max [-]` shows the shear band.
 - **Deformed Overlays & Yield Symbols:**
   - Scrubbing `Deform x` updates the continuum mesh, structural elements, filled `Beam2` `Axial N` / `Shear V` / `Moment M` diagrams, principal stress trajectories, boundary restraint/load symbols, and plastic markers coherently in deformed space.
   - Plastic elements distinguish **shear yielding (`✕`)** from **tensile / apex yielding (`○`)**.

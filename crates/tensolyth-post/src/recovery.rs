@@ -310,6 +310,8 @@ pub enum ScalarField {
     S3,
     VonMises,
     EpsP,
+    /// Largest engineering shear strain in the plane, which shows shear bands best.
+    GammaMax,
     Pore,
     ExcessPore,
     Head,
@@ -329,6 +331,7 @@ impl ScalarField {
             Self::S3 => "s3 (min) [kPa]",
             Self::VonMises => "q (von Mises) [kPa]",
             Self::EpsP => "eps_p [-]",
+            Self::GammaMax => "gamma_max [-]",
             Self::Pore => "pore pressure [kPa]",
             Self::ExcessPore => "excess pore [kPa]",
             Self::Head => "total head [m]",
@@ -419,6 +422,15 @@ pub fn nodal_scalar_field(mesh: &Mesh, stage: &StageResult, field: ScalarField) 
             sigs.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
         }
         ScalarField::EpsP => average_gp_scalar(mesh, stage, &stage.eps_p, false),
+        ScalarField::GammaMax => {
+            if stage.strain.is_empty() {
+                return vec![f64::NAN; nn];
+            }
+            let gamma = |e: &[f64; 4]| (e[0] - e[1]).hypot(e[3]);
+            let blocks: Vec<Vec<f64>> =
+                stage.strain.iter().map(|b| b.iter().map(gamma).collect()).collect();
+            average_gp_scalar(mesh, stage, &blocks, false)
+        }
         ScalarField::Pore => average_gp_scalar(mesh, stage, &stage.pore, false),
         ScalarField::ExcessPore => average_gp_scalar(mesh, stage, &stage.excess_pore, true),
     }

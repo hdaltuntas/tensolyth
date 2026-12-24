@@ -6,8 +6,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (24 Aralık 2026)
 
-- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5) ve P2.1. **Sıradaki iş: P2.2** (kritik SRF durumu, canlı SRF ilerlemesi, SRF–deplasman eğrisi).
-- **Doğrulama:** `cargo check` uyarısız, 138 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2.1 ve P2.2. **Sıradaki iş: P2.3** (dayanım faktörü, toplam gerilme ve birim deformasyon konturları, hayalet sınır).
+- **Doğrulama:** `cargo check` uyarısız, 147 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -15,9 +15,13 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - DXF nesne adlarını taşımaz (bulon grupları ve arayüz halkaları hariç) ve blokları (`INSERT`) okumaz. Koordinatlar metre sayılır; dosyanın birimi farklıysa günlükte uyarı çıkar.
 - Enjeksiyonlu bulon veya ankraj kökü bir eklemi ya da arayüzlü duvarı kesiyorsa ağ üretimi nedenini söyleyip duruyor.
 - Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
+- SRF arama bölgesi dikdörtgendir ve elemanları merkezlerine göre ayırır. Ayarları projeye SRF sonucuyla birlikte kaydedilir; sonuç yoksa kaydedilmez.
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
+
+### Açılmayan eski proje dosyaları
+Kazılı aşama sonuçları veya SRF sonucu içeren `.tlproj` dosyaları kaydediliyor ama açılmıyordu (`invalid type: null`). Dosyalar sağlamdı; artık açılıyorlar. Eski SRF sonuçlarında kritik durum bulunmaz, görmek için SRF yeniden çalıştırılmalı.
 
 ### Sonuçları değiştiren düzeltmeler
 Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
@@ -86,6 +90,8 @@ cargo run --release --bin tensolyth
    - Etkin bir arayüz elemanı yalnızca iki yüzü de aktif zemine, aktif kirişe veya arka arkaya bağlı başka bir arayüze dayanıyorsa gerilme aktarır (`DofMap::live_interfaces`). Kazılan taraftaki çıplak duvar yüzü su basıncını doğrudan alır.
    - `Goodman` kayma dayanımı ayrılmaya yaklaşırken sıfıra sürekli iner (`SEPARATION_SLOPE`). Ani düşüş, kohezyonlu arayüzde dengesi olmayan yük seviyeleri bırakır.
    - Kaya eklemleri zeminin parçasıdır: yeni eklem bütün aşamalarda etkin başlar ve su geçirir. Suyu yalnızca etkin duvar veya kaplama boyunca uzanan arayüz keser.
+   - SRF denemelerinde deplasman ve birim deformasyon, sıfırlamalardan öncesini de içerir (`undo_resets`). Yerçekimi azaltılmış dayanımla uygulandığından göçme mekanizmasının çoğu ilk sıfırlamadan önce oluşur.
+   - `NaN` taşıyabilen sonuç alanları JSON'dan `nan_json` ile okunmalıdır; `serde_json` `NaN`'ı `null` yazar ve geri okumaz.
    - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`).
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
@@ -196,11 +202,11 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - Gerilme gösterimi için **Geoteknik Basınç-Pozitif ($\sigma_1 \ge \sigma_3$, sıkışma `+`)** ve **Mekanik Çekme-Pozitif** geçiş anahtarı ekle.
 
 ### P2.2 SRF Kritik Göçme Mekanizması ve SRF–Deplasman Eğrisi
-*Hedef dosyalar:* `crates/tensolyth-fem/src/srf.rs`, `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-gui/src/results_tools.rs`
+*Dosyalar:* `crates/tensolyth-fem/src/srf.rs`, `static_solver.rs` (`KeptStrength`), `nan_json.rs`; `crates/tensolyth-gui/src/srf_window.rs`; testler `crates/tensolyth-fem/tests/srf_and_strain.rs`
 
-- [ ] **Kritik SRF `StageResult` Kaydı ve Görselleştirmesi:**
+- [x] **Kritik SRF `StageResult` Kaydı ve Görselleştirmesi:**
   - `SrfResult` içinde yalnızca `u_safe` vektörünü değil, kritik `SRF` yakınsama noktasındaki tam `StageResult`'ı (gerilmeler, plastik bayraklar, maksimum kayma birim deformasyonu, yapısal kuvvetler) sakla ve Interpret ekranında **"Critical SRF State"** sekmesi olarak görselleştir.
-- [ ] **Canlı SRF İlerlemesi ve `SRF vs. Max Displacement` Grafiği:**
+- [x] **Canlı SRF İlerlemesi ve `SRF vs. Max Displacement` Grafiği:**
   - Arka plan SRF çözücüsünden her deneme (`SrfTrial`) tamamlandıkça GUI'ye canlı ilerleme bildirimi gönder.
   - `egui_plot` ile RS2'nin standart **SRF – Maksimum Deplasman** eğrisini (yakınsayan noktalar yeşil, yakınsamayan/göçen noktalar kırmızı, kritik SRF düşey kesikli çizgi) çiz.
   - GUI üzerinden `SrfOptions` parametrelerini (`f_min`, `f_max`, tolerans, maksimum iterasyon) ve **SSR Arama Bölgesi / Hariç Tutulan Malzemeler** ayarını düzenlenebilir yap.
@@ -210,7 +216,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 
 - [ ] **Strength Factor (Dayanım Faktörü) Konturu:**
   - Her düğüm/Gauss noktasında mevcut gerilme durumunun malzeme akma zarfına oranını (`MohrCoulomb`, `DruckerPrager`, `HoekBrown`, `MCC` için kapasite / talep oranı, RS2 `Strength Factor`) hesaplayan kontur alanı ekle.
-- [ ] **Toplam Gerilme ve Birim Deformasyon Konturları:**
+- [ ] **Toplam Gerilme ve Birim Deformasyon Konturları:** ($\gamma_{\max}$ tamamlandı: `ScalarField::GammaMax`; birim deformasyonlar `StageResult::strain` içinde.)
   - Efektif gerilmelerin yanında **Toplam Gerilme** (`Sxx_tot`, `Syy_tot`, `S1_tot`, `S3_tot`) konturlarını ekle.
   - Birim deformasyon konturlarını (`exx`, `eyy`, hacimsel `ev` ve şev/tünel kayma bandını en net gösteren **Maksimum Kayma Birim Deformasyonu $\gamma_{\max}$**) ekle.
 - [ ] **Deforme Olmamış Hayalet Sınır (Undeformed Ghost Outline):**

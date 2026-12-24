@@ -37,6 +37,7 @@ use tensolyth_model::{InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model
 pub struct StageResult {
     pub name: String,
     /// Nodal displacements `[ux, uy]` (`NaN` for inactive or scalar slip nodes).
+    #[serde(deserialize_with = "crate::nan_json::pairs")]
     pub u: Vec<[f64; 2]>,
     /// Nodal rotations `rz` for beam nodes.
     pub rz: Vec<f64>,
@@ -52,7 +53,12 @@ pub struct StageResult {
     pub pore: Vec<Vec<f64>>,
     /// Per-block Gauss-point undrained excess pore pressure `pe` [kPa] (compression positive).
     pub excess_pore: Vec<Vec<f64>>,
+    /// Per-block Gauss-point strains `[exx, eyy, ezz, gxy]` (tension positive) since displacements
+    /// were last reset and the ground was placed. Empty in files from before they were kept.
+    #[serde(default)]
+    pub strain: Vec<Vec<Strain4>>,
     /// Nodal total head [m] if seepage was solved in this stage.
+    #[serde(default, deserialize_with = "crate::nan_json::optional_list")]
     pub head: Option<Vec<f64>>,
     /// Active `BEAM2` end forces `[N, V, M]` per element, keyed by structure tag.
     pub beams: BTreeMap<String, Vec<BeamEndForces>>,
@@ -78,6 +84,13 @@ impl SolveResult {
     }
 }
 
+/// Elements that keep the strength of an unreduced model while the rest of it is reduced.
+pub(crate) struct KeptStrength<'a> {
+    pub model: &'a Model,
+    /// Per block and element, whether the strength is kept.
+    pub elements: Vec<Vec<bool>>,
+}
+
 /// Internal mutable state carried across stages.
 #[derive(Clone)]
 pub(crate) struct SolverState {
@@ -88,6 +101,10 @@ pub(crate) struct SolverState {
     pub u_origin: Vec<[f64; 2]>,
     /// Per-block Gauss-point effective stresses.
     pub sig: Vec<Vec<Stress4>>,
+    /// Per-block Gauss-point strains since the ground was placed.
+    pub strain: Vec<Vec<Strain4>>,
+    /// The part of `strain` from before displacements were last reset.
+    pub strain_origin: Vec<Vec<Strain4>>,
     /// Per-block Gauss-point internal state variables.
     pub q: Vec<Vec<Vec<f64>>>,
     /// Per-block Gauss-point plastic flags.
@@ -134,8 +151,17 @@ impl SolverState {
             shift(slip_ref, &self.slip);
         }
         self.u.fill([0.0; 2]);
+        self.strain_origin.clone_from(&self.strain);
         self.rz.fill(0.0);
         self.slip.fill(0.0);
+    }
+
+    /// Let the displacements and strains of the last solved stage include those from before resets.
+    pub(crate) fn undo_resets(self, last: &mut StageResult) {
+        for (u, origin) in last.u.iter_mut().zip(&self.u_origin) {
+            *u = [u[0] - origin[0], u[1] - origin[1]];
+        }
+        last.strain = self.strain;
     }
 }
 
@@ -155,7 +181,7 @@ where
 {
     model.validate()?;
     let (stages, _final_state, _seep_cache) =
-        run_model_internal(model, cancel, &mut on_progress, None)?;
+        run_model_internal(model, cancel, &mut on_progress, None, None)?;
     Ok(SolveResult { stages })
 }
 
@@ -182,6 +208,7 @@ pub(crate) fn run_model_internal<P>(
     cancel: Option<&AtomicBool>,
     on_progress: &mut P,
     mut cached_seepage: Option<&mut BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)>>,
+    kept: Option<&KeptStrength>,
 ) -> Result<(
     Vec<StageResult>,
     SolverState,
@@ -201,6 +228,14 @@ where
         slip: vec![0.0; nn],
         u_origin: vec![[0.0; 2]; nn],
         sig: geoms
+            .iter()
+            .map(|g| g.as_ref().map(|x| vec![[0.0; 4]; x.ne * x.ngp]).unwrap_or_default())
+            .collect(),
+        strain: geoms
+            .iter()
+            .map(|g| g.as_ref().map(|x| vec![[0.0; 4]; x.ne * x.ngp]).unwrap_or_default())
+            .collect(),
+        strain_origin: geoms
             .iter()
             .map(|g| g.as_ref().map(|x| vec![[0.0; 4]; x.ne * x.ngp]).unwrap_or_default())
             .collect(),
@@ -297,10 +332,11 @@ where
                         for s in &mut state.sig[bi] {
                             *s = f_sig;
                         }
-                        let mat =
-                            build_material(init_mats[&reg], model.settings.apex_stiffness_ratio)?;
-                        for q in &mut state.q[bi] {
-                            *q = mat.initial_internal(&f_sig);
+                        let name = &model.region_material[&reg];
+                        let mat = BlockMaterial::new(model, kept, name, bi)?;
+                        let per_element = state.q[bi].len() / b.ne().max(1);
+                        for (idx, q) in state.q[bi].iter_mut().enumerate() {
+                            *q = mat.of(idx / per_element).initial_internal(&f_sig);
                         }
                         state
                             .prev_region_mat
@@ -318,6 +354,7 @@ where
                 &init_mats,
                 &init_pore,
                 init_seep.as_ref(),
+                kept,
                 &mut state,
             )?;
             for &reg in &init_regions {
@@ -342,6 +379,7 @@ where
                 true,
                 &init_pore,
                 init_seep.as_ref(),
+                kept,
                 &mut state,
                 cancel,
                 on_progress,
@@ -411,6 +449,7 @@ where
             use_gravity,
             &gp_pore,
             seep_res.as_ref(),
+            kept,
             &mut state,
             cancel,
             on_progress,
@@ -430,6 +469,7 @@ fn initialize_k0_field(
     init_mats: &BTreeMap<i32, &MaterialSpec>,
     init_pore: &[Vec<f64>],
     init_seep: Option<&SeepageResult>,
+    kept: Option<&KeptStrength>,
     state: &mut SolverState,
 ) -> Result<()> {
     let mesh = &model.mesh;
@@ -589,7 +629,7 @@ fn initialize_k0_field(
         let Some(geom) = &geoms[bi] else { continue };
         let spec = init_mats[&reg];
         let k0 = model.initial.k0.unwrap_or_else(|| spec.effective_k0());
-        let mat = build_material(spec, model.settings.apex_stiffness_ratio)?;
+        let mat = BlockMaterial::new(model, kept, &model.region_material[&reg], bi)?;
         for idx in 0..(geom.ne * geom.ngp) {
             let [xg, yg] = geom.gp_xy[idx];
             let y_surf = surface_y_at(xg);
@@ -608,10 +648,44 @@ fn initialize_k0_field(
             let sh_eff = k0 * sv_eff;
             let sig = [sh_eff, sv_eff, sh_eff, 0.0];
             state.sig[bi][idx] = sig;
-            state.q[bi][idx] = mat.initial_internal(&sig);
+            state.q[bi][idx] = mat.of(idx / geom.ngp).initial_internal(&sig);
         }
     }
     Ok(())
+}
+
+/// Constitutive models of a block, where some elements may keep their unreduced strength.
+struct BlockMaterial<'a> {
+    model: Box<dyn ConstitutiveModel>,
+    kept: Option<(Box<dyn ConstitutiveModel>, &'a [bool])>,
+}
+
+impl<'a> BlockMaterial<'a> {
+    fn new(
+        model: &Model,
+        kept: Option<&'a KeptStrength>,
+        name: &str,
+        block: usize,
+    ) -> Result<Self> {
+        let apex = model.settings.apex_stiffness_ratio;
+        let kept = match kept {
+            Some(k) if k.elements[block].contains(&true) => {
+                Some((build_material(&k.model.materials[name], apex)?, &k.elements[block][..]))
+            }
+            _ => None,
+        };
+        Ok(Self {
+            model: build_material(&model.materials[name], apex)?,
+            kept,
+        })
+    }
+
+    fn of(&self, element: usize) -> &dyn ConstitutiveModel {
+        match &self.kept {
+            Some((model, elements)) if elements[element] => &**model,
+            _ => &*self.model,
+        }
+    }
 }
 
 /// Output of evaluating a single continuum element across its Gauss points (used for `rayon` parallelism).
@@ -656,6 +730,7 @@ fn solve_single_stage<P>(
     use_gravity: bool,
     gp_pore: &[Vec<f64>],
     seep_res: Option<&SeepageResult>,
+    kept: Option<&KeptStrength>,
     state: &mut SolverState,
     cancel: Option<&AtomicBool>,
     on_progress: &mut P,
@@ -677,7 +752,6 @@ where
 
     // Build constitutive models per active region.
     let mut region_specs: BTreeMap<i32, &MaterialSpec> = BTreeMap::new();
-    let mut region_models: BTreeMap<i32, Box<dyn ConstitutiveModel>> = BTreeMap::new();
     let mut is_linear = true;
     for &reg in &active_regions {
         let mname = stage
@@ -689,10 +763,13 @@ where
             is_linear = false;
         }
         region_specs.insert(reg, spec);
-        region_models.insert(
-            reg,
-            build_material(spec, model.settings.apex_stiffness_ratio)?,
-        );
+    }
+    let mut block_materials: BTreeMap<usize, BlockMaterial> = BTreeMap::new();
+    for (bi, b) in mesh.continuum_blocks() {
+        if let Some(reg) = b.region.filter(|r| active_regions.contains(r)) {
+            let name = stage.material_override.get(&reg).unwrap_or(&model.region_material[&reg]);
+            block_materials.insert(bi, BlockMaterial::new(model, kept, name, bi)?);
+        }
     }
 
     // Zero stress & excess pore in newly deactivated (excavated) regions, and ensure internal
@@ -702,6 +779,8 @@ where
         if let Some(reg) = b.region {
             if !active_regions.contains(&reg) {
                 state.sig[bi].fill([0.0; 4]);
+                state.strain[bi].fill([0.0; 4]);
+                state.strain_origin[bi].fill([0.0; 4]);
                 state.excess_pore[bi].fill(0.0);
                 state.flag[bi].fill(PlasticFlag::Elastic);
             } else {
@@ -717,9 +796,11 @@ where
                     .prev_region_mat
                     .get(&reg)
                     .is_some_and(|prev| prev != cur_mname);
-                let cmod = &region_models[&reg];
-                let req_nq = cmod.n_internal();
+                let materials = &block_materials[&bi];
+                let req_nq = materials.model.n_internal();
+                let per_element = state.q[bi].len() / b.ne().max(1);
                 for idx in 0..state.q[bi].len() {
+                    let cmod = materials.of(idx / per_element);
                     if newly_active || mat_changed || state.q[bi][idx].len() != req_nq {
                         let ep_keep = if mat_changed {
                             state.q[bi][idx].first().copied().unwrap_or(0.0)
@@ -934,7 +1015,7 @@ where
                 continue;
             }
             let Some(geom) = &geoms[bi] else { continue };
-            let cmod = &region_models[&reg];
+            let materials = &block_materials[&bi];
             let spec = region_specs[&reg];
             let undrained_ab = !stage.drained
                 && matches!(spec.drainage, Drainage::UndrainedA | Drainage::UndrainedB);
@@ -944,6 +1025,7 @@ where
             let st_pe_b = &sub.pe[bi];
 
             let eval_elem = |e: usize| -> Result<ContinuumElemOut> {
+                let cmod = materials.of(e);
                 let el = b.elem(e);
                 let mut du_e = vec![0.0; ndof_e];
                 for a in 0..geom.nen {
@@ -1246,10 +1328,14 @@ where
                             .get(tag)
                             .map(Vec::as_slice)
                             .unwrap_or(&[]);
+                        let full = kept.map(|k| (&k.elements[bi], &k.model.interfaces[tag]));
                         let res = assemble_interface(
                             mesh,
                             b,
-                            spec,
+                            |e| match full {
+                                Some((elements, full)) if elements[e] => full,
+                                _ => spec,
+                            },
                             model.analysis,
                             &dm,
                             u_vec,
@@ -1395,6 +1481,19 @@ where
         },
     )?;
 
+    for (&bi, _) in &block_materials {
+        let (b, Some(geom)) = (&mesh.blocks[bi], &geoms[bi]) else { continue };
+        for (idx, strain) in state.strain[bi].iter_mut().enumerate() {
+            let dofs = b.elem(idx / geom.ngp).iter().flat_map(|&n| dm.u_dof[n]);
+            for (c, d) in dofs.enumerate() {
+                let du = u_final[d] - u_start[d];
+                for (r, value) in strain.iter_mut().enumerate() {
+                    *value += geom.b_mat[idx][r * 2 * geom.nen + c] * du;
+                }
+            }
+        }
+    }
+
     // Commit converged stage state from final substep.
     let final_sub = sub_cell.into_inner();
     state.sig = final_sub.sig;
@@ -1453,6 +1552,15 @@ where
         eps_p,
         pore: gp_pore.to_vec(),
         excess_pore: state.excess_pore.clone(),
+        strain: state
+            .strain
+            .iter()
+            .zip(&state.strain_origin)
+            .map(|(now, origin)| {
+                let since = |(a, b): (&Strain4, &Strain4)| std::array::from_fn(|i| a[i] - b[i]);
+                now.iter().zip(origin).map(since).collect()
+            })
+            .collect(),
         head: seep_res.map(|s| s.head.clone()),
         beams: stage_beams,
         bars: stage_bars,

@@ -29,7 +29,7 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 
 ### Milestone P2 — RS2 Interpret Visualization & Reporting
 - **Batched GPU Contours (`egui::epaint::Mesh`, done):** Subdivide `T6`/`Q8` elements into per-vertex interpolated sub-triangles in a single GPU draw call with discrete iso-bands, contour lines, cross-stage range locking, and geotechnical compression-positive ($\sigma_1 \ge \sigma_3$) toggles.
-- **SRF Critical Failure Mechanism & Curve:** Visualize the critical SRF shear band ($\gamma_{\max}$ maximum shear strain contour + deformed slip mechanism) and plot **SRF vs. Maximum Displacement** in Interpret.
+- **SRF Critical Failure Mechanism & Curve (done):** Visualize the critical SRF shear band ($\gamma_{\max}$ maximum shear strain contour + deformed slip mechanism) and plot **SRF vs. Maximum Displacement** in Interpret.
 - **Strength Factor, Strain Contours & Support Capacity Envelopes:** Add **Strength Factor** contours, total stress & strain fields, on-canvas bolt axial & joint normal/shear diagrams, **M-N / V-N liner support capacity plots**, phreatic surface ($p = 0$) & Darcy flow vectors, hover data tips, polyline queries, multi-stage `.pvd` VTU collections, and comprehensive `InfoViewer` HTML/PNG reports.
 
 ### Milestone P3 — Advanced Constitutive Laws, Coupled Biot Consolidation, & Meshing

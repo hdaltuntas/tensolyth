@@ -62,3 +62,6 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
   - Commits continuum, bolt, bond-slip, and interface plastic state variables incrementally at every accepted load substep `lam_k` and evaluates continuum blocks in parallel across CPU cores via `rayon`.
 - **Strength Reduction Factor (`srf.rs`):**
   - Brackets and bisects the critical safety factor across all plastic materials (`MohrCoulomb`, `DruckerPrager`, `VonMises`, `HoekBrown` scaling both `sigci` and `mi` by `1/F`, and `ModifiedCamClay`) and `Goodman` interfaces while locking unfactored initial $K_0$ and caching stage seepage solutions.
+  - `SrfOptions` limits the factors to `f_min`-`f_max`, keeps the strength of `excluded_materials` and `excluded_interfaces`, and reduces only elements centered in `search_area` if there is one.
+  - `SrfResult::critical` holds the whole last stage at the accepted factor. Its displacements and strains count from the undeformed ground, not from the last reset: gravity acts on the reduced strength, so most of the mechanism forms before the first reset.
+- **Strains:** `StageResult::strain` holds `[exx, eyy, ezz, gxy]` at the Gauss points since the last displacement reset, or since the ground was placed if that came later. The `gamma_max` contour is the largest engineering shear strain in the plane.

@@ -8,6 +8,7 @@ mod editors;
 mod history;
 mod project_file;
 mod results_tools;
+mod srf_window;
 mod stage_bar;
 mod stage_canvas;
 mod workflow;
@@ -35,6 +36,7 @@ use results_tools::{
     show_mesh_quality_window, show_query_window, show_structures_window, DiagramKind,
     ResultsWindows,
 };
+use srf_window::SrfState;
 use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
 use stage_canvas::{
     in_window, is_active, mesh_region_at, paint_cad_labels, paint_cad_regions,
@@ -52,8 +54,8 @@ use tensolyth_cad::{
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
 use tensolyth_fem::nonlinear::SolveProgress;
 use tensolyth_fem::{
-    run_consolidation, run_model_with_callbacks, strength_reduction, ConsolidationInput,
-    ConsolidationResult, DrainageBoundary, SolveResult, SrfOptions, SrfResult, StageResult,
+    run_consolidation, run_model_with_callbacks, strength_reduction_with_progress, ConsolidationInput,
+    ConsolidationResult, DrainageBoundary, SolveResult, SrfProgress, SrfResult, StageResult,
 };
 use tensolyth_io::{
     export_beams_csv, export_html_report, export_nodes_csv, export_vtu, load_model_json,
@@ -86,6 +88,8 @@ struct PostCache {
     outlines: Option<MeshOutlines>,
     faces: Option<Faces>,
     cad_geometry: Option<CadGeometry>,
+    /// Whether the fields are of the critical SRF state.
+    critical: bool,
 }
 
 impl PostCache {
@@ -134,6 +138,7 @@ impl PostCache {
 enum WorkerMsg {
     Progress(SolveProgress),
     Done(tensolyth_core::Result<SolveResult>),
+    Srf(SrfProgress),
     SrfDone(tensolyth_core::Result<SrfResult>),
 }
 
@@ -160,6 +165,7 @@ struct TensoLythApp {
     model: Option<Model>,
     result: Option<SolveResult>,
     srf_result: Option<SrfResult>,
+    srf: SrfState,
     selected_stage: usize,
     selected_field: ScalarField,
     contour: ContourSettings,
@@ -208,6 +214,7 @@ impl Default for TensoLythApp {
             model: default_model,
             result: None,
             srf_result: None,
+            srf: SrfState::default(),
             selected_stage: 0,
             selected_field: ScalarField::DispMag,
             contour: ContourSettings::default(),
@@ -561,6 +568,8 @@ impl TensoLythApp {
     fn invalidate_results(&mut self) {
         self.result = None;
         self.srf_result = None;
+        self.srf.trials.clear();
+        self.srf.show_critical = false;
         self.project.unsaved_results = false;
         self.results_win.queried_node = None;
         self.post_cache.clear_results();
@@ -662,7 +671,10 @@ impl TensoLythApp {
             return;
         };
         self.solving = true;
-        self.invalidate_results();
+        // The model is the same, so a strength reduction result stays valid.
+        self.result = None;
+        self.srf.show_critical = false;
+        self.post_cache.clear_results();
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
@@ -698,6 +710,10 @@ impl TensoLythApp {
         };
         self.solving = true;
         self.srf_result = None;
+        self.srf.trials.clear();
+        self.srf.show_critical = false;
+        self.srf.open = true;
+        let options = self.srf.options.clone();
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_flag.clone();
         let (tx, rx) = mpsc::channel();
@@ -707,7 +723,12 @@ impl TensoLythApp {
         let ctx_done = ctx.clone();
 
         std::thread::spawn(move || {
-            let res = strength_reduction(&model, &SrfOptions::default(), Some(&cancel));
+            let tx_p = tx.clone();
+            let ctx_prog = ctx_done.clone();
+            let res = strength_reduction_with_progress(&model, &options, Some(&cancel), move |p| {
+                let _ = tx_p.send(WorkerMsg::Srf(p));
+                ctx_prog.request_repaint();
+            });
             let _ = tx.send(WorkerMsg::SrfDone(res));
             ctx_done.request_repaint();
         });
@@ -715,6 +736,7 @@ impl TensoLythApp {
 
     fn poll_worker(&mut self) {
         let mut finished = false;
+        let mut srf_finished = false;
         if let Some(ref rx) = self.rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
@@ -743,6 +765,21 @@ impl TensoLythApp {
                             }
                         }
                     }
+                    WorkerMsg::Srf(SrfProgress::Step { number, factor, solve: p }) => {
+                        self.status_text = format!(
+                            "SRF trial {number}, F = {factor:.3}: stage {} '{}', lam={:.3} iter={}",
+                            p.stage_index, p.stage_name, p.lam, p.iter
+                        );
+                    }
+                    WorkerMsg::Srf(SrfProgress::Trial(t)) => {
+                        let outcome = if t.converged {
+                            format!("stable, max |u| = {:.3e} m", t.max_disp)
+                        } else {
+                            "no equilibrium".into()
+                        };
+                        self.solve_log.push(format!("SRF F = {:.4}: {outcome}", t.factor));
+                        self.srf.trials.push(t);
+                    }
                     WorkerMsg::SrfDone(res) => {
                         finished = true;
                         match res {
@@ -753,6 +790,9 @@ impl TensoLythApp {
                                 );
                                 self.solve_log.push(self.status_text.clone());
                                 self.srf_result = Some(srf);
+                                self.mode = WorkspaceMode::MeshAndResults;
+                                self.active_step = WorkflowStep::Results;
+                                srf_finished = true;
                                 self.project.unsaved_results = true;
                             }
                             Err(e) => {
@@ -768,18 +808,72 @@ impl TensoLythApp {
             self.solving = false;
             self.rx = None;
         }
+        if srf_finished {
+            self.show_critical();
+        }
+    }
+
+    fn show_critical(&mut self) {
+        let has_state = self.srf_result.as_ref().is_some_and(|s| s.critical.is_some());
+        if let (true, Some(m)) = (has_state, &self.model) {
+            self.srf.show_critical = true;
+            // The state belongs to the last stage, so its supports and loads are shown with it.
+            self.selected_stage = m.stages.len().saturating_sub(1);
+        }
+    }
+
+    /// The results on display and the stage among them: the critical SRF state or a solved stage.
+    fn shown_results(&self) -> (Option<&SolveResult>, usize) {
+        let last = self.model.as_ref().is_some_and(|m| self.selected_stage + 1 == m.stages.len());
+        let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
+        match critical {
+            Some(c) if self.srf.show_critical && last => (Some(c), 0),
+            _ => (self.result.as_ref(), self.selected_stage),
+        }
+    }
+
+    /// Drop cached fields when switching between the critical state and the solved stages.
+    fn sync_result_cache(&mut self) {
+        let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
+        let shown = self.shown_results().0;
+        let shows_critical = shown.zip(critical).is_some_and(|(a, b)| std::ptr::eq(a, b));
+        if self.post_cache.critical != shows_critical {
+            self.post_cache.clear_results();
+            self.post_cache.critical = shows_critical;
+        }
     }
 
     fn show_stage_tabs(&mut self, ui: &mut egui::Ui) {
-        let Some(ref mut model) = self.model else {
+        let Some(ref model) = self.model else {
             ui.weak("Stages: generate a mesh first.");
             return;
         };
         self.selected_stage = self
             .selected_stage
             .min(model.stages.len().saturating_sub(1));
-        let action = show_stage_tabs(ui, &model.stages, self.selected_stage, !self.solving);
+        let critical = self.srf_result.as_ref().filter(|s| s.critical.is_some());
+        let critical = critical.map(|s| s.factor);
+        let shown = self.srf.show_critical && self.selected_stage + 1 == model.stages.len();
+        let mut open_critical = false;
+        let action = ui
+            .horizontal_wrapped(|ui| {
+                let selected = if shown { usize::MAX } else { self.selected_stage };
+                let action = show_stage_tabs(ui, &model.stages, selected, !self.solving);
+                if let Some(factor) = critical {
+                    let text = format!("Critical SRF State ({factor:.3})");
+                    let tab = ui.selectable_label(shown, text);
+                    open_critical = tab.on_hover_text("Last stage on the verge of failure").clicked();
+                }
+                action
+            })
+            .inner;
+        if open_critical {
+            self.show_critical();
+            return;
+        }
         let Some(action) = action else { return };
+        self.srf.show_critical = false;
+        let Some(ref mut model) = self.model else { return };
         if let (StageAction::Rename(i, name), Some(res)) = (&action, &mut self.result) {
             if let Some(st) = res.stages.get_mut(*i) {
                 st.name = name.clone();
@@ -925,6 +1019,7 @@ impl TensoLythApp {
                 self.assign.stop();
                 self.results_win.picking_query_line = false;
                 self.results_win.query_pick_first = None;
+                self.srf.stop_picking();
             }
         }
 
@@ -977,7 +1072,7 @@ impl TensoLythApp {
                     }
                     ui.separator();
                     let can_export =
-                        self.model.is_some() && self.result.is_some() && !self.mesh_outdated;
+                        self.model.is_some() && self.shown_results().0.is_some() && !self.mesh_outdated;
                     if ui
                         .add_enabled(can_export, egui::Button::new("Export VTU (ParaView)..."))
                         .clicked()
@@ -985,10 +1080,10 @@ impl TensoLythApp {
                         ui.close_menu();
                         if let (Some(ref m), Some(ref r), Some(path)) = (
                             &self.model,
-                            &self.result,
+                            self.shown_results().0,
                             rfd::FileDialog::new().add_filter("VTU", &["vtu"]).save_file(),
                         ) {
-                            if let Some(st) = r.stages.get(self.selected_stage) {
+                            if let Some(st) = r.stages.get(self.shown_results().1) {
                                 let _ = export_vtu(&path, &m.mesh, st);
                             }
                         }
@@ -1000,10 +1095,10 @@ impl TensoLythApp {
                         ui.close_menu();
                         if let (Some(ref m), Some(ref r), Some(path)) = (
                             &self.model,
-                            &self.result,
+                            self.shown_results().0,
                             rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file(),
                         ) {
-                            if let Some(st) = r.stages.get(self.selected_stage) {
+                            if let Some(st) = r.stages.get(self.shown_results().1) {
                                 let _ = export_nodes_csv(&path, &m.mesh, st);
                             }
                         }
@@ -1013,17 +1108,20 @@ impl TensoLythApp {
                         .clicked()
                     {
                         ui.close_menu();
-                        if let (Some(ref r), Some(path)) = (
-                            &self.result,
+                        if let (Some(r), Some(path)) = (
+                            self.shown_results().0,
                             rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file(),
                         ) {
-                            if let Some(st) = r.stages.get(self.selected_stage) {
+                            if let Some(st) = r.stages.get(self.shown_results().1) {
                                 let _ = export_beams_csv(&path, st);
                             }
                         }
                     }
                     if ui
-                        .add_enabled(can_export, egui::Button::new("Export HTML Report..."))
+                        .add_enabled(
+                            can_export && self.result.is_some(),
+                            egui::Button::new("Export HTML Report..."),
+                        )
                         .clicked()
                     {
                         ui.close_menu();
@@ -1103,6 +1201,10 @@ impl TensoLythApp {
                         self.results_win.show_contact = true;
                         ui.close_menu();
                     }
+                    if ui.button("SRF Stability (Options & Curve)").clicked() {
+                        self.srf.open = true;
+                        ui.close_menu();
+                    }
                     if ui.button("Force Balance & Equilibrium Audit").clicked() {
                         self.results_win.show_balance_audit = true;
                         ui.close_menu();
@@ -1167,6 +1269,9 @@ impl TensoLythApp {
                             .clicked()
                         {
                             self.start_srf(ctx);
+                        }
+                        if ui.button("SRF Options").clicked() {
+                            self.srf.open = !self.srf.open;
                         }
                         if ui
                             .add_enabled(can_solve, egui::Button::new("Solve"))
@@ -1500,6 +1605,7 @@ impl TensoLythApp {
                         ScalarField::S3,
                         ScalarField::VonMises,
                         ScalarField::EpsP,
+                        ScalarField::GammaMax,
                         ScalarField::Pore,
                         ScalarField::ExcessPore,
                         ScalarField::Head,
@@ -1599,6 +1705,7 @@ impl TensoLythApp {
         // Stage tabs between the canvas and the status bar, in every mode.
         egui::TopBottomPanel::bottom("stage_tabs").show(ctx, |ui| self.show_stage_tabs(ui));
         self.refresh_canvas_cache();
+        self.sync_result_cache();
 
         // Central Interactive Canvas.
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1799,6 +1906,13 @@ impl TensoLythApp {
                 // Interactive Query Line picking on the Results canvas.
                 if assigning {
                     // The assignment tool has the mouse.
+                } else if self.srf.picking_area {
+                    if response.clicked_by(egui::PointerButton::Primary) {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let at = self.screen_to_world(rect, pos);
+                            self.srf.pick_area_corner(at);
+                        }
+                    }
                 } else if self.results_win.picking_query_line && response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let w = self.screen_to_world(rect, pos);
@@ -1825,18 +1939,22 @@ impl TensoLythApp {
                     }
                 }
 
-                let stage_opt = self
-                    .result
-                    .as_ref()
-                    .and_then(|r| r.stages.get(self.selected_stage));
+                // As in `shown_results`, which would borrow all of `self`.
+                let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
+                let (shown, shown_stage) = if self.post_cache.critical {
+                    (critical, 0)
+                } else {
+                    (self.result.as_ref(), self.selected_stage)
+                };
+                let stage_opt = shown.and_then(|r| r.stages.get(shown_stage));
 
-                let contour = self.result.as_ref().filter(|_| stage_opt.is_some()).and_then(|r| {
+                let contour = shown.filter(|_| stage_opt.is_some()).and_then(|r| {
                     self.contour.prepare(
                         ui.ctx(),
                         &mut self.post_cache,
                         &model.mesh,
                         &r.stages,
-                        self.selected_stage,
+                        shown_stage,
                         (self.selected_field, self.results_win.stress_sign),
                     )
                 });
@@ -2002,6 +2120,14 @@ impl TensoLythApp {
                     );
                 }
 
+                let picked = self.srf.first_corner.zip(response.hover_pos());
+                if let Some((from, to)) = picked.filter(|_| self.srf.picking_area) {
+                    paint_window(&painter, self.world_to_screen(rect, from), to);
+                } else if let Some([a, b]) = self.srf.options.search_area.filter(|_| self.srf.open) {
+                    let corner = |p| self.world_to_screen(rect, p);
+                    paint_window(&painter, corner(a), corner(b));
+                }
+
                 if let Some(contour) = &contour {
                     let field = self.selected_field;
                     let note = self.results_win.stress_sign.note(field);
@@ -2070,6 +2196,10 @@ impl TensoLythApp {
             }
         }
 
+        if self.srf.show(ctx, self.model.as_ref(), self.srf_result.as_ref(), self.solving) {
+            self.start_srf(ctx);
+        }
+
         self.take_new_specs();
         if let Some(at) = self.cad.new_point_load.take() {
             self.place_point_load(at);
@@ -2101,51 +2231,60 @@ impl TensoLythApp {
                 );
             }
         }
+        self.sync_result_cache();
         if self.results_win.show_interpret
             && self.results_win.queried_node.is_some()
-            && !self.post_cache.spr_by_stage.contains_key(&self.selected_stage)
         {
-            if let (Some(ref m), Some(ref r)) = (&self.model, &self.result) {
-                if let Some(st) = r.stages.get(self.selected_stage) {
-                    self.post_cache
-                        .spr_by_stage
-                        .insert(self.selected_stage, spr_stress(&m.mesh, st));
-                }
+            let (shown, stage) = self.shown_results();
+            let st = shown.and_then(|r| r.stages.get(stage));
+            if let (Some(m), Some(st), false) =
+                (&self.model, st, self.post_cache.spr_by_stage.contains_key(&stage))
+            {
+                let stress = spr_stress(&m.mesh, st);
+                self.post_cache.spr_by_stage.insert(stage, stress);
             }
         }
 
         // Results & Diagnostics Windows.
+        let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
+        let critical = critical.filter(|_| self.post_cache.critical);
+        let (shown, shown_stage) = match critical {
+            Some(c) => (Some(c), 0),
+            None => (self.result.as_ref(), self.selected_stage),
+        };
         show_query_window(
             ctx,
             &mut self.results_win,
             self.model.as_ref(),
-            self.result.as_ref(),
-            self.selected_stage,
+            shown,
+            shown_stage,
             self.selected_field,
         );
-        let cur_stage = self
-            .result
-            .as_ref()
-            .and_then(|r| r.stages.get(self.selected_stage));
+        let cur_stage = shown.and_then(|r| r.stages.get(shown_stage));
         show_structures_window(ctx, &mut self.results_win, self.model.as_ref(), cur_stage);
         show_contact_window(
             ctx,
             &mut self.results_win,
             self.model.as_ref(),
-            self.result.as_ref(),
-            self.selected_stage,
+            shown,
+            shown_stage,
         );
         let cached_spr = self
             .post_cache
             .spr_by_stage
-            .get(&self.selected_stage)
+            .get(&shown_stage)
             .map(Vec::as_slice);
+        let mut only_stage = 0;
+        let interpret_stage = match critical {
+            Some(_) => &mut only_stage,
+            None => &mut self.selected_stage,
+        };
         show_interpret_window(
             ctx,
             &mut self.results_win,
             self.model.as_ref(),
-            self.result.as_ref(),
-            &mut self.selected_stage,
+            shown,
+            interpret_stage,
             cached_spr,
         );
         show_mesh_quality_window(

@@ -45,6 +45,14 @@ enum Commands {
         growth: f64,
         #[arg(long, default_value_t = 0.02)]
         tol: f64,
+        /// Smallest and largest factor to try.
+        #[arg(long, default_value_t = 0.01)]
+        f_min: f64,
+        #[arg(long, default_value_t = 100.0)]
+        f_max: f64,
+        /// Material that keeps its strength; can be given several times.
+        #[arg(long)]
+        exclude: Vec<String>,
     },
     /// Validate a model and print mesh quality diagnostics.
     Check { input: PathBuf },
@@ -127,12 +135,23 @@ fn main() {
             f_first,
             growth,
             tol,
+            f_min,
+            f_max,
+            exclude,
         } => (|| -> tensolyth_core::Result<()> {
             let model = load_any(&input)?;
+            if let Some(name) = exclude.iter().find(|n| !model.materials.contains_key(*n)) {
+                return Err(tensolyth_core::TensoLythError::Model(format!(
+                    "--exclude: there is no material '{name}'"
+                )));
+            }
             let opts = SrfOptions {
                 f_first,
                 growth,
                 tol,
+                f_min,
+                f_max,
+                excluded_materials: exclude.into_iter().collect(),
                 ..SrfOptions::default()
             };
             let srf = strength_reduction(&model, &opts, None)?;

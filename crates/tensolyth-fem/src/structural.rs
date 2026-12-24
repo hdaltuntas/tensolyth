@@ -495,10 +495,10 @@ pub struct InterfacePointResult {
 ///
 /// Gap and slip are measured from `u_ref`. Elements that are not `live` transmit nothing. Their points are reported as open.
 #[allow(clippy::too_many_arguments)]
-pub fn assemble_interface(
+pub fn assemble_interface<'a>(
     mesh: &Mesh,
     block: &ElementBlock,
-    spec: &InterfaceSpec,
+    spec_of: impl Fn(usize) -> &'a InterfaceSpec,
     analysis: Analysis,
     dm: &DofMap,
     u_curr: &[f64],
@@ -519,10 +519,11 @@ pub fn assemble_interface(
 
     let mut results = Vec::with_capacity(block.ne() * nc_pts.len());
     let mut kb = k_builder;
-    let tan_phi = spec.phi.to_radians().tan();
-    let tan_psi = spec.psi.to_radians().tan();
 
     for e in 0..block.ne() {
+        let spec = spec_of(e);
+        let tan_phi = spec.phi.to_radians().tan();
+        let tan_psi = spec.psi.to_radians().tan();
         let el = block.elem(e);
         let f1 = &el[0..n_face];
         let f2 = &el[n_face..2 * n_face];

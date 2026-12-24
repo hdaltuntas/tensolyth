@@ -10,7 +10,7 @@ A `.tlproj` file is a Deflate-compressed ZIP archive written atomically via temp
 | `drawing.json` | Optional | Parametric 2D CAD `Drawing` (regions, holes, lines, bolts, refinement zones, mesh size) |
 | `model.json` | Optional (required for headless CLI solve) | Validated `Model` (`Mesh`, `materials`, `fixities`, `stages`, `initial`, `settings`, `liners`, `bolts`, `interfaces`) |
 | `results.json` | Optional | Multi-stage `SolveResult` (`StageResult` displacements, rotations, reactions, GP stresses, plastic flags, pore/excess pore pressures, nodal heads, beam N-V-M, bolt axial forces, interface tractions) |
-| `srf.json` | Optional | `SrfResult` (`factor`, `bracket`, `trials`, and critical `u_safe` displacement field) |
+| `srf.json` | Optional | `SrfResult` (`factor`, `bracket`, `trials`, the `critical` stage, and the `options` it was run with). `null` numbers here and in `results.json` stand for values that do not exist, such as displacements of excavated nodes |
 
 > [!NOTE]
 > Unmeshed work-in-progress CAD drawings (`drawing.json` without `model.json`) can be saved and reopened directly in `.tlproj` from the desktop workbench, and meshed `.tlproj` archives preserve the parametric CAD `Drawing` for later editing and remeshing.
@@ -41,6 +41,8 @@ cargo run --release --bin tensolyth-cli -- run model.tlproj --out solved.tlproj 
 
 # Run Strength Reduction Factor (SRF) slope/tunnel stability analysis
 cargo run --release --bin tensolyth-cli -- srf slope.tlproj --f-first 1.0 --growth 1.5 --tol 0.01
+# Keep the strength of a material and limit the factors to try
+cargo run --release --bin tensolyth-cli -- srf slope.tlproj --f-max 5 --exclude rock
 
 # List or run any of the 8 built-in geotechnical validation examples
 cargo run --release --bin tensolyth-cli -- example --list

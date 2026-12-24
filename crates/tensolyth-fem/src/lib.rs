@@ -6,6 +6,7 @@ pub mod elements;
 pub mod linsolve;
 pub mod loads;
 pub mod materials;
+mod nan_json;
 pub mod nonlinear;
 pub mod pore;
 pub mod seepage;

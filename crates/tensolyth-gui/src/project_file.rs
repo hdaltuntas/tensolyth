@@ -116,6 +116,7 @@ impl TensoLythApp {
         self.model = bundle.model;
         self.result = bundle.result;
         self.srf_result = bundle.srf_result;
+        self.srf = SrfState::of(self.srf_result.as_ref());
         let stages = self.result.as_ref().map_or(0, |r| r.stages.len());
         self.selected_stage = stages.saturating_sub(1);
         self.mode = if self.model.is_some() {
@@ -137,6 +138,7 @@ impl TensoLythApp {
                 self.contour.custom.clear();
                 self.model = Some(m);
                 self.invalidate_results();
+                self.srf = SrfState::default();
                 self.mesh_outdated = false;
                 self.mesh_from_drawing = false;
                 self.selected_stage = 0;
