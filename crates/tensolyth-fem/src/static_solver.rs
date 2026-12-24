@@ -30,7 +30,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use tensolyth_core::{Drainage, ElemType, PlasticFlag, Result, Strain4, Stress4};
-use tensolyth_model::{InitialStressMode, MaterialSpec, Mesh, Model, Stage, WaterCondition};
+use tensolyth_model::{InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, Stage, WaterCondition};
 
 /// Result of a single solved stage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +84,8 @@ pub(crate) struct SolverState {
     pub u: Vec<[f64; 2]>,
     pub rz: Vec<f64>,
     pub slip: Vec<f64>,
+    /// Undeformed position relative to the current zero of `u`; contact gaps are measured from it.
+    pub u_origin: Vec<[f64; 2]>,
     /// Per-block Gauss-point effective stresses.
     pub sig: Vec<Vec<Stress4>>,
     /// Per-block Gauss-point internal state variables.
@@ -109,6 +111,28 @@ pub(crate) struct SolverState {
     pub iface_live: BTreeMap<String, Vec<bool>>,
     pub prev_active_regions: BTreeSet<i32>,
     pub prev_region_mat: BTreeMap<i32, String>,
+}
+
+impl SolverState {
+    /// Count displacements from the current position on. The references move along, so forces in
+    /// supports and interfaces, which follow from `u - u_ref`, stay as they are.
+    fn restart_displacements(&mut self) {
+        fn shift(refs: &mut [f64], by: &[f64]) {
+            refs.iter_mut().zip(by).for_each(|(r, d)| *r -= d);
+        }
+        for u_ref in self.struct_u_ref.values_mut().chain([&mut self.u_origin]) {
+            shift(u_ref.as_flattened_mut(), self.u.as_flattened());
+        }
+        for rz_ref in self.struct_rz_ref.values_mut() {
+            shift(rz_ref, &self.rz);
+        }
+        for slip_ref in self.struct_slip_ref.values_mut() {
+            shift(slip_ref, &self.slip);
+        }
+        self.u.fill([0.0; 2]);
+        self.rz.fill(0.0);
+        self.slip.fill(0.0);
+    }
 }
 
 /// Run a complete multi-stage geotechnical FEA model.
@@ -171,6 +195,7 @@ where
         u: vec![[0.0; 2]; nn],
         rz: vec![0.0; nn],
         slip: vec![0.0; nn],
+        u_origin: vec![[0.0; 2]; nn],
         sig: geoms
             .iter()
             .map(|g| g.as_ref().map(|x| vec![[0.0; 4]; x.ne * x.ngp]).unwrap_or_default())
@@ -315,18 +340,7 @@ where
                 cancel,
                 on_progress,
             )?;
-            state.u.fill([0.0; 2]);
-            state.rz.fill(0.0);
-            state.slip.fill(0.0);
-            for v in state.struct_u_ref.values_mut() {
-                v.fill([0.0; 2]);
-            }
-            for v in state.struct_rz_ref.values_mut() {
-                v.fill(0.0);
-            }
-            for v in state.struct_slip_ref.values_mut() {
-                v.fill(0.0);
-            }
+            state.restart_displacements();
         }
     }
 
@@ -652,18 +666,7 @@ where
     let active_structures = stage.active_structures.clone();
 
     if stage.reset_displacements {
-        state.u.fill([0.0; 2]);
-        state.rz.fill(0.0);
-        state.slip.fill(0.0);
-        for v in state.struct_u_ref.values_mut() {
-            v.fill([0.0; 2]);
-        }
-        for v in state.struct_rz_ref.values_mut() {
-            v.fill(0.0);
-        }
-        for v in state.struct_slip_ref.values_mut() {
-            v.fill(0.0);
-        }
+        state.restart_displacements();
     }
 
     // Build constitutive models per active region.
@@ -1204,6 +1207,13 @@ where
                 }
                 ElemType::Iface4 | ElemType::Iface6 => {
                     if let Some(spec) = model.interfaces.get(tag) {
+                        // A contact gap is geometric, so it does not depend on the installation.
+                        let u_ref_g = match spec.law {
+                            InterfaceLaw::UnilateralNormal => {
+                                dm.gather_u(&state.u_origin, &state.rz, &state.slip)
+                            }
+                            InterfaceLaw::Goodman => u_ref_g,
+                        };
                         let init_tr = state
                             .iface_init_tractions
                             .get(tag)

@@ -473,7 +473,7 @@ pub struct InterfacePointResult {
 /// Assemble active `IFACE4` / `IFACE6` block (Goodman Mohr-Coulomb with dilatant return mapping,
 /// persistent plastic uplift/slip history, and joint pore pressure; OR Unilateral Normal Contact).
 ///
-/// Elements that are not `live` transmit nothing. Their points are reported as open.
+/// Gap and slip are measured from `u_ref`. Elements that are not `live` transmit nothing. Their points are reported as open.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_interface(
     mesh: &Mesh,
@@ -557,18 +557,9 @@ pub fn assemble_interface(
             for a in 0..n_face {
                 let d1 = dm.u_dof[f1[a]];
                 let d2 = dm.u_dof[f2[a]];
-                let (u1x, u1y, u2x, u2y) = if spec.law == InterfaceLaw::UnilateralNormal {
-                    (u_curr[d1[0]], u_curr[d1[1]], u_curr[d2[0]], u_curr[d2[1]])
-                } else {
-                    (
-                        u_curr[d1[0]] - u_ref[d1[0]],
-                        u_curr[d1[1]] - u_ref[d1[1]],
-                        u_curr[d2[0]] - u_ref[d2[0]],
-                        u_curr[d2[1]] - u_ref[d2[1]],
-                    )
-                };
-                du_x += n[a] * (u2x - u1x);
-                du_y += n[a] * (u2y - u1y);
+                let moved = |d: usize| u_curr[d] - u_ref[d];
+                du_x += n[a] * (moved(d2[0]) - moved(d1[0]));
+                du_y += n[a] * (moved(d2[1]) - moved(d1[1]));
             }
             let gap_n = du_x * n_unit[0] + du_y * n_unit[1];
             let slip_s = du_x * t_unit[0] + du_y * t_unit[1];
