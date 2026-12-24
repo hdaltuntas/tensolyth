@@ -472,6 +472,8 @@ pub struct InterfacePointResult {
 
 /// Assemble active `IFACE4` / `IFACE6` block (Goodman Mohr-Coulomb with dilatant return mapping,
 /// persistent plastic uplift/slip history, and joint pore pressure; OR Unilateral Normal Contact).
+///
+/// Elements that are not `live` transmit nothing. Their points are reported as open.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_interface(
     mesh: &Mesh,
@@ -483,6 +485,7 @@ pub fn assemble_interface(
     u_ref: &[f64],
     init_tractions: &[[f64; 2]],
     prev_plastic: &[[f64; 2]],
+    live: &[bool],
     nodal_pore: &[f64],
     k_builder: Option<&mut SparseBuilder>,
     f_int: &mut [f64],
@@ -507,6 +510,15 @@ pub fn assemble_interface(
         for (gp_i, &(s, w)) in nc_pts.iter().enumerate() {
             let gp_global = e * nc_pts.len() + gp_i;
             let gp_p_old = prev_plastic.get(gp_global).copied().unwrap_or([0.0, 0.0]);
+            if !live[e] {
+                results.push(InterfacePointResult {
+                    traction: [0.0, 0.0],
+                    rel_disp: [0.0, 0.0],
+                    plastic_disp: gp_p_old,
+                    flag: PlasticFlag::Tension,
+                });
+                continue;
+            }
             let (n, dnds) = edge_shape_1d(n_face, s);
             let mut tx = 0.0;
             let mut ty = 0.0;

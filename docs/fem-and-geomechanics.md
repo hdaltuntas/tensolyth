@@ -44,7 +44,9 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
   - `TENDON3`: 3-node (`[head_node, tail_host, tail_slip]`) unbonded pretensioned free-length tendon connected in series to a `BOND4` grouted anchor zone.
 - **Interfaces & Rock Joints (`IFACE4`, `IFACE6`):**
   - Inactive interfaces tie `face2` DOFs to `face1` DOFs via Union-Find in `DofMap` with an explicit `owner_mask`.
-  - `InterfaceLaw::Goodman`: Projects initial effective tractions strictly from active continuum elements at installation, tracks persistent plastic uplift and shear slip `[gn_p, gs_p]`, couples joint pore water pressure (`sig_n_tot = sig_n' - p_j`), and uses the exact dilatant return mapping:
+  - An element of an active interface transmits traction only while both faces rest on active ground, an active beam, or another such interface in series (`DofMap::live_interfaces`). Elsewhere, such as along a wall above the pit floor, it is left out and its points are reported as open. A wall face bared this way takes the piezometric water pressure of the pit directly.
+  - When ground is placed against such an element again, it starts free of traction.
+  - `InterfaceLaw::Goodman`: Projects initial effective tractions strictly from active continuum elements on either face at installation, tracks persistent plastic uplift and shear slip `[gn_p, gs_p]`, couples joint pore water pressure (`sig_n_tot = sig_n' - p_j`), and uses the exact dilatant return mapping:
     $$\sigma'_n = \sigma'_{n,\text{tr}} - \Delta\lambda \, k_n \tan\psi, \qquad \mathbf{K}_{\text{loc}} = \frac{k_n k_s}{k_s + k_n \tan\phi \tan\psi} \begin{bmatrix} 1 & -s \tan\psi \\ -s \tan\phi & \tan\phi \tan\psi \end{bmatrix}$$
   - `InterfaceLaw::UnilateralNormal`: Frictionless gap-based unilateral penalty contact.
 

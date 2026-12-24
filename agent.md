@@ -59,6 +59,7 @@ cargo run --release --bin tensolyth
    - Sıfır kalınlıklı arayüzlerde `n_unit` her zaman `face1`'den `face2`'ye doğru yönlenir (`InterfaceSide::Right` üretilirken `(a, b)` ters çevrilerek bu yön korunur).
    - Arayüz bağıl açılması `gap_n > 0` (çekme/ayrılma), kapanması `gap_n < 0` (basınç/temas) işaretlidir. Goodman dilatasyonlu kaymada plastik açılma normal sıkışmayı artırır: `sn = sn_tr - dlam * kn * tan_psi`.
    - Gömülü açık poligon uçları (örn. zemin içinde biten palplanş/kazık alt ucu) `insert_interface` sırasında **tekil/mafsallı** kalmalı, kazık ucu altındaki sürekli zemin yırtılmamalıdır. Uç bir katman veya kazı kademesi çizgisine denk gelse de kural aynıdır.
+   - Etkin bir arayüz elemanı yalnızca iki yüzü de aktif zemine, aktif kirişe veya arka arkaya bağlı başka bir arayüze dayanıyorsa gerilme aktarır (`DofMap::live_interfaces`). Kazılan taraftaki çıplak duvar yüzü su basıncını doğrudan alır.
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
    - `rayon` ile paralel hesaplanan eleman kuvvetleri ve rijitlik matrisleri global vektör/`SparseBuilder` içine **deterministik eleman sırasıyla** indirgenmelidir.

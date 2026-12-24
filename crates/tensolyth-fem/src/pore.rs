@@ -7,7 +7,7 @@
 //!   submerged pit/trench faces and submerged `Seepage` reservoir faces while excluding
 //!   normal-restrained far-field truncation boundaries).
 
-use crate::assembly::DofMap;
+use crate::assembly::{active_beam_edges, beam_along, DofMap};
 use crate::elements::{edge_shape_1d, gauss_1d, BlockGeometry};
 use crate::seepage::{solve_seepage_staged, SeepageResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -201,11 +201,13 @@ pub fn add_biot_pore_force(
 
 /// Extract active exposed continuum boundary sub-edges (`count == 1` among active continuum elements)
 /// together with their owning active element centroid so newly excavated submerged pit/trench faces
-/// receive hydrostatic ponded water tractions automatically.
+/// receive hydrostatic ponded water tractions automatically. Wall faces whose ground is excavated are
+/// included with a point on the wall side instead of the centroid.
 fn collect_active_exposed_edges(
     mesh: &Mesh,
     dm: &DofMap,
     active_regions: &BTreeSet<i32>,
+    active_structures: &BTreeSet<String>,
 ) -> Vec<(Vec<usize>, [f64; 2])> {
     // Key by primary DOF pairs `(min(dof0, dof1), max(dof0, dof1))` so inactive tied interfaces
     // are recognized as internal (`count == 2`), whereas active exposed faces have `count == 1`.
@@ -272,28 +274,44 @@ fn collect_active_exposed_edges(
         }
     }
 
-    // Also skip active interface faces (internal wall/joint faces are loaded via interface tractions).
-    for (_, b) in mesh.structural_blocks() {
-        if !b.is_interface() {
-            continue;
-        }
-        let n_face = if b.etype == ElemType::Iface6 { 3 } else { 2 };
-        for e in 0..b.ne() {
-            let el = b.elem(e);
-            for base in [0usize, n_face] {
-                let d0 = dm.u_dof[el[base]][0];
-                let d1 = dm.u_dof[el[base + 1]][0];
-                if d0 != usize::MAX && d1 != usize::MAX {
-                    let key = if d0 < d1 { (d0, d1) } else { (d1, d0) };
-                    face_map.remove(&key);
+    // Faces of live interface elements are loaded via interface tractions. Where an element is not
+    // live, a beam face without ground on it is a bare wall.
+    let beams = active_beam_edges(mesh, active_structures);
+    let mut bare_walls: Vec<(Vec<usize>, [f64; 2])> = Vec::new();
+    let mut covered: Vec<(usize, usize)> = Vec::new();
+    for (b, live) in mesh.blocks.iter().zip(&dm.live_interfaces) {
+        for (el, &is_live) in b.conn.chunks(b.nen()).zip(live) {
+            for (f, face) in el.chunks(b.nen() / 2).enumerate() {
+                let d0 = dm.u_dof[face[0]][0];
+                let d1 = dm.u_dof[face[1]][0];
+                if d0 == usize::MAX || d1 == usize::MAX {
+                    continue;
+                }
+                let key = if d0 < d1 { (d0, d1) } else { (d1, d0) };
+                if is_live {
+                    covered.push(key);
+                } else if beam_along(&beams, face) && !face_map.contains_key(&key) {
+                    // The interface normal, left of its first edge, points from face 1 to face 2,
+                    // so the wall is behind it for face 1 and ahead of it for face 2.
+                    let (a, c) = (mesh.coords[face[0]], mesh.coords[face[1]]);
+                    let side = if f == 0 { -1.0 } else { 1.0 };
+                    let wall_side = [
+                        0.5 * (a[0] + c[0]) - side * (c[1] - a[1]),
+                        0.5 * (a[1] + c[1]) + side * (c[0] - a[0]),
+                    ];
+                    bare_walls.push((face.to_vec(), wall_side));
                 }
             }
         }
+    }
+    for key in covered {
+        face_map.remove(&key);
     }
 
     face_map
         .into_values()
         .filter_map(|(cnt, edge, cent)| if cnt == 1 { Some((edge, cent)) } else { None })
+        .chain(bare_walls)
         .collect()
 }
 
@@ -305,6 +323,7 @@ pub fn add_submerged_boundary_pressure(
     dm: &DofMap,
     analysis: Analysis,
     active_regions: &BTreeSet<i32>,
+    active_structures: &BTreeSet<String>,
     fixities: &[Fixity],
     water: &WaterCondition,
     seep_res: Option<&SeepageResult>,
@@ -344,7 +363,7 @@ pub fn add_submerged_boundary_pressure(
         }
     }
 
-    let exposed = collect_active_exposed_edges(mesh, dm, active_regions);
+    let exposed = collect_active_exposed_edges(mesh, dm, active_regions, active_structures);
     let gpts = gauss_1d(3);
 
     for (edge, cent) in exposed {

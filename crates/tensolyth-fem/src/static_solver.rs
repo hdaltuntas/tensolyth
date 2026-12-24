@@ -105,6 +105,8 @@ pub(crate) struct SolverState {
     pub iface_init_tractions: BTreeMap<String, Vec<[f64; 2]>>,
     /// Committed plastic relative displacements `[gn_p, gs_p]` per interface integration point.
     pub iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
+    /// Interface elements that transmitted traction in the previous stage.
+    pub iface_live: BTreeMap<String, Vec<bool>>,
     pub prev_active_regions: BTreeSet<i32>,
     pub prev_region_mat: BTreeMap<i32, String>,
 }
@@ -197,6 +199,7 @@ where
         bond_q: BTreeMap::new(),
         iface_init_tractions: BTreeMap::new(),
         iface_plastic: BTreeMap::new(),
+        iface_live: BTreeMap::new(),
         prev_active_regions: BTreeSet::new(),
         prev_region_mat: BTreeMap::new(),
     };
@@ -778,6 +781,7 @@ where
     }
 
     let dm = DofMap::build(mesh, &active_regions, &active_structures);
+    restart_backfilled_interfaces(mesh, &dm, &active_structures, state);
     let nodal_pore = compute_nodal_pore(mesh, &stage.water, seep_res);
 
     // Precompute effective liner specifications for this stage (honoring initial-stage shotcrete curing).
@@ -842,6 +846,7 @@ where
             &dm,
             model.analysis,
             &active_regions,
+            &active_structures,
             &model.fixities,
             &stage.water,
             seep_res,
@@ -1101,10 +1106,7 @@ where
         let mut out_bars = BTreeMap::new();
         let mut out_ifaces = BTreeMap::new();
 
-        for b in &mesh.blocks {
-            if b.is_continuum() {
-                continue;
-            }
+        for (bi, b) in mesh.structural_blocks() {
             let Some(ref tag) = b.tag else { continue };
             if !active_structures.contains(tag) {
                 continue;
@@ -1222,6 +1224,7 @@ where
                             &u_ref_g,
                             init_tr,
                             prev_pl,
+                            &dm.live_interfaces[bi],
                             &nodal_pore,
                             kb.as_mut(),
                             &mut f_int,
@@ -1424,8 +1427,55 @@ where
     })
 }
 
+/// Start interface elements that regain ground on both faces free of traction, like the fill placed
+/// against them. Relative displacements count from the installation of the whole interface, so what
+/// happened while the element was exposed is taken out as plastic displacement.
+fn restart_backfilled_interfaces(
+    mesh: &Mesh,
+    dm: &DofMap,
+    active_structures: &BTreeSet<String>,
+    state: &mut SolverState,
+) {
+    for (b, live) in mesh.blocks.iter().zip(&dm.live_interfaces) {
+        let Some(tag) = b.tag.as_ref().filter(|t| b.is_interface() && active_structures.contains(*t))
+        else {
+            continue;
+        };
+        let was_live = state.iface_live.insert(tag.clone(), live.clone());
+        let (Some(was_live), Some(u_ref), Some(tractions), Some(plastic)) = (
+            was_live,
+            state.struct_u_ref.get(tag),
+            state.iface_init_tractions.get_mut(tag),
+            state.iface_plastic.get_mut(tag),
+        ) else {
+            continue;
+        };
+        let n_face = b.nen() / 2;
+        for (e, el) in b.conn.chunks(b.nen()).enumerate() {
+            if !live[e] || was_live[e] {
+                continue;
+            }
+            let (p0, p1) = (mesh.coords[el[0]], mesh.coords[el[1]]);
+            let len = (p1[0] - p0[0]).hypot(p1[1] - p0[1]).max(1e-15);
+            let t = [(p1[0] - p0[0]) / len, (p1[1] - p0[1]) / len];
+            // Integration points sit on the nodes in the order corner, (midside,) corner.
+            let order: &[usize] = if n_face == 3 { &[0, 2, 1] } else { &[0, 1] };
+            for (g, &a) in order.iter().enumerate() {
+                let moved = |n: usize, k: usize| state.u[n][k] - u_ref[n][k];
+                let rel = [0, 1].map(|k| moved(el[n_face + a], k) - moved(el[a], k));
+                tractions[e * n_face + g] = [0.0, 0.0];
+                plastic[e * n_face + g] = [
+                    rel[1] * t[0] - rel[0] * t[1],
+                    rel[0] * t[0] + rel[1] * t[1],
+                ];
+            }
+        }
+    }
+}
+
 /// Project initial effective tractions `[sigma_n', tau_s]` onto a newly activated interface block
-/// by averaging stresses strictly over **active** continuum elements.
+/// by averaging stresses strictly over **active** continuum elements on both faces. With interfaces
+/// on both sides of a wall, the shared face 1 has no ground of its own.
 fn project_interface_initial_tractions(
     mesh: &Mesh,
     iface_block: &tensolyth_model::ElementBlock,
@@ -1465,16 +1515,16 @@ fn project_interface_initial_tractions(
         }
     }
 
-    let nodal_sig: Vec<Stress4> = (0..nn)
-        .map(|i| {
-            if cnt[i] > 0 {
-                let c = cnt[i] as f64;
-                [sum[i][0] / c, sum[i][1] / c, sum[i][2] / c, sum[i][3] / c]
-            } else {
-                [0.0; 4]
+    let mean_over = |nodes: [usize; 2]| -> Stress4 {
+        let total: usize = nodes.iter().map(|&i| cnt[i]).sum();
+        let mut mean = [0.0; 4];
+        if total > 0 {
+            for (k, m) in mean.iter_mut().enumerate() {
+                *m = nodes.iter().map(|&i| sum[i][k]).sum::<f64>() / total as f64;
             }
-        })
-        .collect();
+        }
+        mean
+    };
 
     let n_face = if iface_block.etype == ElemType::Iface6 { 3 } else { 2 };
     let mut out = Vec::with_capacity(iface_block.ne() * n_face);
@@ -1489,13 +1539,9 @@ fn project_interface_initial_tractions(
         let ty = dy / l;
         let nx = -ty;
         let ny = tx;
-        let order: Vec<usize> = if n_face == 3 {
-            vec![el[0], el[2], el[1]]
-        } else {
-            vec![el[0], el[1]]
-        };
-        for nid in order {
-            let s = nodal_sig[nid];
+        let order: &[usize] = if n_face == 3 { &[0, 2, 1] } else { &[0, 1] };
+        for &a in order {
+            let s = mean_over([el[a], el[n_face + a]]);
             let tn_x = s[0] * nx + s[3] * ny;
             let tn_y = s[3] * nx + s[1] * ny;
             let sig_n = tn_x * nx + tn_y * ny;

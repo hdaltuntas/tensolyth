@@ -1,7 +1,7 @@
 //! Global DOF mapping with rotational DOFs (BEAM2), scalar slip DOFs (BOND4/TENDON3),
 //! and tie-constraints for inactive interfaces using explicit `owner_mask` (fixes audit #8).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tensolyth_core::ElemType;
 use tensolyth_model::Mesh;
 
@@ -21,6 +21,119 @@ pub struct DofMap {
     pub owner_mask: Vec<bool>,
     /// True if node is a scalar slip node.
     pub scalar_nodes: Vec<bool>,
+    /// Per mesh block, which interface elements transmit traction (empty for other blocks). An
+    /// element of an active interface does not if the ground behind one of its faces is excavated.
+    pub live_interfaces: Vec<Vec<bool>>,
+}
+
+/// Undirected key of the edge between two nodes.
+pub(crate) fn edge_key(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+
+/// Node pairs joined by the active beams of a stage.
+pub(crate) fn active_beam_edges(
+    mesh: &Mesh,
+    active_structures: &BTreeSet<String>,
+) -> HashSet<(usize, usize)> {
+    mesh.blocks
+        .iter()
+        .filter(|b| b.etype == ElemType::Beam2)
+        .filter(|b| b.tag.as_ref().is_some_and(|t| active_structures.contains(t)))
+        .flat_map(|b| b.conn.chunks(2).map(|el| edge_key(el[0], el[1])))
+        .collect()
+}
+
+/// Whether beams run along an interface face `[c0, c1]` or `[c0, c1, mid]`.
+pub(crate) fn beam_along(beams: &HashSet<(usize, usize)>, face: &[usize]) -> bool {
+    match *face {
+        [a, b, m] => beams.contains(&edge_key(a, m)) && beams.contains(&edge_key(m, b)),
+        _ => beams.contains(&edge_key(face[0], face[1])),
+    }
+}
+
+/// Find the interface elements that have something to press against on both faces: active ground,
+/// an active beam, or another live interface in series. `root` maps tied nodes to their owner.
+fn find_live_interfaces(
+    mesh: &Mesh,
+    active_regions: &BTreeSet<i32>,
+    active_structures: &BTreeSet<String>,
+    root: &[usize],
+) -> Vec<Vec<bool>> {
+    let mut live: Vec<Vec<bool>> = vec![Vec::new(); mesh.blocks.len()];
+    let is_active = |tag: &Option<String>| tag.as_ref().is_some_and(|t| active_structures.contains(t));
+    if !mesh.blocks.iter().any(|b| b.is_interface()) {
+        return live;
+    }
+
+    let mut ground: HashSet<(usize, usize)> = HashSet::new();
+    for (_, b) in mesh.continuum_blocks() {
+        if !b.region.is_some_and(|r| active_regions.contains(&r)) {
+            continue;
+        }
+        let nc = match b.etype {
+            ElemType::Q4 | ElemType::Q8 => 4,
+            _ => 3,
+        };
+        for el in b.conn.chunks(b.nen()) {
+            for i in 0..nc {
+                ground.insert(edge_key(root[el[i]], root[el[(i + 1) % nc]]));
+            }
+        }
+    }
+    let beams: HashSet<(usize, usize)> = active_beam_edges(mesh, active_structures)
+        .into_iter()
+        .map(|(a, b)| edge_key(root[a], root[b]))
+        .collect();
+
+    // Faces resting on ground or a beam are held for good. The others need a second live interface
+    // on the same edge, so drop elements until nothing changes.
+    struct Candidate {
+        block: usize,
+        elem: usize,
+        /// Edge of each face that is not held by itself.
+        loose: Vec<(usize, usize)>,
+        edges: [(usize, usize); 2],
+    }
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for (bi, b) in mesh.blocks.iter().enumerate().filter(|(_, b)| b.is_interface()) {
+        live[bi] = vec![false; b.ne()];
+        if !is_active(&b.tag) {
+            continue;
+        }
+        for (elem, el) in b.conn.chunks(b.nen()).enumerate() {
+            let faces: Vec<Vec<usize>> = el
+                .chunks(b.nen() / 2)
+                .map(|f| f.iter().map(|&n| root[n]).collect())
+                .collect();
+            let edges = [0, 1].map(|f| edge_key(faces[f][0], faces[f][1]));
+            let loose = (0..2)
+                .filter(|&f| !ground.contains(&edges[f]) && !beam_along(&beams, &faces[f]))
+                .map(|f| edges[f])
+                .collect();
+            candidates.push(Candidate {
+                block: bi,
+                elem,
+                loose,
+                edges,
+            });
+        }
+    }
+    loop {
+        let mut uses: HashMap<(usize, usize), usize> = HashMap::new();
+        for edge in candidates.iter().flat_map(|c| c.edges) {
+            *uses.entry(edge).or_insert(0) += 1;
+        }
+        let before = candidates.len();
+        candidates.retain(|c| c.loose.iter().all(|e| uses[e] > 1));
+        if candidates.len() == before {
+            break;
+        }
+    }
+    for c in candidates {
+        live[c.block][c.elem] = true;
+    }
+    live
 }
 
 impl DofMap {
@@ -56,11 +169,7 @@ impl DofMap {
             } else if let Some(ref tag) = b.tag {
                 let is_active = active_structures.contains(tag);
                 if b.is_interface() {
-                    if is_active {
-                        for &n in &b.conn {
-                            used[n] = true;
-                        }
-                    } else {
+                    if !is_active {
                         // Inactive interface: tie face2 nodes to face1 nodes so continuum is continuous.
                         let half = b.nen() / 2;
                         for e in 0..b.ne() {
@@ -82,6 +191,16 @@ impl DofMap {
                             has_rz[n] = true;
                         }
                     }
+                }
+            }
+        }
+
+        let root: Vec<usize> = (0..nn).map(|i| find(&mut parent, i)).collect();
+        let live_interfaces = find_live_interfaces(mesh, active_regions, active_structures, &root);
+        for (b, live) in mesh.blocks.iter().zip(&live_interfaces) {
+            for (el, _) in b.conn.chunks(b.nen()).zip(live).filter(|(_, &l)| l) {
+                for &n in el {
+                    used[n] = true;
                 }
             }
         }
@@ -153,6 +272,7 @@ impl DofMap {
             used_nodes: used,
             owner_mask,
             scalar_nodes,
+            live_interfaces,
         }
     }
 
