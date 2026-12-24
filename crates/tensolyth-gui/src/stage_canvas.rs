@@ -3,8 +3,9 @@
 
 use egui::{Color32, FontId, Painter, Pos2, Shape, Stroke, Vec2};
 use std::collections::{BTreeMap, HashMap};
-use tensolyth_cad::{CadLineKind, Drawing, RegionFace};
+use tensolyth_cad::{BoundarySegment, CadLineKind, Drawing, EdgeSpan, RegionFace};
 use tensolyth_core::ElemType;
+use tensolyth_mesh::point_in_polygon;
 use tensolyth_model::{EdgeLoad, Mesh, Model, Stage, StageLoad, WaterCondition};
 
 const MATERIAL_COLORS: [Color32; 8] = [
@@ -23,6 +24,7 @@ const BOLT: Color32 = Color32::from_rgb(120, 240, 140);
 const INTERFACE: Color32 = Color32::from_rgb(255, 150, 90);
 const WATER: Color32 = Color32::from_rgb(70, 190, 255);
 const LOAD: Color32 = Color32::from_rgb(255, 110, 110);
+const PICKED: Color32 = Color32::from_rgb(255, 90, 220);
 
 /// Per-region geometry of a mesh, rebuilt only when the mesh changes.
 pub struct MeshOutlines {
@@ -90,6 +92,16 @@ impl MeshOutlines {
         }
     }
 
+    /// Regions lying entirely inside a window.
+    pub fn regions_in(&self, mesh: &Mesh, window: Window) -> Vec<i32> {
+        let inside = |e: &[usize; 2]| e.iter().all(|&n| in_window(window, mesh.coords[n]));
+        let regions = self.regions.iter();
+        regions
+            .filter(|(_, o)| o.edges.iter().all(inside))
+            .map(|(&r, _)| r)
+            .collect()
+    }
+
     /// Whether a node still exists in a stage. Nodes of structures alone always do.
     pub fn node_is_active(&self, node: usize, stage: Option<&Stage>) -> bool {
         let regions = &self.node_regions[node];
@@ -104,6 +116,27 @@ impl MeshOutlines {
         let len = distance(a, b);
         (len > 0.0).then(|| [(b[1] - a[1]) / len, (a[0] - b[0]) / len])
     }
+}
+
+/// Region of the mesh at a point.
+pub fn mesh_region_at(mesh: &Mesh, p: [f64; 2]) -> Option<i32> {
+    let hit = |etype: ElemType, el: &[usize]| {
+        let corners: Vec<[f64; 2]> = el[..corner_count(etype)]
+            .iter()
+            .map(|&n| mesh.coords[n])
+            .collect();
+        point_in_polygon(p, &corners)
+    };
+    mesh.continuum_blocks()
+        .find(|(_, b)| b.conn.chunks(b.nen()).any(|el| hit(b.etype, el)))
+        .and_then(|(_, b)| b.region)
+}
+
+/// Two opposite corners of a selection window in world coordinates.
+pub type Window = [[f64; 2]; 2];
+
+pub fn in_window([a, b]: Window, p: [f64; 2]) -> bool {
+    (0..2).all(|k| a[k].min(b[k]) <= p[k] && p[k] <= a[k].max(b[k]))
 }
 
 fn key(edge: [usize; 2]) -> (usize, usize) {
@@ -184,8 +217,39 @@ pub struct CadFace {
     triangles: Vec<[[f64; 2]; 3]>,
 }
 
+/// What a drawing consists of once its lines are resolved, and the drawing it was computed from.
+pub struct CadGeometry {
+    pub drawing: Drawing,
+    pub faces: Vec<CadFace>,
+    pub segments: Vec<BoundarySegment>,
+}
+
+impl CadGeometry {
+    pub fn new(drawing: &Drawing, previous: Option<&Mesh>) -> Self {
+        Self {
+            drawing: drawing.clone(),
+            faces: cad_faces(drawing, previous),
+            segments: drawing.boundary_segments().unwrap_or_default(),
+        }
+    }
+
+    pub fn region_at(&self, p: [f64; 2]) -> Option<i32> {
+        visible_faces(&self.drawing, &self.faces)
+            .find(|f| f.face.face.contains(p))
+            .map(|f| f.face.region)
+    }
+
+    /// Regions lying entirely inside a window.
+    pub fn regions_in(&self, window: Window) -> Vec<i32> {
+        visible_faces(&self.drawing, &self.faces)
+            .filter(|f| f.face.face.outline.iter().all(|&p| in_window(window, p)))
+            .map(|f| f.face.region)
+            .collect()
+    }
+}
+
 /// Regions the drawing would be meshed into. Empty while the geometry cannot be resolved.
-pub fn cad_faces(drawing: &Drawing, previous: Option<&Mesh>) -> Vec<CadFace> {
+fn cad_faces(drawing: &Drawing, previous: Option<&Mesh>) -> Vec<CadFace> {
     let faces = drawing.region_faces(previous).unwrap_or_default();
     faces
         .into_iter()
@@ -463,6 +527,45 @@ pub fn paint_piezo_line(
         vec![at, at + Vec2::new(-6.0, -10.0), at + Vec2::new(6.0, -10.0)],
         stroke,
     ));
+}
+
+/// Handles for dragging the vertices of a piezometric line.
+pub fn paint_piezo_handles(
+    painter: &Painter,
+    water: &WaterCondition,
+    to_screen: impl Fn([f64; 2]) -> Pos2,
+) {
+    if let WaterCondition::PiezoLine { polyline } = water {
+        for &p in polyline {
+            painter.circle_filled(to_screen(p), 4.0, WATER);
+        }
+    }
+}
+
+/// Highlight the picked boundary pieces.
+pub fn paint_picks(
+    painter: &Painter,
+    segments: &[BoundarySegment],
+    picked: &[EdgeSpan],
+    to_screen: impl Fn([f64; 2]) -> Pos2,
+) {
+    for s in segments {
+        if picked.contains(&s.span) {
+            painter.line_segment(s.ends.map(&to_screen), Stroke::new(4.0_f32, PICKED));
+        }
+        for end in [0, 1] {
+            if picked.contains(&s.end_span(end)) {
+                painter.circle_filled(to_screen(s.ends[end]), 5.0, PICKED);
+            }
+        }
+    }
+}
+
+pub fn paint_window(painter: &Painter, a: Pos2, b: Pos2) {
+    let rect = egui::Rect::from_two_pos(a, b);
+    painter.rect_filled(rect, 0.0, PICKED.gamma_multiply(0.12));
+    let stroke = Stroke::new(1.0_f32, PICKED);
+    painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Middle);
 }
 
 /// Smallest and largest x of a set of points, or `None` if there are none.

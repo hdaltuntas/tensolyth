@@ -611,6 +611,7 @@ pub fn show_stage_manager(
                         modified = true;
                     }
                 });
+                modified |= show_seepage_conditions(ui, &mut st.water);
 
                 // Per-stage Material Overrides.
                 ui.separator();
@@ -684,9 +685,23 @@ pub fn show_stage_manager(
                     }
                 });
                 let mut del_load = None;
-                for (li, ld) in st.loads.iter().enumerate() {
+                for (li, ld) in st.loads.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(format!("{ld:?}"));
+                        let mut value = |ui: &mut egui::Ui, v: &mut f64, name: &str| {
+                            modified |= ui.add(egui::DragValue::new(v).prefix(name)).changed();
+                        };
+                        match ld {
+                            StageLoad::Edge(el) => {
+                                ui.label(&el.edge_set);
+                                value(ui, &mut el.qn, "qn: ");
+                                value(ui, &mut el.qt, "qt: ");
+                            }
+                            StageLoad::Point(pl) => {
+                                ui.label(format!("Node {}", pl.node));
+                                value(ui, &mut pl.fx, "Fx: ");
+                                value(ui, &mut pl.fy, "Fy: ");
+                            }
+                        }
                         if ui.small_button("x").clicked() {
                             del_load = Some(li);
                         }
@@ -718,6 +733,46 @@ pub fn show_stage_manager(
         });
     ed.show_stages = open;
     modified
+}
+
+/// List the seepage conditions of a stage for editing and deleting. Returns `true` if changed.
+fn show_seepage_conditions(ui: &mut egui::Ui, water: &mut WaterCondition) -> bool {
+    let WaterCondition::Seepage {
+        head_bcs,
+        flux_bcs,
+        seepage_faces,
+    } = water
+    else {
+        return false;
+    };
+    let mut changed = false;
+    let mut row = |ui: &mut egui::Ui, set: &str, value: Option<(&mut f64, &str, f64)>| {
+        let mut keep = true;
+        ui.horizontal(|ui| {
+            ui.label(set);
+            match value {
+                Some((v, name, speed)) => {
+                    let drag = egui::DragValue::new(v).prefix(name).speed(speed);
+                    changed |= ui.add(drag).changed();
+                }
+                None => {
+                    ui.weak("seepage face");
+                }
+            }
+            if ui.small_button("x").clicked() {
+                keep = false;
+                changed = true;
+            }
+        });
+        keep
+    };
+    head_bcs.retain_mut(|h| row(ui, &h.node_set, Some((&mut h.head, "head: ", 0.1))));
+    flux_bcs.retain_mut(|f| row(ui, &f.edge_set, Some((&mut f.q, "flux: ", 1e-6))));
+    seepage_faces.retain(|s| row(ui, s, None));
+    if head_bcs.is_empty() && flux_bcs.is_empty() && seepage_faces.is_empty() {
+        *water = WaterCondition::None;
+    }
+    changed
 }
 
 /// Boundary Fixities Editor.

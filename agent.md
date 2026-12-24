@@ -107,16 +107,16 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
     - O aşamada aktif olan kaplama (`Beam2`), bulon/ankraj, arayüz, mesnet sembolleri, yayılı/tekil yük okları ve aktif piezometrik çizgiyi canlı olarak çiz; henüz kurulmamış destekleri soluk/gizli göster.
 
 ### P1.3 Tuval Üzerinden Doğrudan Seçim ve Atama (Pick-on-Canvas)
-*Hedef dosyalar:* `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-gui/src/cad_tools.rs`, `crates/tensolyth-gui/src/editors.rs`
+*Dosyalar:* `crates/tensolyth-cad/src/boundary.rs`, `crates/tensolyth-gui/src/assign.rs`, `crates/tensolyth-gui/src/main.rs`; fare/klavye testleri `crates/tensolyth-gui/src/canvas_tests.rs`
 
-- [ ] **Tıklayarak / Boyayarak Malzeme ve Kazı Atama:**
+- [x] **Tıklayarak / Boyayarak Malzeme ve Kazı Atama:**
   - Sol/sağ panelde aktif malzeme fırçası (veya `Excavate` fırçası) seçip tuvaldeki bölgelere tek tıkla ya da pencere seçimiyle atama modu ekle.
   - Tuvalde bir bölgeye sağ tıklandığında açılan bağlam menüsünden `Assign Material`, `Excavate in Stage N` ve `"Bu aşama ve sonraki tüm aşamalara uygula"` seçeneklerini sun.
-- [ ] **Tuvalden Kenar / Köşe Seçerek Sınır Şartı ve Yük Atama:**
+- [x] **Tuvalden Kenar / Köşe Seçerek Sınır Şartı ve Yük Atama:**
   - Soyut `edge_set` açılır listelerine bağımlılığı kaldır: kullanıcının tuval üzerinde tekil sınır segmentlerini, zincirleme kenarları veya köşe düğümlerini tıklayarak / kutu içine alarak seçmesini sağla.
   - Seçilen kenar/köşelere doğrudan `Free`, `Fixed X`, `Fixed Y`, `Fixed XY` mesnetleri, yayılı yükler (`qn`, `qt` ve aşama bazlı yük çarpanı) ile sızma sınır şartları (`Head`, `Flux`, `Seepage Face`) ata.
   - `editors.rs` içinde mevcut sızma sınır şartlarını (`Head`, `Flux`, `Seepage Face`) listeleme, düzenleme ve silme arayüzünü tamamla.
-- [ ] **Tuval Üzerinde Etkileşimli Piezometrik Çizgi Çizimi:**
+- [x] **Tuval Üzerinde Etkileşimli Piezometrik Çizgi Çizimi:**
   - Su tablasını metin kutusuna `(x, y)` yazmak yerine doğrudan tuval üzerinde çoklu kırıklı çizgi (`DrawPiezoLine`) olarak çizme ve köşe noktalarını sürükleyerek düzenleme aracı ekle.
 
 ### P1.4 Çok Kademeli NATM Tünel, Birleşik Ankraj/Bulon ve Hazır Model Alanlarının Bağlanması
@@ -148,7 +148,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - Köşe sürükleme sırasında poligon kenarlarının birbirini kesmesini (self-intersection) engelle.
 - [ ] **Kalıcı Komut Satırı, Birleşik Undo/Redo ve Proje Kayıt Akışı:**
   - Sağ altta odak kaybetmeyen RS2 tarzı koordinat/komut giriş satırı (`x,y`, `@dx,dy`, `u` son noktayı geri al, `c` veya `close` poligonu kapat).
-  - Yalnızca `Drawing` değil, `Model` (malzeme, aşama, yük, mesnet) değişikliklerini de kapsayan birleşik `Undo` / `Redo` yığını, pencere başlığında kaydedilmemiş değişiklik (`*`) göstergesi, `Save` (`Ctrl+S`) / `Save As` (`Ctrl+Shift+S`) ayrımı ve kapatırken kaydetme uyarısı.
+  - (Tamamlandı: `Drawing` ve `Model` değişikliklerini birlikte kapsayan `Undo` / `Redo`, `crates/tensolyth-gui/src/history.rs`.) Pencere başlığında kaydedilmemiş değişiklik (`*`) göstergesi, `Save` (`Ctrl+S`) / `Save As` (`Ctrl+Shift+S`) ayrımı ve kapatırken kaydetme uyarısı.
 - [ ] **Genişletilmiş DXF İçe ve Dışa Aktarım:**
   - `import_dxf` içine klasik `POLYLINE`, `ARC`, `CIRCLE`, `SPLINE` varlıkları ile `LwPolylineVertex.bulge` yay ayrıklaştırmasını ekle.
   - DXF katman isimlerine göre (`EXTERNAL`, `MATERIAL`, `EXCAVATION`, `LINER`, `PILE`, `BOLT`, `JOINT`, `WATER`) varlıkları otomatik olarak ilgili CAD nesne tipine dönüştür ve `export_dxf` çıktısında aynı katman yapısını koru.

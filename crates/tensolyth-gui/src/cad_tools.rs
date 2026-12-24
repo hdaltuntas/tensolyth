@@ -18,6 +18,15 @@ pub enum CadTool {
     DrawBolt,
     DrawBoltPattern,
     PlaceRefinementZone,
+    DrawPiezoLine,
+}
+
+/// Vertex being dragged with the select tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraggedVertex {
+    Region { region: usize, vertex: usize },
+    /// Vertex of the selected stage's piezometric line.
+    Piezo(usize),
 }
 
 impl CadTool {
@@ -32,6 +41,7 @@ impl CadTool {
             Self::DrawBolt => "Single Bolt / Anchor",
             Self::DrawBoltPattern => "Bolt Pattern Along Edge",
             Self::PlaceRefinementZone => "Refinement Zone",
+            Self::DrawPiezoLine => "Piezometric Line (stage)",
         }
     }
 }
@@ -46,7 +56,7 @@ pub struct CadState {
     pub draft_pts: Vec<[f64; 2]>,
     pub cli_input: String,
     pub cli_error: String,
-    pub dragging_vertex: Option<(usize, usize)>, // (region_idx, vertex_idx)
+    pub dragging_vertex: Option<DraggedVertex>,
 
     // Tunnel & Lining Designer dialogs.
     pub show_tunnel_designer: bool,

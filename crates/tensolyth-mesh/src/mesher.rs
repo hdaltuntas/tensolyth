@@ -104,7 +104,7 @@ impl Domain {
     }
 
     /// All boundary segments with their edge-set name, polygons first.
-    fn segments(&self) -> Vec<([f64; 2], [f64; 2], Option<&str>)> {
+    pub fn segments(&self) -> Vec<([f64; 2], [f64; 2], Option<&str>)> {
         let mut out = Vec::new();
         for poly in self.polygons.iter().filter(|p| p.vertices.len() >= 3) {
             for (i, &a) in poly.vertices.iter().enumerate() {

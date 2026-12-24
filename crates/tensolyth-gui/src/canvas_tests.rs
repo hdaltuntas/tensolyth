@@ -1,0 +1,259 @@
+//! Drives the whole window with mouse and keyboard events, without opening one.
+
+use super::*;
+use crate::assign::{AssignTool, Scope};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+use tensolyth_model::StageLoad;
+
+struct Window {
+    app: TensoLythApp,
+    ctx: egui::Context,
+    time: f64,
+}
+
+impl Window {
+    /// CAD mode with a 20 x 10 m block, a pit from (6, 6) to (12, 10), and two stages.
+    fn open() -> Self {
+        let mut app = TensoLythApp::default();
+        app.drawing.mesh_size = 2.0;
+        app.drawing.add_rectangle("pit", 2, 6.0, 6.0, 6.0, 4.0);
+        app.mode = WorkspaceMode::Cad;
+        app.notice_drawing_edits();
+        assert!(app.remesh());
+        let model = app.model.as_mut().unwrap();
+        model.stages = vec![Stage::new("initial"), Stage::new("dig")];
+        let mut rock = model.materials.values().next().unwrap().clone();
+        rock.name = "rock".into();
+        model.materials.insert("rock".into(), rock);
+        app.restart_history();
+        let mut w = Self {
+            app,
+            ctx: egui::Context::default(),
+            time: 0.0,
+        };
+        w.frame(vec![]);
+        w.frame(vec![]);
+        w
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.frame_with(events, Modifiers::NONE);
+    }
+
+    fn frame_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+        // Far enough apart that separate clicks are not a double click.
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1340.0, 840.0))),
+            time: Some(self.time),
+            events,
+            modifiers,
+            ..Default::default()
+        };
+        let _ = self.ctx.run(input, |ctx| self.app.show(ctx));
+    }
+
+    fn screen(&self, p: [f64; 2]) -> Pos2 {
+        self.app.world_to_screen(self.app.canvas, p)
+    }
+
+    fn button(&mut self, at: Pos2, button: PointerButton, pressed: bool) {
+        self.frame(vec![Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn click_with(&mut self, p: [f64; 2], button: PointerButton) {
+        let at = self.screen(p);
+        self.time += 1.0;
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.button(at, button, true);
+        self.button(at, button, false);
+        self.frame(vec![]);
+    }
+
+    fn click(&mut self, p: [f64; 2]) {
+        self.click_with(p, PointerButton::Primary);
+    }
+
+    fn double_click(&mut self, p: [f64; 2]) {
+        self.click(p);
+        let at = self.screen(p);
+        self.button(at, PointerButton::Primary, true);
+        self.button(at, PointerButton::Primary, false);
+    }
+
+    fn drag(&mut self, from: [f64; 2], to: [f64; 2]) {
+        let (a, b) = (self.screen(from), self.screen(to));
+        self.time += 1.0;
+        self.frame(vec![Event::PointerMoved(a)]);
+        self.button(a, PointerButton::Primary, true);
+        for i in 1..=5 {
+            self.frame(vec![Event::PointerMoved(a.lerp(b, i as f32 / 5.0))]);
+        }
+        self.button(b, PointerButton::Primary, false);
+        self.frame(vec![]);
+    }
+
+    fn ctrl(&mut self, key: Key) {
+        let press = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        self.frame_with(vec![press], Modifiers::COMMAND);
+        self.frame(vec![]);
+    }
+
+    fn model(&self) -> &Model {
+        self.app.model.as_ref().unwrap()
+    }
+
+    /// Regions excavated in each stage.
+    fn excavated(&self) -> Vec<Vec<i32>> {
+        let m = self.model();
+        let regions = m.mesh.regions();
+        let gone = |s: &Stage| {
+            let all = regions.iter().copied();
+            all.filter(|&r| !is_active(Some(s), r)).collect()
+        };
+        m.stages.iter().map(gone).collect()
+    }
+}
+
+#[test]
+fn material_brush_paints_and_undo_takes_it_back() {
+    let mut w = Window::open();
+    let before = w.model().region_material.clone();
+    w.app.assign.tool = Some(AssignTool::Material("rock".into()));
+    w.click([9.0, 8.0]);
+    assert_eq!(w.model().region_material[&2], "rock");
+    assert_eq!(w.model().region_material[&1], before[&1]);
+    w.drag([-1.0, -1.0], [21.0, 11.0]);
+    assert_eq!(w.model().region_material[&1], "rock");
+    w.ctrl(Key::Z);
+    w.ctrl(Key::Z);
+    assert_eq!(w.model().region_material, before);
+    w.ctrl(Key::Y);
+    assert_eq!(w.model().region_material[&2], "rock");
+}
+
+#[test]
+fn region_drawn_after_meshing_can_be_excavated_at_once() {
+    let mut w = Window::open();
+    let layer = vec![[0.0, 3.0], [20.0, 3.0]];
+    w.app.drawing.add_line("layer", layer, tensolyth_cad::CadLineKind::Split);
+    w.frame(vec![]);
+    assert!(w.app.mesh_outdated);
+    w.app.selected_stage = 1;
+    w.app.assign.tool = Some(AssignTool::Excavate);
+    w.click([10.0, 1.0]);
+    assert!(!w.app.mesh_outdated && w.app.mode == WorkspaceMode::Cad);
+    assert_eq!(w.excavated(), [vec![], vec![1001]]);
+
+    // The same works on the mesh.
+    w.app.mode = WorkspaceMode::MeshAndResults;
+    w.frame(vec![]);
+    w.click([9.0, 8.0]);
+    assert_eq!(w.excavated(), [vec![], vec![2, 1001]]);
+}
+
+#[test]
+fn picked_edges_take_loads_and_restraints() {
+    let mut w = Window::open();
+    w.app.assign.tool = Some(AssignTool::Boundary);
+    w.app.selected_stage = 1;
+    // The pit cuts the surface in three; a chain stops at its corners.
+    w.click([16.0, 10.0]);
+    assert_eq!(w.app.assign.picked.len(), 1);
+    w.click([16.0, 10.0]);
+    assert!(w.app.assign.picked.is_empty(), "a second click unpicks");
+    w.double_click([16.0, 10.0]);
+    assert_eq!(w.app.assign.picked.len(), 1);
+    w.app.assign_to_boundary(BoundaryCommand::Load(30.0, 0.0));
+    let stages = &w.model().stages;
+    assert!(stages[0].loads.is_empty());
+    let StageLoad::Edge(load) = &stages[1].loads[0] else {
+        panic!("no edge load");
+    };
+    let nodes = &w.model().mesh.node_sets[&load.edge_set];
+    assert!(nodes.iter().all(|&n| w.model().mesh.coords[n][0] >= 12.0 - 1e-9));
+    w.model().validate().unwrap();
+
+    // Free the left side by window, then undo both steps.
+    let fixities = w.model().fixities.clone();
+    w.drag([-1.0, -0.5], [1.0, 10.5]);
+    assert_eq!(w.app.assign.picked.len(), 1);
+    w.app.assign_to_boundary(BoundaryCommand::Restrain(false, false));
+    assert_eq!(w.model().fixities.len(), fixities.len() - 1);
+    w.ctrl(Key::Z);
+    assert_eq!(w.model().fixities, fixities);
+    assert_eq!(w.model().stages[1].loads.len(), 1);
+    w.ctrl(Key::Z);
+    assert!(w.model().stages[1].loads.is_empty());
+    assert!(w.app.drawing.boundary_groups.is_empty());
+    w.model().validate().unwrap();
+}
+
+#[test]
+fn corner_picking_finds_a_shared_corner_once() {
+    let mut w = Window::open();
+    w.app.assign.tool = Some(AssignTool::Boundary);
+    w.app.assign.corners = true;
+    w.drag([5.0, 9.0], [7.0, 11.0]);
+    assert_eq!(w.app.assign.picked.len(), 1);
+    w.click([6.0, 10.0]);
+    assert!(w.app.assign.picked.is_empty(), "window and click name a corner alike");
+}
+
+#[test]
+fn piezo_line_is_drawn_and_dragged() {
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    w.app.cad.tool = CadTool::DrawPiezoLine;
+    for p in [[1.0, 8.0], [11.0, 5.0], [19.0, 4.0]] {
+        w.click(p);
+    }
+    w.click_with([15.0, 2.0], PointerButton::Secondary);
+    assert_eq!(w.model().stages[0].water, WaterCondition::None);
+    assert_eq!(w.model().stages[1].water.head_at(11.0), 5.0);
+    assert_eq!(w.app.assign.menu_region, None, "finishing must not open the menu");
+
+    w.app.cad.tool = CadTool::SelectDrag;
+    w.drag([11.0, 5.0], [13.0, 3.0]);
+    assert_eq!(w.model().stages[1].water.head_at(13.0), 3.0);
+    w.ctrl(Key::Z);
+    assert_eq!(w.model().stages[1].water.head_at(11.0), 5.0, "a drag is one step");
+    w.ctrl(Key::Z);
+    assert_eq!(w.model().stages[1].water, WaterCondition::None);
+}
+
+#[test]
+fn right_click_opens_the_menu_of_the_region_below() {
+    let mut w = Window::open();
+    w.click_with([9.0, 8.0], PointerButton::Secondary);
+    assert_eq!(w.app.assign.menu_region, Some(2));
+    w.click_with([3.0, 11.5], PointerButton::Secondary);
+    assert_eq!(w.app.assign.menu_region, None);
+}
+
+#[test]
+fn assignment_tool_and_drafting_do_not_mix() {
+    let mut w = Window::open();
+    w.app.assign.tool = Some(AssignTool::Restore);
+    w.app.assign.scope = Scope::ThisStage;
+    let drawing = w.app.drawing.clone();
+    let center = w.app.view_center;
+    w.app.cad.tool = CadTool::DrawPolygon;
+    w.click([3.0, 3.0]);
+    w.drag([0.0, 0.0], [4.0, 4.0]);
+    assert_eq!(w.app.drawing, drawing);
+    assert!(w.app.cad.draft_pts.is_empty());
+    assert_eq!(w.app.view_center, center);
+    assert!(!w.app.history.can_undo(), "restoring existing ground changes nothing");
+}

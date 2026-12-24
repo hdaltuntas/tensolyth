@@ -12,3 +12,6 @@ tensolyth-model = { workspace = true }
 tensolyth-mesh = { workspace = true }
 dxf = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+tensolyth-examples = { workspace = true }

@@ -1,15 +1,22 @@
 //! TensoLyth — Native Rust Desktop Geotechnical FEA Workbench (`eframe` / `egui`).
 
+mod assign;
 mod cad_tools;
 mod editors;
+mod history;
 mod results_tools;
 mod stage_bar;
 mod stage_canvas;
 mod workflow;
 
-use cad_tools::{
-    show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool,
+use assign::{
+    apply_to_boundary, apply_to_regions, chain, distance_to, move_piezo_vertex, region_menu,
+    set_piezo_line, show_assign_panel, AssignState, BoundaryCommand, RegionCommand,
 };
+use cad_tools::{
+    show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool, DraggedVertex,
+};
+use history::{Document, History};
 use eframe::egui;
 use editors::{
     show_boundary_editor, show_material_editor, show_project_properties, show_stage_manager,
@@ -24,9 +31,10 @@ use results_tools::{
 };
 use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
 use stage_canvas::{
-    cad_faces, corner_count, is_active, paint_cad_labels, paint_cad_regions, paint_cad_supports,
-    paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_piezo_line, region_color,
-    x_range, CadFace, MeshOutlines,
+    corner_count, in_window, is_active, mesh_region_at, paint_cad_labels, paint_cad_regions,
+    paint_cad_supports, paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_picks,
+    paint_piezo_handles, paint_piezo_line, paint_window, region_color, x_range, CadGeometry,
+    MeshOutlines,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +53,9 @@ use tensolyth_io::{
     load_project_bundle, save_project_bundle, ProjectBundle, TLPROJ_SCHEMA_VERSION,
 };
 use tensolyth_mesh::{mesh_quality, MeshQuality};
-use tensolyth_model::{Fixity, InitialStress, MaterialSpec, Model, SolverSettings, Stage};
+use tensolyth_model::{
+    Fixity, InitialStress, MaterialSpec, Model, SolverSettings, Stage, WaterCondition,
+};
 use tensolyth_post::{
     gravity_equilibrium_budget, nodal_scalar_field, principal_stresses, spr_stress,
     EquilibriumBudget, ScalarField,
@@ -61,8 +71,7 @@ struct PostCache {
     quality: Option<MeshQuality>,
     budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
     outlines: Option<MeshOutlines>,
-    /// Regions of the drawing, with the drawing they were computed from.
-    cad_faces: Option<(Drawing, Vec<CadFace>)>,
+    cad_geometry: Option<CadGeometry>,
 }
 
 impl PostCache {
@@ -76,7 +85,7 @@ impl PostCache {
         self.clear_results();
         self.quality = None;
         self.outlines = None;
-        self.cad_faces = None;
+        self.cad_geometry = None;
     }
 }
 
@@ -97,8 +106,10 @@ struct TensoLythApp {
     active_step: WorkflowStep,
     drawing: Drawing,
     cad: CadState,
-    undo_stack: Vec<Drawing>,
-    redo_stack: Vec<Drawing>,
+    assign: AssignState,
+    history: History,
+    /// The drawing as of the last frame, for noticing edits.
+    seen_drawing: Drawing,
     mesh_outdated: bool,
     /// Whether `drawing` describes the geometry of `model`, unlike after opening an example.
     mesh_from_drawing: bool,
@@ -114,6 +125,8 @@ struct TensoLythApp {
 
     view_center: [f64; 2],
     view_scale: f64,
+    /// Where the canvas is on the screen.
+    canvas: egui::Rect,
     need_fit: bool,
 
     solving: bool,
@@ -135,16 +148,18 @@ impl Default for TensoLythApp {
         let mut drawing = Drawing::new(1.5);
         drawing.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 10.0);
         let default_model = tensolyth_examples::surcharge_elastic().ok();
+        // The default drawing is the outline of the default model.
+        let history = History::new(&drawing, default_model.as_ref(), false, true);
         Self {
             mode: WorkspaceMode::MeshAndResults,
             active_step: WorkflowStep::Mesh,
-            drawing,
             cad: CadState::default(),
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            assign: AssignState::default(),
+            history,
+            seen_drawing: drawing.clone(),
             mesh_outdated: false,
-            // The default drawing is the outline of the default model.
             mesh_from_drawing: true,
+            drawing,
             model: default_model,
             result: None,
             srf_result: None,
@@ -155,6 +170,7 @@ impl Default for TensoLythApp {
             show_plastic_pts: true,
             view_center: [10.0, 5.0],
             view_scale: 25.0,
+            canvas: egui::Rect::ZERO,
             need_fit: true,
             solving: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -183,37 +199,212 @@ impl Default for TensoLythApp {
 }
 
 impl TensoLythApp {
-    fn commit_drawing_edit(&mut self) {
-        let snap = self.drawing.clone();
-        self.record_undo_snapshot(snap);
+    /// Mark mesh and results outdated if the drawing was edited in any way that affects them.
+    fn notice_drawing_edits(&mut self) {
+        if self.drawing == self.seen_drawing {
+            return;
+        }
+        if !self.drawing.same_geometry(&self.seen_drawing) {
+            self.mesh_outdated = true;
+            self.invalidate_results();
+        }
+        self.seen_drawing = self.drawing.clone();
     }
 
-    /// Push a pre-mutation `Drawing` snapshot onto the undo stack.
-    fn record_undo_snapshot(&mut self, pre_mutation_drawing: Drawing) {
-        self.undo_stack.push(pre_mutation_drawing);
-        if self.undo_stack.len() > 100 {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
-        self.mesh_outdated = true;
+    /// Make the edits since the last step undoable.
+    fn track_history(&mut self) {
+        self.notice_drawing_edits();
+        self.history.track(
+            &self.drawing,
+            self.model.as_ref(),
+            self.mesh_outdated,
+            self.mesh_from_drawing,
+        );
+    }
+
+    /// Forget the undo steps, as after opening another model.
+    fn restart_history(&mut self) {
+        self.seen_drawing = self.drawing.clone();
+        self.history = History::new(
+            &self.drawing,
+            self.model.as_ref(),
+            self.mesh_outdated,
+            self.mesh_from_drawing,
+        );
+        self.assign.stop();
+    }
+
+    fn undo(&mut self) {
+        self.track_history();
+        let document = self.history.undo();
+        self.restore(document);
+    }
+
+    fn redo(&mut self) {
+        self.track_history();
+        let document = self.history.redo();
+        self.restore(document);
+    }
+
+    fn restore(&mut self, document: Option<Document>) {
+        let Some(document) = document else { return };
+        self.seen_drawing = document.drawing.clone();
+        self.drawing = document.drawing;
+        self.model = document.model;
+        self.mesh_outdated = document.mesh_outdated;
+        self.mesh_from_drawing = document.mesh_from_drawing;
+        self.post_cache.clear_all();
         self.invalidate_results();
     }
 
-    fn undo_drawing(&mut self) {
-        if let Some(prev) = self.undo_stack.pop() {
-            self.redo_stack.push(self.drawing.clone());
-            self.drawing = prev;
-            self.mesh_outdated = true;
+    /// Prepare for assigning to regions or boundaries of what the canvas shows.
+    fn ready_to_assign(&mut self) -> bool {
+        if self.solving || self.model.is_none() {
+            return false;
+        }
+        if self.mode != WorkspaceMode::Cad || (self.mesh_from_drawing && !self.mesh_outdated) {
+            return true;
+        }
+        if !self.mesh_outdated {
+            self.status_text = "This drawing is not the geometry of the open model. Assign in \
+                                Mesh & Results, or mesh the drawing first."
+                .into();
+            return false;
+        }
+        self.remesh()
+    }
+
+    fn assign_to_regions(&mut self, regions: &[i32], command: &RegionCommand) {
+        if regions.is_empty() || !self.ready_to_assign() {
+            return;
+        }
+        if let Some(ref mut model) = self.model {
+            apply_to_regions(model, regions, self.selected_stage, command);
             self.invalidate_results();
         }
     }
 
-    fn redo_drawing(&mut self) {
-        if let Some(next) = self.redo_stack.pop() {
-            self.undo_stack.push(self.drawing.clone());
-            self.drawing = next;
-            self.mesh_outdated = true;
-            self.invalidate_results();
+    fn assign_to_boundary(&mut self, command: BoundaryCommand) {
+        if self.assign.picked.is_empty() || !self.ready_to_assign() {
+            return;
+        }
+        let Some(ref mut model) = self.model else { return };
+        let picked = std::mem::take(&mut self.assign.picked);
+        if let BoundaryCommand::Restrain(ux, uy) = command {
+            if let Err(e) = self.drawing.restrain(model, &picked, ux, uy) {
+                self.status_text = e.to_string();
+                return;
+            }
+        } else {
+            let prefix = match command {
+                BoundaryCommand::Load(..) => "load",
+                _ => "seepage",
+            };
+            let name = self.drawing.add_boundary_group(prefix, picked);
+            let scope = self.assign.scope;
+            apply_to_boundary(&mut model.stages, &name, self.selected_stage, scope, command);
+            self.drawing.prune_boundary_groups(model);
+        }
+        // The mesh needs the new sets.
+        self.remesh();
+    }
+
+    /// Finish the polygon or line being drawn.
+    fn finish_draft(&mut self) {
+        if self.cad.tool != CadTool::DrawPiezoLine {
+            self.cad.finish_draft(&mut self.drawing);
+            return;
+        }
+        let points = std::mem::take(&mut self.cad.draft_pts);
+        let Some(ref mut model) = self.model else {
+            self.status_text = "Generate a mesh before drawing a piezometric line.".into();
+            return;
+        };
+        let scope = self.assign.scope;
+        match set_piezo_line(&mut model.stages, points, self.selected_stage, scope) {
+            Ok(()) => self.invalidate_results(),
+            Err(e) => self.status_text = e.to_string(),
+        }
+    }
+
+    fn region_at(&self, p: [f64; 2]) -> Option<i32> {
+        if self.mode == WorkspaceMode::Cad {
+            self.post_cache.cad_geometry.as_ref()?.region_at(p)
+        } else {
+            mesh_region_at(&self.model.as_ref()?.mesh, p)
+        }
+    }
+
+    /// Mouse input while an assignment tool is active: click to pick, drag for a window.
+    fn assign_on_canvas(&mut self, rect: egui::Rect, response: &egui::Response) {
+        let Some(pos) = response.interact_pointer_pos() else {
+            return;
+        };
+        let at = self.screen_to_world(rect, pos);
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let start = response.ctx.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+            self.assign.window_from = Some(self.screen_to_world(rect, start));
+        }
+        let window = if response.drag_stopped() {
+            self.assign.window_from.take().map(|from| [from, at])
+        } else {
+            None
+        };
+        let clicked = response.clicked_by(egui::PointerButton::Primary);
+        if window.is_none() && !clicked {
+            return;
+        }
+
+        if let Some(command) = self.assign.region_command() {
+            let regions: Vec<i32> = match (window, &self.post_cache.cad_geometry) {
+                (None, _) => self.region_at(at).into_iter().collect(),
+                (Some(w), Some(g)) if self.mode == WorkspaceMode::Cad => g.regions_in(w),
+                (Some(w), _) => match (&self.model, &self.post_cache.outlines) {
+                    (Some(m), Some(o)) => o.regions_in(&m.mesh, w),
+                    _ => Vec::new(),
+                },
+            };
+            self.assign_to_regions(&regions, &command);
+            return;
+        }
+
+        let Some(ref geometry) = self.post_cache.cad_geometry else {
+            return;
+        };
+        let segments = &geometry.segments;
+        let ends = || (0..segments.len()).flat_map(|i| [(i, 0), (i, 1)]);
+        let tolerance = 8.0 / self.view_scale;
+        if let Some(w) = window {
+            if self.assign.corners {
+                let mut seen = std::collections::BTreeSet::new();
+                let inside = ends().filter(|&(i, e)| {
+                    in_window(w, segments[i].ends[e]) && seen.insert(segments[i].junctions[e])
+                });
+                self.assign.add(inside.map(|(i, e)| segments[i].end_span(e)));
+            } else {
+                let inside = segments.iter().filter(|s| s.ends.iter().all(|&p| in_window(w, p)));
+                self.assign.add(inside.map(|s| s.span.clone()));
+            }
+        } else if self.assign.corners {
+            let off = |(i, e): (usize, usize)| {
+                let p = segments[i].ends[e];
+                (p[0] - at[0]).hypot(p[1] - at[1])
+            };
+            let nearest = ends().min_by(|&a, &b| off(a).total_cmp(&off(b)));
+            if let Some((i, e)) = nearest.filter(|&n| off(n) <= tolerance) {
+                self.assign.toggle(segments[i].end_span(e));
+            }
+        } else {
+            let off = |i: usize| distance_to(&segments[i], at);
+            let nearest = (0..segments.len()).min_by(|&a, &b| off(a).total_cmp(&off(b)));
+            if let Some(i) = nearest.filter(|&i| off(i) <= tolerance) {
+                if response.double_clicked() {
+                    let along = chain(segments, i);
+                    self.assign.add(along.into_iter().map(|k| segments[k].span.clone()));
+                } else {
+                    self.assign.toggle(segments[i].span.clone());
+                }
+            }
         }
     }
 
@@ -224,7 +415,18 @@ impl TensoLythApp {
         self.post_cache.clear_results();
     }
 
+    /// Mesh the drawing and show the mesh.
     fn generate_mesh_from_cad(&mut self) {
+        if self.remesh() {
+            self.mode = WorkspaceMode::MeshAndResults;
+            self.active_step = WorkflowStep::Mesh;
+            self.need_fit = true;
+        }
+    }
+
+    /// Mesh the drawing and carry the model over. Returns `false` if meshing failed.
+    fn remesh(&mut self) -> bool {
+        self.track_history();
         let previous = self.model.as_ref().map(|m| &m.mesh);
         match self.drawing.remesh(ElemType::T6, previous) {
             Ok(mesh) => {
@@ -276,18 +478,18 @@ impl TensoLythApp {
                 );
                 self.post_cache.clear_all();
                 self.post_cache.quality = Some(q);
+                self.history.meshed(&self.drawing, &new_model);
                 self.model = Some(new_model);
                 self.mesh_outdated = false;
                 self.mesh_from_drawing = true;
                 self.invalidate_results();
-                self.mode = WorkspaceMode::MeshAndResults;
-                self.active_step = WorkflowStep::Mesh;
-                self.need_fit = true;
                 self.solve_log.push(self.status_text.clone());
+                true
             }
             Err(e) => {
                 self.status_text = format!("Mesh failed: {e}");
                 self.solve_log.push(self.status_text.clone());
+                false
             }
         }
     }
@@ -438,13 +640,12 @@ impl TensoLythApp {
         if self.post_cache.outlines.is_none() {
             self.post_cache.outlines = mesh.map(MeshOutlines::new);
         }
-        let current = self
-            .post_cache
-            .cad_faces
-            .as_ref()
-            .is_some_and(|(d, _)| *d == self.drawing);
+        let cached = self.post_cache.cad_geometry.as_ref();
+        let current = cached.is_some_and(|g| g.drawing == self.drawing);
         if self.mode == WorkspaceMode::Cad && !current {
-            self.post_cache.cad_faces = Some((self.drawing.clone(), cad_faces(&self.drawing, mesh)));
+            let geometry = CadGeometry::new(&self.drawing, mesh);
+            self.assign.keep_existing(&geometry.segments);
+            self.post_cache.cad_geometry = Some(geometry);
         }
     }
 
@@ -520,6 +721,12 @@ fn colormap_turbo(t: f64) -> egui::Color32 {
 
 impl eframe::App for TensoLythApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show(ctx);
+    }
+}
+
+impl TensoLythApp {
+    fn show(&mut self, ctx: &egui::Context) {
         self.poll_worker();
 
         // Keyboard shortcuts (Ctrl+Z Undo, Ctrl+Y Redo, Esc cancel active CAD draft).
@@ -532,12 +739,13 @@ impl eframe::App for TensoLythApp {
                     i.key_pressed(egui::Key::Escape),
                 )
             });
-            if do_undo && self.mode == WorkspaceMode::Cad {
-                self.undo_drawing();
-            } else if do_redo && self.mode == WorkspaceMode::Cad {
-                self.redo_drawing();
+            if do_undo {
+                self.undo();
+            } else if do_redo {
+                self.redo();
             } else if do_esc {
                 self.cad.draft_pts.clear();
+                self.assign.stop();
                 self.results_win.picking_query_line = false;
                 self.results_win.query_pick_first = None;
             }
@@ -570,8 +778,6 @@ impl eframe::App for TensoLythApp {
                             match loaded {
                                 Ok(bundle) => {
                                     self.post_cache.clear_all();
-                                    self.undo_stack.clear();
-                                    self.redo_stack.clear();
                                     self.mesh_from_drawing = bundle.drawing.is_some();
                                     if let Some(d) = bundle.drawing {
                                         self.drawing = d;
@@ -591,6 +797,7 @@ impl eframe::App for TensoLythApp {
                                         WorkspaceMode::Cad
                                     };
                                     self.need_fit = true;
+                                    self.restart_history();
                                     self.status_text = format!("Opened {}", path.display());
                                 }
                                 Err(e) => self.status_text = format!("Open failed: {e}"),
@@ -638,7 +845,6 @@ impl eframe::App for TensoLythApp {
                         {
                             match import_dxf(&path, 1.0) {
                                 Ok(d) => {
-                                    self.commit_drawing_edit();
                                     self.drawing = d;
                                     self.mode = WorkspaceMode::Cad;
                                     self.need_fit = true;
@@ -741,6 +947,7 @@ impl eframe::App for TensoLythApp {
                                     self.mode = WorkspaceMode::MeshAndResults;
                                     self.active_step = WorkflowStep::Solve;
                                     self.need_fit = true;
+                                    self.restart_history();
                                     self.status_text = format!("Loaded: {}", ex.title);
                                     self.solve_log.push(self.status_text.clone());
                                 }
@@ -907,26 +1114,38 @@ impl eframe::App for TensoLythApp {
                 });
                 ui.separator();
 
-                if self.mode == WorkspaceMode::Cad {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!self.undo_stack.is_empty(), egui::Button::new("Undo"))
-                            .clicked()
-                        {
-                            self.undo_drawing();
-                        }
-                        if ui
-                            .add_enabled(!self.redo_stack.is_empty(), egui::Button::new("Redo"))
-                            .clicked()
-                        {
-                            self.redo_drawing();
-                        }
-                        if !self.cad.draft_pts.is_empty() && ui.button("Finish").clicked() {
-                            self.commit_drawing_edit();
-                            self.cad.finish_draft(&mut self.drawing);
-                        }
-                    });
-                    ui.separator();
+                let cad = self.mode == WorkspaceMode::Cad;
+                ui.horizontal(|ui| {
+                    let can_undo = !self.solving && self.history.can_undo();
+                    if ui.add_enabled(can_undo, egui::Button::new("Undo")).clicked() {
+                        self.undo();
+                    }
+                    let can_redo = !self.solving && self.history.can_redo();
+                    if ui.add_enabled(can_redo, egui::Button::new("Redo")).clicked() {
+                        self.redo();
+                    }
+                    if !self.cad.draft_pts.is_empty() && ui.button("Finish").clicked() {
+                        self.finish_draft();
+                    }
+                });
+                ui.separator();
+                let command = match self.model {
+                    Some(ref model) => ui
+                        .add_enabled_ui(!self.solving, |ui| {
+                            show_assign_panel(ui, &mut self.assign, model, cad)
+                        })
+                        .inner,
+                    None => None,
+                };
+                if let Some(command) = command {
+                    self.assign_to_boundary(command);
+                }
+                if self.assign.tool.is_some() {
+                    self.cad.draft_pts.clear();
+                }
+                ui.separator();
+
+                if cad {
                     ui.strong("Drafting Tool");
                     for tool in [
                         CadTool::SelectDrag,
@@ -938,8 +1157,16 @@ impl eframe::App for TensoLythApp {
                         CadTool::DrawBolt,
                         CadTool::DrawBoltPattern,
                         CadTool::PlaceRefinementZone,
+                        CadTool::DrawPiezoLine,
                     ] {
-                        ui.selectable_value(&mut self.cad.tool, tool, tool.label());
+                        let active = self.cad.tool == tool && self.assign.tool.is_none();
+                        if ui.selectable_label(active, tool.label()).clicked() {
+                            self.cad.tool = tool;
+                            self.assign.stop();
+                        }
+                    }
+                    if self.cad.tool == CadTool::DrawPiezoLine {
+                        ui.weak(self.assign.scope.label());
                     }
                     if self.cad.tool == CadTool::DrawBoltPattern {
                         ui.horizontal(|ui| {
@@ -964,10 +1191,7 @@ impl eframe::App for TensoLythApp {
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                             || ui.button("Go").clicked()
                         {
-                            let pre = self.drawing.clone();
-                            if self.cad.submit_cli(&mut self.drawing) {
-                                self.record_undo_snapshot(pre);
-                            }
+                            self.cad.submit_cli(&mut self.drawing);
                         }
                     });
                     if !self.cad.cli_error.is_empty() {
@@ -990,7 +1214,6 @@ impl eframe::App for TensoLythApp {
                     });
                     ui.horizontal(|ui| {
                         if ui.button("+ Quick Slope").clicked() {
-                            self.commit_drawing_edit();
                             let id = self.drawing.next_region_id();
                             self.drawing.add_polygon(
                                 format!("slope_{id}"),
@@ -1025,7 +1248,6 @@ impl eframe::App for TensoLythApp {
                             {
                                 if let Ok(txt) = std::fs::read_to_string(&path) {
                                     if let Ok(d) = serde_json::from_str::<Drawing>(&txt) {
-                                        self.commit_drawing_edit();
                                         self.drawing = d;
                                         self.need_fit = true;
                                         self.status_text = format!("Loaded CAD {}", path.display());
@@ -1053,7 +1275,6 @@ impl eframe::App for TensoLythApp {
                             });
                         }
                         if let Some(i) = del_r {
-                            self.commit_drawing_edit();
                             self.drawing.regions.remove(i);
                         }
                         let mut del_l = None;
@@ -1067,7 +1288,6 @@ impl eframe::App for TensoLythApp {
                             });
                         }
                         if let Some(i) = del_l {
-                            self.commit_drawing_edit();
                             self.drawing.lines.remove(i);
                         }
                         let mut del_b = None;
@@ -1081,7 +1301,6 @@ impl eframe::App for TensoLythApp {
                             });
                         }
                         if let Some(i) = del_b {
-                            self.commit_drawing_edit();
                             self.drawing.bolts.remove(i);
                         }
                         let mut del_z = None;
@@ -1097,7 +1316,6 @@ impl eframe::App for TensoLythApp {
                             });
                         }
                         if let Some(i) = del_z {
-                            self.commit_drawing_edit();
                             self.drawing.refinement_zones.remove(i);
                         }
                     });
@@ -1205,13 +1423,38 @@ impl eframe::App for TensoLythApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+            self.canvas = rect;
             if self.need_fit {
                 self.fit_bounds(rect);
+            }
+
+            let assigning = self.assign.tool.is_some() && !self.solving;
+            let drafting = !self.cad.draft_pts.is_empty();
+            if assigning {
+                self.assign_on_canvas(rect, &response);
+            }
+            if response.secondary_clicked() {
+                let at = response.interact_pointer_pos();
+                let at = at.filter(|_| !drafting && !self.solving);
+                let region = at.and_then(|p| self.region_at(self.screen_to_world(rect, p)));
+                self.assign.menu_region = region;
+            }
+            if let Some(region) = self.assign.menu_region {
+                let mut command = None;
+                if let Some(ref model) = self.model {
+                    response.context_menu(|ui| {
+                        command = region_menu(ui, model, region, self.selected_stage);
+                    });
+                }
+                if let Some(command) = command {
+                    self.assign_to_regions(&[region], &command);
+                }
             }
 
             // Middle-button or Shift+Drag or Select-mode background drag pans the camera.
             let pan_drag = response.dragged_by(egui::PointerButton::Middle)
                 || (response.dragged_by(egui::PointerButton::Primary)
+                    && !assigning
                     && (self.mode == WorkspaceMode::MeshAndResults
                         || (self.cad.tool == CadTool::SelectDrag
                             && self.cad.dragging_vertex.is_none())));
@@ -1270,46 +1513,55 @@ impl eframe::App for TensoLythApp {
 
             if self.mode == WorkspaceMode::Cad {
                 // Interactive CAD mouse actions.
-                if let Some(pos) = response.interact_pointer_pos() {
+                let pointer = response.interact_pointer_pos();
+                if let Some(pos) = pointer.filter(|_| !assigning && !self.solving) {
                     let raw = self.screen_to_world(rect, pos);
                     let snapped = self.cad.snap_point(raw, &self.drawing, self.view_scale);
                     if self.cad.tool == CadTool::SelectDrag {
                         if response.drag_started_by(egui::PointerButton::Primary) {
                             let tol = 10.0 / self.view_scale.max(1e-3);
+                            let near = |v: &[f64; 2]| (v[0] - raw[0]).hypot(v[1] - raw[1]) <= tol;
                             let mut hit = None;
-                            'outer: for (ri, r) in self.drawing.regions.iter().enumerate() {
-                                for (vi, &v) in r.vertices.iter().enumerate() {
-                                    if (v[0] - raw[0]).hypot(v[1] - raw[1]) <= tol {
-                                        hit = Some((ri, vi));
-                                        break 'outer;
-                                    }
+                            for (region, r) in self.drawing.regions.iter().enumerate() {
+                                if let Some(vertex) = r.vertices.iter().position(near) {
+                                    hit = Some(DraggedVertex::Region { region, vertex });
+                                    break;
                                 }
                             }
-                            if let Some(h) = hit {
-                                self.commit_drawing_edit();
-                                self.cad.dragging_vertex = Some(h);
+                            let stages = self.model.as_ref().map(|m| &m.stages);
+                            let stage = stages.and_then(|s| s.get(self.selected_stage));
+                            if let Some(WaterCondition::PiezoLine { polyline }) =
+                                stage.map(|s| &s.water)
+                            {
+                                let vertex = polyline.iter().position(near);
+                                hit = hit.or(vertex.map(DraggedVertex::Piezo));
                             }
+                            self.cad.dragging_vertex = hit;
                         } else if response.dragged_by(egui::PointerButton::Primary) {
-                            if let Some((ri, vi)) = self.cad.dragging_vertex {
-                                if let Some(r) = self.drawing.regions.get_mut(ri) {
-                                    if let Some(v) = r.vertices.get_mut(vi) {
+                            match self.cad.dragging_vertex {
+                                Some(DraggedVertex::Region { region, vertex }) => {
+                                    let region = self.drawing.regions.get_mut(region);
+                                    let vertices = region.map(|r| &mut r.vertices);
+                                    if let Some(v) = vertices.and_then(|v| v.get_mut(vertex)) {
                                         *v = snapped;
                                     }
                                 }
+                                Some(DraggedVertex::Piezo(vertex)) => {
+                                    if let Some(ref mut m) = self.model {
+                                        let at = self.selected_stage;
+                                        move_piezo_vertex(&mut m.stages, at, vertex, snapped);
+                                        self.invalidate_results();
+                                    }
+                                }
+                                None => {}
                             }
                         } else if response.drag_stopped() {
                             self.cad.dragging_vertex = None;
                         }
-                    } else if response.clicked_by(egui::PointerButton::Primary) && !self.solving {
-                        let pre = self.drawing.clone();
-                        if self.cad.push_point(snapped, &mut self.drawing) {
-                            self.record_undo_snapshot(pre);
-                        }
-                    } else if response.clicked_by(egui::PointerButton::Secondary)
-                        && !self.cad.draft_pts.is_empty()
-                    {
-                        self.commit_drawing_edit();
-                        self.cad.finish_draft(&mut self.drawing);
+                    } else if response.clicked_by(egui::PointerButton::Primary) {
+                        self.cad.push_point(snapped, &mut self.drawing);
+                    } else if response.clicked_by(egui::PointerButton::Secondary) && drafting {
+                        self.finish_draft();
                     }
                 }
 
@@ -1318,8 +1570,9 @@ impl eframe::App for TensoLythApp {
                 let model = self.model.as_ref();
                 let stage = model.and_then(|m| m.stages.get(self.selected_stage));
                 let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
-                if let Some((drawing, faces)) = &self.post_cache.cad_faces {
-                    paint_cad_regions(&painter, drawing, faces, model, stage, to_screen);
+                let geometry = self.post_cache.cad_geometry.as_ref();
+                if let Some(g) = geometry {
+                    paint_cad_regions(&painter, &g.drawing, &g.faces, model, stage, to_screen);
                 }
                 for r in &self.drawing.regions {
                     if !r.visible || r.vertices.len() < 3 {
@@ -1366,8 +1619,12 @@ impl eframe::App for TensoLythApp {
                 if let (Some(stage), Some(extent)) = (stage, extent) {
                     paint_piezo_line(&painter, &stage.water, extent, to_screen);
                 }
-                if let Some((drawing, faces)) = &self.post_cache.cad_faces {
-                    paint_cad_labels(&painter, drawing, faces, model, stage, to_screen);
+                if let (Some(stage), CadTool::SelectDrag, false) = (stage, self.cad.tool, assigning) {
+                    paint_piezo_handles(&painter, &stage.water, to_screen);
+                }
+                if let Some(g) = geometry {
+                    paint_cad_labels(&painter, &g.drawing, &g.faces, model, stage, to_screen);
+                    paint_picks(&painter, &g.segments, &self.assign.picked, to_screen);
                 }
                 for z in &self.drawing.refinement_zones {
                     let c = self.world_to_screen(rect, z.center);
@@ -1400,7 +1657,9 @@ impl eframe::App for TensoLythApp {
                 }
             } else if let Some(ref model) = self.model {
                 // Interactive Query Line picking on the Results canvas.
-                if self.results_win.picking_query_line && response.clicked_by(egui::PointerButton::Primary) {
+                if assigning {
+                    // The assignment tool has the mouse.
+                } else if self.results_win.picking_query_line && response.clicked_by(egui::PointerButton::Primary) {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let w = self.screen_to_world(rect, pos);
                         if let Some(first) = self.results_win.query_pick_first.take() {
@@ -1704,6 +1963,12 @@ impl eframe::App for TensoLythApp {
                 }
             }
 
+            if let (Some(from), Some(to)) =
+                (self.assign.window_from, response.interact_pointer_pos())
+            {
+                paint_window(&painter, self.world_to_screen(rect, from), to);
+            }
+
             // World coordinate rulers along top & left viewport edges.
             paint_rulers(
                 &painter,
@@ -1726,9 +1991,7 @@ impl eframe::App for TensoLythApp {
 
         // Floating Designer & Editor Windows (locked while solving; pre-mutation CAD undo preserved!).
         if !self.solving {
-            let pre_tunnel = self.drawing.clone();
             if show_tunnel_designer_window(ctx, &mut self.cad, &mut self.drawing) {
-                self.record_undo_snapshot(pre_tunnel);
                 self.mode = WorkspaceMode::Cad;
                 self.need_fit = true;
                 self.status_text = "Inserted tunnel section into CAD.".into();
@@ -1751,6 +2014,12 @@ impl eframe::App for TensoLythApp {
                     self.invalidate_results();
                 }
             }
+        }
+
+        // An edit is one undo step once the mouse button is up and no text is being typed.
+        self.notice_drawing_edits();
+        if !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() {
+            self.track_history();
         }
 
         // Populate lazy diagnostic caches only when the respective diagnostic windows are open.
@@ -1888,3 +2157,6 @@ fn main() -> eframe::Result<()> {
         Box::new(|_cc| Ok(Box::new(TensoLythApp::default()))),
     )
 }
+
+#[cfg(test)]
+mod canvas_tests;

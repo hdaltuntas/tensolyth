@@ -5,11 +5,13 @@
 //! - `Drawing::rename_region` updates `material_assignments` AND `disturbance_regions`.
 //! - `LiningSystem::validate()` validates all geometric/material properties upfront.
 
+pub mod boundary;
 pub mod regions;
 mod sides;
 pub mod transfer;
 pub mod tunnel;
 
+pub use boundary::*;
 pub use regions::*;
 pub use transfer::*;
 pub use tunnel::*;
@@ -87,9 +89,42 @@ pub struct Drawing {
     pub material_assignments: BTreeMap<String, String>,
     pub disturbance_regions: Vec<String>,
     pub mesh_size: f64,
+    /// Picked boundary pieces that restraints, loads, and seepage conditions refer to by name.
+    #[serde(default)]
+    pub boundary_groups: Vec<BoundaryGroup>,
 }
 
 impl Drawing {
+    /// `wanted`, or a numbered variant if something in the drawing already has that name. Names
+    /// become mesh sets, so equal names would merge.
+    fn unused_name(&self, wanted: &str) -> String {
+        let taken = |n: &str| {
+            self.regions.iter().any(|r| r.name == n)
+                || self.lines.iter().any(|l| l.name == n)
+                || self.bolts.iter().any(|b| b.name == n)
+                || self.boundary_groups.iter().any(|g| g.name == n)
+        };
+        let mut name = wanted.to_string();
+        let mut k = 2;
+        while taken(&name) {
+            name = format!("{wanted}_{k}");
+            k += 1;
+        }
+        name
+    }
+
+    /// Whether both drawings give the same mesh, whatever is hidden.
+    pub fn same_geometry(&self, other: &Self) -> bool {
+        let shown = |d: &Self| {
+            let mut d = d.clone();
+            d.regions.iter_mut().for_each(|r| r.visible = true);
+            d.lines.iter_mut().for_each(|l| l.visible = true);
+            d.bolts.iter_mut().for_each(|b| b.visible = true);
+            d
+        };
+        shown(self) == shown(other)
+    }
+
     pub fn new(mesh_size: f64) -> Self {
         Self {
             mesh_size: mesh_size.max(0.05),
@@ -106,9 +141,10 @@ impl Drawing {
         w: f64,
         h: f64,
     ) {
+        let name = self.unused_name(&name.into());
         self.regions.push(CadRegion {
             id,
-            name: name.into(),
+            name,
             vertices: vec![[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]],
             hole: false,
             visible: true,
@@ -128,7 +164,7 @@ impl Drawing {
         vertices: Vec<[f64; 2]>,
         hole: bool,
     ) {
-        let name_s = name.into();
+        let name_s = self.unused_name(&name.into());
         let edge_names = auto_classify_polygon_edges(&name_s, &vertices, hole);
         self.regions.push(CadRegion {
             id,
@@ -148,9 +184,10 @@ impl Drawing {
         r: f64,
         n: usize,
     ) {
+        let name = self.unused_name(&name.into());
         self.regions.push(CadRegion {
             id: 0,
-            name: name.into(),
+            name,
             vertices: circle(cx, cy, r, n),
             hole: true,
             visible: true,
@@ -165,9 +202,10 @@ impl Drawing {
         } else {
             0
         };
+        let name = self.unused_name(&section.name);
         self.regions.push(CadRegion {
             id,
-            name: section.name.clone(),
+            name,
             vertices: pts,
             hole: !as_excavation_region,
             visible: true,
@@ -177,8 +215,9 @@ impl Drawing {
     }
 
     pub fn add_line(&mut self, name: impl Into<String>, vertices: Vec<[f64; 2]>, kind: CadLineKind) {
+        let name = self.unused_name(&name.into());
         self.lines.push(CadLine {
-            name: name.into(),
+            name,
             vertices,
             kind,
             add_interfaces: kind == CadLineKind::Pile,
@@ -187,8 +226,9 @@ impl Drawing {
     }
 
     pub fn add_bolt(&mut self, name: impl Into<String>, head: [f64; 2], anchor: [f64; 2]) {
+        let name = self.unused_name(&name.into());
         self.bolts.push(CadBolt {
-            name: name.into(),
+            name,
             head,
             anchor,
             visible: true,
@@ -265,6 +305,7 @@ impl Drawing {
         };
         let mut mesh = unstructured_mesh_sized(&dom, &sz, etype)?;
         sides::add_side_sets(self, &dom, &mut mesh);
+        boundary::add_group_sets(self, &dom, &mut mesh);
 
         for line in &self.lines {
             if matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile)

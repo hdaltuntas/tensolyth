@@ -20,9 +20,19 @@ The top workflow bar guides modeling and analysis from draft geometry to post-pr
 The tabs below the canvas are visible in both `CAD Modeler` and `Mesh & Results` once a model exists. They select the one stage that the canvas, Stage Manager, and result windows all work on.
 
 - `+` adds a stage that continues from the last one: regions, supports, material overrides, loads, imposed displacements, water, and seismic coefficients carry over, because the solver reads them as totals in every stage. `load_split`, `Reset disp`, and `Drained` start fresh.
-- Right-click a tab to rename, duplicate, move, or delete the stage. Everything except renaming discards solved results. Stage edits are not part of CAD undo.
+- Right-click a tab to rename, duplicate, move, or delete the stage. Everything except renaming discards solved results.
 
 Before solving, the canvas shows how the selected stage is set up: regions coloured and labelled by material (including overrides), excavated regions as dashed outlines, supports that are not installed yet faint, restraints and loads on the remaining ground, and the piezometric line. In CAD mode, regions drawn since the last mesh show the assignments they will inherit; restraints and loads belong to mesh nodes and reappear after meshing.
+
+### Assigning on the Canvas
+
+`Assign on Canvas` in the left panel works on the selected stage. `Esc` ends it.
+
+- **Regions:** Pick a material, `Excavate`, or `Restore`, then click regions or drag a window around them. Materials apply to all stages, from this stage on, or to this stage only. Right-clicking a region offers the same without a tool.
+- **Edges and corners (CAD mode):** Click to pick, double-click to follow a chain up to the next junction or sharp turn, or drag a window. `Free`, `Fix X`, `Fix Y`, and `Fix XY` replace the restraint of exactly the picked pieces in every stage. Loads (`qn`, `qt`, and a factor) and seepage conditions are added to this stage or to this and later ones. A seepage condition replaces a piezometric line in those stages.
+- **Piezometric line:** Draw it with the drafting tool of that name, right-click to finish, and drag its vertices with `Select / Drag Vertex`. Later stages with the same line follow.
+
+Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager lists loads and seepage conditions for editing and deleting.
 
 ## 2. Viewport Controls & CAD Shortcuts
 
@@ -32,7 +42,7 @@ Before solving, the canvas shows how the selected stage is set up: regions colou
   - **Fit View:** Toolbar `Fit View` button reframes active CAD or mesh extents.
 - **Drafting Aids & Keyboard Shortcuts:**
   - `OSNAP` (12 px vertex snap), `ORTHO` (horizontal/vertical lock), `SNAP` (grid increment snap), and `GRID` overlay toggles in the bottom status bar.
-  - `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`): Pre-mutation CAD Undo and Redo (up to 100 states).
+  - `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`): Undo and redo of drawing and model edits in one order (up to 100 steps). Meshing is not a step; undoing past it brings the earlier mesh back.
   - `Esc`: Cancel active multi-point CAD drafting or Query Line picking.
   - **Right-click** (or `Finish` button): Close/finalize the active polygon or polyline.
   - **CLI Coordinate Box:** Supports `"x,y"`, `"@dx,dy"`, and `"@L<angle_deg"`.

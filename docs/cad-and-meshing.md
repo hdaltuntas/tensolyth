@@ -11,6 +11,7 @@
   - A face belongs to the smallest polygon covering it. Faces of voids and faces outside every polygon are not meshed.
   - An uncut polygon always has its own ID. If it is cut, one face has the polygon's ID and the others get derived IDs from `1001` (`DERIVED_REGION_BASE`).
   - `Drawing::remesh(etype, previous)` matches faces to the previous mesh by area overlap, so IDs stay stable when lines are added or vertices dragged. `Drawing::to_mesh` numbers from scratch.
+- **Picked Boundaries (`boundary.rs`):** `Drawing::boundary_groups` holds boundary pieces picked for restraints, loads, or seepage conditions. Each group becomes a named edge and node set of the mesh. Pieces are stored as fractions of the edge they lie on, so they follow dragged vertices and keep their extent when a new line cuts them.
 - **Structural & Constraint Polylines (`CadLine`):**
   - `CadLineKind::Constraint` / `Split`: Region boundary and mesh constraint polylines.
   - `CadLineKind::Liner`: Generates conforming `Beam2` Timoshenko liner elements.

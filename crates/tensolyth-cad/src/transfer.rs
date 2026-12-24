@@ -128,7 +128,7 @@ fn filter_water_sets(water: &mut WaterCondition, mesh: &Mesh) {
         head_bcs.retain(|h| mesh.node_sets.contains_key(&h.node_set));
         flux_bcs.retain(|f| mesh.edge_sets.contains_key(&f.edge_set));
         seepage_faces.retain(|s| mesh.node_sets.contains_key(s));
-        if head_bcs.is_empty() {
+        if head_bcs.is_empty() && seepage_faces.is_empty() {
             *water = WaterCondition::None;
         }
     }
@@ -181,7 +181,8 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
         .filter(|fx| new_mesh.node_sets.contains_key(&fx.node_set))
         .cloned()
         .collect();
-    if fixities.is_empty() {
+    // Defaults replace restraints lost to new geometry, not ones the user removed.
+    if fixities.is_empty() && !old_model.fixities.is_empty() {
         if new_mesh.node_sets.contains_key("bottom") {
             fixities.push(Fixity::new("bottom", true, true));
         }
