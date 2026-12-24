@@ -6,7 +6,7 @@ A `.tlproj` file is a Deflate-compressed ZIP archive written atomically via temp
 
 | Archive Member | Required | Contents |
 |---|---|---|
-| `manifest.json` | Optional (v1 default) | `{"app": "TensoLyth", "schema_version": 1}` |
+| `manifest.json` | Optional (v1 default) | `{"app": "TensoLyth", "schema_version": 1}`; `mesh_outdated` if the drawing was edited after meshing, and `drawing_unrelated` if it is not the geometry of the model (both default to `false`) |
 | `drawing.json` | Optional | Parametric 2D CAD `Drawing` (regions, holes, lines, bolts, refinement zones, mesh size) |
 | `model.json` | Optional (required for headless CLI solve) | Validated `Model` (`Mesh`, `materials`, `fixities`, `stages`, `initial`, `settings`, `liners`, `bolts`, `interfaces`) |
 | `results.json` | Optional | Multi-stage `SolveResult` (`StageResult` displacements, rotations, reactions, GP stresses, plastic flags, pore/excess pore pressures, nodal heads, beam N-V-M, bolt axial forces, interface tractions) |

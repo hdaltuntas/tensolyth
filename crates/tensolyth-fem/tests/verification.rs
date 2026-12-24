@@ -1189,13 +1189,15 @@ fn test_cad_custom_slope_auto_edges_pile_wiring_and_tlproj_bundle_roundtrip() {
         drawing: Some(drawing.clone()),
         model: Some(transferred),
         result: Some(solved),
-        srf_result: None,
+        mesh_outdated: true,
+        ..Default::default()
     };
     save_project_bundle(&path, &bundle).unwrap();
     let loaded = load_project_bundle(&path).unwrap();
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(loaded.drawing, Some(drawing));
+    assert!(loaded.mesh_outdated && !loaded.drawing_unrelated);
     assert!(loaded.model.is_some());
     assert!(loaded.result.is_some());
 }

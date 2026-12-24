@@ -19,6 +19,10 @@ pub const TLPROJ_SCHEMA_VERSION: u32 = 1;
 pub struct ProjectManifest {
     pub app: String,
     pub schema_version: u32,
+    #[serde(default)]
+    pub mesh_outdated: bool,
+    #[serde(default)]
+    pub drawing_unrelated: bool,
 }
 
 impl Default for ProjectManifest {
@@ -26,6 +30,8 @@ impl Default for ProjectManifest {
         Self {
             app: "TensoLyth".into(),
             schema_version: TLPROJ_SCHEMA_VERSION,
+            mesh_outdated: false,
+            drawing_unrelated: false,
         }
     }
 }
@@ -38,6 +44,10 @@ pub struct ProjectBundle {
     pub model: Option<Model>,
     pub result: Option<SolveResult>,
     pub srf_result: Option<SrfResult>,
+    /// The drawing was edited after the model was meshed.
+    pub mesh_outdated: bool,
+    /// The drawing is not the geometry of the model, as with an example.
+    pub drawing_unrelated: bool,
 }
 
 /// Validate that a deserialized `SolveResult` is dimensionally consistent with `model.mesh`.
@@ -124,6 +134,8 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
             } else {
                 bundle.schema_version
             },
+            mesh_outdated: bundle.mesh_outdated,
+            drawing_unrelated: bundle.drawing_unrelated,
         };
         zip.start_file("manifest.json", opts)
             .map_err(|e| TensoLythError::Io(format!("zip start manifest.json: {e}")))?;
@@ -205,7 +217,7 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
         }
     }
 
-    let schema_version = if seen.contains("manifest.json") {
+    let manifest = if seen.contains("manifest.json") {
         let mut f = archive
             .by_name("manifest.json")
             .map_err(|e| TensoLythError::Io(format!("open manifest.json: {e}")))?;
@@ -214,9 +226,12 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
             .map_err(|e| TensoLythError::Io(format!("read manifest.json: {e}")))?;
         let m: ProjectManifest = serde_json::from_str(&s)
             .map_err(|e| TensoLythError::Io(format!("parse manifest.json: {e}")))?;
-        m.schema_version
+        m
     } else {
-        1
+        ProjectManifest {
+            schema_version: 1,
+            ..Default::default()
+        }
     };
 
     let drawing = if seen.contains("drawing.json") {
@@ -280,11 +295,13 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
     };
 
     Ok(ProjectBundle {
-        schema_version,
+        schema_version: manifest.schema_version,
         drawing,
         model,
         result,
         srf_result,
+        mesh_outdated: manifest.mesh_outdated,
+        drawing_unrelated: manifest.drawing_unrelated,
     })
 }
 
@@ -297,7 +314,7 @@ pub fn save_project(path: &Path, model: &Model, result: Option<&SolveResult>) ->
             drawing: None,
             model: Some(model.clone()),
             result: result.cloned(),
-            srf_result: None,
+            ..Default::default()
         },
     )
 }

@@ -2,8 +2,10 @@
 
 mod assign;
 mod cad_tools;
+mod canvas_edit;
 mod editors;
 mod history;
+mod project_file;
 mod results_tools;
 mod stage_bar;
 mod stage_canvas;
@@ -15,10 +17,10 @@ use assign::{
     Scope,
 };
 use cad_tools::{
-    show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool, DraggedVertex,
-    WallSides,
+    show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool, WallSides,
 };
 use history::{Document, History};
+use project_file::{Leave, ProjectFile};
 use eframe::egui;
 use editors::{
     show_boundary_editor, show_material_editor, show_project_properties, show_stage_manager,
@@ -43,7 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use tensolyth_cad::{
     append_tunnel_stages, export_dxf, import_dxf, nearest_node, populate_missing_structure_specs,
-    transfer_model, Drawing, ElementShape, MeshGrading, PlacedTunnel,
+    transfer_model, Drawing, ElementShape, MeshGrading, PlacedTunnel, SnapKind,
 };
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
 use tensolyth_fem::nonlinear::SolveProgress;
@@ -111,6 +113,7 @@ struct TensoLythApp {
     cad: CadState,
     assign: AssignState,
     history: History,
+    project: ProjectFile,
     /// The drawing as of the last frame, for noticing edits.
     seen_drawing: Drawing,
     mesh_outdated: bool,
@@ -159,6 +162,7 @@ impl Default for TensoLythApp {
             cad: CadState::default(),
             assign: AssignState::default(),
             history,
+            project: ProjectFile::default(),
             seen_drawing: drawing.clone(),
             mesh_outdated: false,
             mesh_from_drawing: true,
@@ -235,6 +239,9 @@ impl TensoLythApp {
             self.mesh_from_drawing,
         );
         self.assign.stop();
+        self.cad.draft_pts.clear();
+        self.cad.drag = None;
+        self.cad.selected = None;
     }
 
     fn undo(&mut self) {
@@ -256,6 +263,8 @@ impl TensoLythApp {
         self.model = document.model;
         self.mesh_outdated = document.mesh_outdated;
         self.mesh_from_drawing = document.mesh_from_drawing;
+        self.cad.drag = None;
+        self.cad.selected = None;
         self.post_cache.clear_all();
         self.invalidate_results();
     }
@@ -376,6 +385,41 @@ impl TensoLythApp {
         self.invalidate_results();
     }
 
+    fn import_dxf_from(&mut self, path: &std::path::Path) {
+        let import = match import_dxf(path, 1.0) {
+            Ok(import) => import,
+            Err(e) => {
+                self.status_text = format!("DXF import failed: {e}");
+                return;
+            }
+        };
+        self.drawing = import.drawing;
+        self.cad.draft_pts.clear();
+        self.cad.drag = None;
+        self.cad.selected = None;
+        self.mode = WorkspaceMode::Cad;
+        self.need_fit = true;
+        let mut notes = import.notes;
+        if !import.water.is_empty() {
+            let set = match self.model {
+                Some(ref mut m) => {
+                    set_piezo_line(&mut m.stages, import.water, 0, Scope::Onward)
+                        .map_err(|e| e.to_string())
+                }
+                None => Err("there is no model for it yet".into()),
+            };
+            match set {
+                Ok(()) => self.invalidate_results(),
+                Err(e) => notes.push(format!("piezometric line left out: {e}")),
+            }
+        }
+        self.status_text = format!("Imported DXF {}", path.display());
+        if !notes.is_empty() {
+            self.status_text += &format!(" ({} notes below)", notes.len());
+        }
+        self.solve_log.extend(notes.into_iter().map(|n| format!("DXF: {n}")));
+    }
+
     /// Finish the polygon or line being drawn.
     fn finish_draft(&mut self) {
         if self.cad.tool != CadTool::DrawPiezoLine {
@@ -478,6 +522,7 @@ impl TensoLythApp {
     fn invalidate_results(&mut self) {
         self.result = None;
         self.srf_result = None;
+        self.project.unsaved_results = false;
         self.results_win.queried_node = None;
         self.post_cache.clear_results();
     }
@@ -649,6 +694,7 @@ impl TensoLythApp {
                                 self.status_text = format!("Solved {} stage(s).", r.stages.len());
                                 self.solve_log.push(self.status_text.clone());
                                 self.result = Some(r);
+                                self.project.unsaved_results = true;
                                 self.mode = WorkspaceMode::MeshAndResults;
                                 self.active_step = WorkflowStep::Results;
                             }
@@ -668,6 +714,7 @@ impl TensoLythApp {
                                 );
                                 self.solve_log.push(self.status_text.clone());
                                 self.srf_result = Some(srf);
+                                self.project.unsaved_results = true;
                             }
                             Err(e) => {
                                 self.status_text = format!("SRF error: {e}");
@@ -799,8 +846,31 @@ impl TensoLythApp {
     fn show(&mut self, ctx: &egui::Context) {
         self.poll_worker();
 
-        // Keyboard shortcuts (Ctrl+Z Undo, Ctrl+Y Redo, Esc cancel active CAD draft).
-        if !self.solving && !ctx.wants_keyboard_input() {
+        self.watch_closing(ctx);
+        let asking = self.project.asking.is_some();
+        if !asking {
+            let (save, save_as) = ctx.input(|i| {
+                let save = i.modifiers.command && i.key_pressed(egui::Key::S);
+                (save && !i.modifiers.shift, save && i.modifiers.shift)
+            });
+            if save {
+                self.save();
+            } else if save_as {
+                self.save_as();
+            }
+            self.catch_typing(ctx);
+        }
+
+        // Keyboard shortcuts (Ctrl+Z Undo, Ctrl+Y Redo, Esc cancel, Enter finish, Delete).
+        if !self.solving && !asking && !ctx.wants_keyboard_input() {
+            let (finish, delete) = ctx.input(|i| {
+                (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Delete))
+            });
+            if finish && !self.cad.draft_pts.is_empty() {
+                self.finish_draft();
+            } else if delete {
+                self.delete_selected();
+            }
             let (do_undo, do_redo, do_esc) = ctx.input(|i| {
                 (
                     i.modifiers.command && i.key_pressed(egui::Key::Z) && !i.modifiers.shift,
@@ -813,8 +883,14 @@ impl TensoLythApp {
                 self.undo();
             } else if do_redo {
                 self.redo();
+            } else if do_esc && !self.cad.cli_input.is_empty() {
+                // The first Esc only drops the command being typed.
+                self.cad.cli_input.clear();
+                self.cad.cli_error.clear();
             } else if do_esc {
                 self.cad.draft_pts.clear();
+                self.cad.cli_error.clear();
+                self.stop_editing();
                 self.assign.stop();
                 self.results_win.picking_query_line = false;
                 self.results_win.query_pick_first = None;
@@ -830,98 +906,28 @@ impl TensoLythApp {
                         .clicked()
                     {
                         ui.close_menu();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("TensoLyth", &["tlproj", "json"])
-                            .pick_file()
-                        {
-                            let loaded = if path.extension().and_then(|e| e.to_str()) == Some("tlproj") {
-                                load_project_bundle(&path)
-                            } else {
-                                load_model_json(&path).map(|m| ProjectBundle {
-                                    schema_version: TLPROJ_SCHEMA_VERSION,
-                                    drawing: None,
-                                    model: Some(m),
-                                    result: None,
-                                    srf_result: None,
-                                })
-                            };
-                            match loaded {
-                                Ok(bundle) => {
-                                    self.post_cache.clear_all();
-                                    self.mesh_from_drawing = bundle.drawing.is_some();
-                                    if let Some(d) = bundle.drawing {
-                                        self.drawing = d;
-                                    }
-                                    self.mesh_outdated = bundle.model.is_none();
-                                    self.model = bundle.model;
-                                    self.result = bundle.result;
-                                    self.srf_result = bundle.srf_result;
-                                    self.selected_stage = self
-                                        .result
-                                        .as_ref()
-                                        .map(|x| x.stages.len().saturating_sub(1))
-                                        .unwrap_or(0);
-                                    self.mode = if self.model.is_some() {
-                                        WorkspaceMode::MeshAndResults
-                                    } else {
-                                        WorkspaceMode::Cad
-                                    };
-                                    self.need_fit = true;
-                                    self.restart_history();
-                                    self.status_text = format!("Opened {}", path.display());
-                                }
-                                Err(e) => self.status_text = format!("Open failed: {e}"),
-                            }
-                        }
+                        self.leave(ctx, Leave::Open);
                     }
-                    let can_save_proj = !self.solving
-                        && (!self.drawing.regions.is_empty() || self.model.is_some());
+                    let can_save = !self.drawing.regions.is_empty() || self.model.is_some();
+                    let save = egui::Button::new("Save").shortcut_text("Ctrl+S");
+                    if ui.add_enabled(can_save, save).clicked() {
+                        ui.close_menu();
+                        self.save();
+                    }
+                    let save_as = egui::Button::new("Save As...").shortcut_text("Ctrl+Shift+S");
+                    if ui.add_enabled(can_save, save_as).clicked() {
+                        ui.close_menu();
+                        self.save_as();
+                    }
+                    ui.separator();
                     if ui
-                        .add_enabled(can_save_proj, egui::Button::new("Save Project (.tlproj)..."))
+                        .add_enabled(!self.solving, egui::Button::new("Import DXF..."))
                         .clicked()
                     {
                         ui.close_menu();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("TensoLyth Project", &["tlproj"])
-                            .save_file()
-                        {
-                            let bundle = ProjectBundle {
-                                schema_version: TLPROJ_SCHEMA_VERSION,
-                                drawing: Some(self.drawing.clone()),
-                                model: self.model.clone(),
-                                result: if self.mesh_outdated {
-                                    None
-                                } else {
-                                    self.result.clone()
-                                },
-                                srf_result: if self.mesh_outdated {
-                                    None
-                                } else {
-                                    self.srf_result.clone()
-                                },
-                            };
-                            match save_project_bundle(&path, &bundle) {
-                                Ok(()) => self.status_text = format!("Saved {}", path.display()),
-                                Err(e) => self.status_text = format!("Save failed: {e}"),
-                            }
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Import DXF...").clicked() {
-                        ui.close_menu();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("DXF", &["dxf"])
-                            .pick_file()
-                        {
-                            match import_dxf(&path, 1.0) {
-                                Ok(d) => {
-                                    self.drawing = d;
-                                    self.mode = WorkspaceMode::Cad;
-                                    self.need_fit = true;
-                                    self.status_text = format!("Imported DXF {}", path.display());
-                                }
-                                Err(e) => self.status_text = format!("DXF import failed: {e}"),
-                            }
+                        let dialog = rfd::FileDialog::new().add_filter("DXF", &["dxf"]);
+                        if let Some(path) = dialog.pick_file() {
+                            self.import_dxf_from(&path);
                         }
                     }
                     if ui.button("Export DXF...").clicked() {
@@ -930,7 +936,9 @@ impl TensoLythApp {
                             .add_filter("DXF", &["dxf"])
                             .save_file()
                         {
-                            match export_dxf(&path, &self.drawing) {
+                            let model = self.model.as_ref().filter(|_| self.mesh_from_drawing);
+                            let model = model.map(|m| (m, self.selected_stage));
+                            match export_dxf(&path, &self.drawing, model) {
                                 Ok(()) => self.status_text = format!("Exported DXF {}", path.display()),
                                 Err(e) => self.status_text = format!("DXF export failed: {e}"),
                             }
@@ -999,30 +1007,14 @@ impl TensoLythApp {
                 });
 
                 ui.menu_button("Examples", |ui| {
-                    for ex in tensolyth_examples::EXAMPLES {
+                    for (i, ex) in tensolyth_examples::EXAMPLES.iter().enumerate() {
                         if ui
                             .add_enabled(!self.solving, egui::Button::new(ex.title))
                             .on_hover_text(ex.description)
                             .clicked()
                         {
                             ui.close_menu();
-                            match (ex.build)() {
-                                Ok(m) => {
-                                    self.post_cache.clear_all();
-                                    self.model = Some(m);
-                                    self.invalidate_results();
-                                    self.mesh_outdated = false;
-                                    self.mesh_from_drawing = false;
-                                    self.selected_stage = 0;
-                                    self.mode = WorkspaceMode::MeshAndResults;
-                                    self.active_step = WorkflowStep::Solve;
-                                    self.need_fit = true;
-                                    self.restart_history();
-                                    self.status_text = format!("Loaded: {}", ex.title);
-                                    self.solve_log.push(self.status_text.clone());
-                                }
-                                Err(e) => self.status_text = format!("Example error: {e}"),
-                            }
+                            self.leave(ctx, Leave::Example(i));
                         }
                     }
                 });
@@ -1234,6 +1226,8 @@ impl TensoLythApp {
                         let active = self.cad.tool == tool && self.assign.tool.is_none();
                         if ui.selectable_label(active, tool.label()).clicked() {
                             self.cad.tool = tool;
+                            self.cad.draft_pts.clear();
+                            self.cad.cli_error.clear();
                             self.assign.stop();
                         }
                     }
@@ -1282,22 +1276,6 @@ impl TensoLythApp {
                             ui.add(egui::DragValue::new(&mut self.cad.ref_zone_radius).prefix("R: "));
                             ui.add(egui::DragValue::new(&mut self.cad.ref_zone_h).prefix("h: "));
                         });
-                    }
-                    ui.separator();
-                    ui.label("CLI Coord (x,y | @dx,dy | @L<deg):");
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.cad.cli_input)
-                                .desired_width(170.0),
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            || ui.button("Go").clicked()
-                        {
-                            self.cad.submit_cli(&mut self.drawing);
-                        }
-                    });
-                    if !self.cad.cli_error.is_empty() {
-                        ui.colored_label(egui::Color32::LIGHT_RED, &self.cad.cli_error);
                     }
                     ui.separator();
                     ui.add(
@@ -1383,6 +1361,8 @@ impl TensoLythApp {
                                 if let Ok(txt) = std::fs::read_to_string(&path) {
                                     if let Ok(d) = serde_json::from_str::<Drawing>(&txt) {
                                         self.drawing = d;
+                                        self.cad.draft_pts.clear();
+                                        self.cad.selected = None;
                                         self.need_fit = true;
                                         self.status_text = format!("Loaded CAD {}", path.display());
                                     }
@@ -1393,6 +1373,10 @@ impl TensoLythApp {
                     ui.separator();
                     ui.strong("Model Explorer");
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        let count = |d: &Drawing| {
+                            [d.regions.len(), d.lines.len(), d.bolts.len(), d.refinement_zones.len()]
+                        };
+                        let before = count(&self.drawing);
                         let mut del_r = None;
                         for (i, r) in self.drawing.regions.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
@@ -1454,6 +1438,10 @@ impl TensoLythApp {
                         }
                         if let Some(i) = del_z {
                             self.drawing.refinement_zones.remove(i);
+                        }
+                        // The selection goes by index.
+                        if count(&self.drawing) != before {
+                            self.cad.selected = None;
                         }
                     });
                 } else {
@@ -1528,11 +1516,26 @@ impl TensoLythApp {
         // Status Bar + Drafting Aids + Log.
         egui::TopBottomPanel::bottom("status_bar")
             .resizable(true)
-            .default_height(88.0)
+            .default_height(108.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(&self.status_text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("...", |ui| {
+                            for kind in SnapKind::ALL {
+                                let modes = &mut self.cad.snap_modes;
+                                let mut on = modes.contains(&kind);
+                                if ui.checkbox(&mut on, kind.label()).changed() {
+                                    if on {
+                                        modes.push(kind);
+                                    } else {
+                                        modes.retain(|&k| k != kind);
+                                    }
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("What OSNAP snaps to");
                         ui.toggle_value(&mut self.cad.osnap, "OSNAP");
                         ui.toggle_value(&mut self.cad.ortho, "ORTHO");
                         ui.toggle_value(&mut self.cad.snap, "SNAP");
@@ -1545,6 +1548,9 @@ impl TensoLythApp {
                         );
                     });
                 });
+                if self.mode == WorkspaceMode::Cad {
+                    ui.horizontal(|ui| self.show_command_line(ui));
+                }
                 egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                     for line in &self.solve_log {
                         ui.monospace(line);
@@ -1570,6 +1576,7 @@ impl TensoLythApp {
             if assigning {
                 self.assign_on_canvas(rect, &response);
             }
+            self.edit_on_canvas(rect, &response);
             if response.secondary_clicked() {
                 let at = response.interact_pointer_pos();
                 let at = at.filter(|_| !drafting && !self.solving);
@@ -1594,7 +1601,7 @@ impl TensoLythApp {
                     && !assigning
                     && (self.mode == WorkspaceMode::MeshAndResults
                         || (self.cad.tool == CadTool::SelectDrag
-                            && self.cad.dragging_vertex.is_none())));
+                            && self.cad.drag.is_none())));
             if pan_drag {
                 let delta = response.drag_delta();
                 self.view_center[0] -= (delta.x as f64) / self.view_scale;
@@ -1651,52 +1658,12 @@ impl TensoLythApp {
             if self.mode == WorkspaceMode::Cad {
                 // Interactive CAD mouse actions.
                 let pointer = response.interact_pointer_pos();
-                if let Some(pos) = pointer.filter(|_| !assigning && !self.solving) {
+                let drafts = self.cad.tool != CadTool::SelectDrag && !assigning && !self.solving;
+                if let Some(pos) = pointer.filter(|_| drafts) {
                     let raw = self.screen_to_world(rect, pos);
-                    let snapped = self.cad.snap_point(raw, &self.drawing, self.view_scale);
-                    if self.cad.tool == CadTool::SelectDrag {
-                        if response.drag_started_by(egui::PointerButton::Primary) {
-                            let tol = 10.0 / self.view_scale.max(1e-3);
-                            let near = |v: &[f64; 2]| (v[0] - raw[0]).hypot(v[1] - raw[1]) <= tol;
-                            let mut hit = None;
-                            for (region, r) in self.drawing.regions.iter().enumerate() {
-                                if let Some(vertex) = r.vertices.iter().position(near) {
-                                    hit = Some(DraggedVertex::Region { region, vertex });
-                                    break;
-                                }
-                            }
-                            let stages = self.model.as_ref().map(|m| &m.stages);
-                            let stage = stages.and_then(|s| s.get(self.selected_stage));
-                            if let Some(WaterCondition::PiezoLine { polyline }) =
-                                stage.map(|s| &s.water)
-                            {
-                                let vertex = polyline.iter().position(near);
-                                hit = hit.or(vertex.map(DraggedVertex::Piezo));
-                            }
-                            self.cad.dragging_vertex = hit;
-                        } else if response.dragged_by(egui::PointerButton::Primary) {
-                            match self.cad.dragging_vertex {
-                                Some(DraggedVertex::Region { region, vertex }) => {
-                                    let region = self.drawing.regions.get_mut(region);
-                                    let vertices = region.map(|r| &mut r.vertices);
-                                    if let Some(v) = vertices.and_then(|v| v.get_mut(vertex)) {
-                                        *v = snapped;
-                                    }
-                                }
-                                Some(DraggedVertex::Piezo(vertex)) => {
-                                    if let Some(ref mut m) = self.model {
-                                        let at = self.selected_stage;
-                                        move_piezo_vertex(&mut m.stages, at, vertex, snapped);
-                                        self.invalidate_results();
-                                    }
-                                }
-                                None => {}
-                            }
-                        } else if response.drag_stopped() {
-                            self.cad.dragging_vertex = None;
-                        }
-                    } else if response.clicked_by(egui::PointerButton::Primary) {
-                        self.cad.push_point(snapped, &mut self.drawing);
+                    if response.clicked_by(egui::PointerButton::Primary) {
+                        let to = self.cad.snap(raw, &self.drawing, self.view_scale).at;
+                        self.cad.push_point(to, &mut self.drawing);
                     } else if response.clicked_by(egui::PointerButton::Secondary) && drafting {
                         self.finish_draft();
                     }
@@ -1780,18 +1747,16 @@ impl TensoLythApp {
                         .map(|&p| self.world_to_screen(rect, p))
                         .collect();
                     if let Some(hp) = response.hover_pos() {
-                        let s = self.cad.snap_point(
-                            self.screen_to_world(rect, hp),
-                            &self.drawing,
-                            self.view_scale,
-                        );
-                        pts.push(self.world_to_screen(rect, s));
+                        let raw = self.screen_to_world(rect, hp);
+                        let s = self.cad.snap(raw, &self.drawing, self.view_scale);
+                        pts.push(self.world_to_screen(rect, s.at));
                     }
                     painter.add(egui::Shape::line(
                         pts,
                         egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(255, 190, 80)),
                     ));
                 }
+                self.paint_editing(&painter, rect, response.hover_pos());
             } else if let Some(ref model) = self.model {
                 // Interactive Query Line picking on the Results canvas.
                 if assigning {
@@ -2163,6 +2128,9 @@ impl TensoLythApp {
         if !ctx.input(|i| i.pointer.any_down()) && !ctx.wants_keyboard_input() {
             self.track_history();
         }
+
+        self.show_unsaved_dialog(ctx);
+        self.update_title(ctx);
 
         // Populate lazy diagnostic caches only when the respective diagnostic windows are open.
         if self.results_win.show_mesh_quality && self.post_cache.quality.is_none() {

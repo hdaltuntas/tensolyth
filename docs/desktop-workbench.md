@@ -42,22 +42,36 @@ Pretension is the tendon force before the ground and the wall yield to it, so th
 
 - **Regions:** Pick a material, `Excavate`, or `Restore`, then click regions or drag a window around them. Materials apply to all stages, from this stage on, or to this stage only. Right-clicking a region offers the same without a tool.
 - **Edges and corners (CAD mode):** Click to pick, double-click to follow a chain up to the next junction or sharp turn, or drag a window. `Free`, `Fix X`, `Fix Y`, and `Fix XY` replace the restraint of exactly the picked pieces in every stage. Loads (`qn`, `qt`, and a factor) and seepage conditions are added to this stage or to this and later ones. A seepage condition replaces a piezometric line in those stages.
-- **Piezometric line:** Draw it with the drafting tool of that name, right-click to finish, and drag its vertices with `Select / Drag Vertex`. Later stages with the same line follow.
+- **Piezometric line:** Draw it with the drafting tool of that name, right-click to finish, and drag its vertices with `Select / Edit`. Later stages with the same line follow.
 
 Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager lists loads and seepage conditions for editing and deleting.
+
+### Editing on the Canvas
+
+`Select / Edit` selects, drags, and deletes objects.
+
+- **Select:** Click an outline. Clicking the same place again goes on to the next object there, so a wall on the edge of a pit and the pit itself can both be reached.
+- **Drag:** Vertices, bolt ends, and the center or rim of refinement zones. A region vertex takes along whatever is attached to the boundary: vertices of other regions and lines at the same place, and vertices, bolt heads, and point loads on the edges that move. These keep their position along the edge. A vertex of a selected line takes other lines and bolt heads along but leaves the regions as they are.
+- A polygon cannot be drawn or dragged so that its edges cross, and a tieback cannot become shorter than its grout.
+- **Delete:** `Delete` removes the selected object, or the selected vertex of a line. `Esc` gives up a drag.
+
+### Saving
+
+`Save` (`Ctrl+S`) writes to the file of the project and `Save As` (`Ctrl+Shift+S`) to another one. A `*` in the title bar marks unsaved work, including new results. Closing the window, opening a project, or loading an example asks first. Undoing back to the saved state removes the `*`.
 
 ## 2. Viewport Controls & CAD Shortcuts
 
 - **Camera Navigation:**
-  - **Pan:** Middle-mouse drag (or primary drag on background in `Select / Drag` and `Mesh & Results` modes).
+  - **Pan:** Middle-mouse drag (or primary drag on background in `Select / Edit` and `Mesh & Results` modes).
   - **Zoom-to-Cursor:** Mouse scroll wheel scales smoothly around the world coordinate under the cursor.
   - **Fit View:** Toolbar `Fit View` button reframes active CAD or mesh extents.
 - **Drafting Aids & Keyboard Shortcuts:**
-  - `OSNAP` (12 px vertex snap), `ORTHO` (horizontal/vertical lock), `SNAP` (grid increment snap), and `GRID` overlay toggles in the bottom status bar.
+  - `OSNAP`, `ORTHO` (horizontal/vertical lock), `SNAP` (grid increment snap), and `GRID` overlay toggles in the bottom status bar.
+  - `OSNAP` reaches 12 px and marks what it found: square for an endpoint, triangle for a midpoint, cross for an intersection, right angle for a perpendicular from the last point, and hourglass for the nearest point on an edge. With `SNAP` on, points on an edge go to where it crosses the grid. The `...` button chooses the kinds.
   - `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`): Undo and redo of drawing and model edits in one order (up to 100 steps). Meshing is not a step; undoing past it brings the earlier mesh back.
-  - `Esc`: Cancel active multi-point CAD drafting or Query Line picking.
-  - **Right-click** (or `Finish` button): Close/finalize the active polygon or polyline.
-  - **CLI Coordinate Box:** Supports `"x,y"`, `"@dx,dy"`, and `"@L<angle_deg"`.
+  - `Esc`: Drop the command being typed, then cancel drafting, dragging, or Query Line picking.
+  - **Right-click**, `Enter`, or the `Finish` button: Finish the active polygon or polyline. Clicking its first point closes a polygon.
+  - **Command Line** (bottom right in CAD mode): Just start typing. It takes `x,y`, `@dx,dy`, and `@L<angle_deg` for the next point, `u` to take back the last one, and `c` or `close` to close the shape.
 
 ## 3. Cached 60 FPS Post-Processing & Interpret Tools
 

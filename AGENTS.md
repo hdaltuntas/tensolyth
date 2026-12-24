@@ -6,12 +6,13 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (24 Aralık 2026)
 
-- **Tamamlanan:** P0 ile P1.1, P1.2, P1.3 ve P1.4. **Sıradaki iş: P1.5** (yakalama modları, tuvalde düzenleme, kayıt akışı, DXF).
-- **Doğrulama:** `cargo check` uyarısız, 108 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0 ve P1'in tamamı (P1.1–P1.5). **Sıradaki iş: P2.1** (yumuşak kontur çizimi, renk haritaları, ölçek kilidi).
+- **Doğrulama:** `cargo check` uyarısız, 130 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
-- Bölge köşesi sürüklenince üzerindeki kaplama, kazık ve eklem çizgileri birlikte taşınmıyor (P1.5'te çözülecek).
+- `Delete` çizgilerden tek köşe silebilir, bölgelerden silemez: kenar adları sıra numarasına bağlı olduğundan mesnet ve yükler başka kenara kayardı. Bölge seçiliyken `Delete` bölgeyi siler.
+- DXF nesne adlarını taşımaz (bulon grupları ve arayüz halkaları hariç) ve blokları (`INSERT`) okumaz. Koordinatlar metre sayılır; dosyanın birimi farklıysa günlükte uyarı çıkar.
 - Enjeksiyonlu bulon veya ankraj kökü bir eklemi ya da arayüzlü duvarı kesiyorsa ağ üretimi nedenini söyleyip duruyor.
 - Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
@@ -23,6 +24,7 @@ Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 - İki taraflı arayüzlü duvarlar ve `Reset disp` kullanan aşamalar.
 - Kürlenen püskürtme beton ve kohezyonlu `Goodman` arayüzleri.
 - Duvarsız arayüz içeren sızma modelleri ve birden fazla poligondan oluşan CAD modelleri.
+- Çizim değiştirilip yeniden ağlanmadan kaydedilmiş eski `.tlproj` dosyaları: ağın eski olduğu dosyada yazmıyordu, açınca ağ günceldi sanılıyordu. Yeni dosyalar bunu saklıyor.
 
 ---
 
@@ -37,7 +39,7 @@ Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 | **L2** | `crates/tensolyth-mesh` | Yapısal ve yapısal olmayan (`spade` CDT) ağ üretimi, kesişim bölme, `DistanceSize`, `add_beams`, `add_bar`, `add_embedded_bonded_bar`, `add_unbonded_tendon`, `insert_interface`, `mesh_quality`, düzlemsel çizge ve yüz çıkarımı (`planar.rs`), kaya eklemleri (`joints.rs`), üçgenden dörtgene dönüşüm (`quads.rs`) |
 | **L3** | `crates/tensolyth-fem` | Eleman kinematiği (`T3`, `T6`, B-bar `Q4`, `Q8`), elasto-plastik bünye modelleri, `faer` + Ruiz ölçeklemeli paralel seyrek LU (`linsolve.rs`), `rayon` paralel Gauss integrasyonu, aşamalı sızma (`seepage.rs`), statik/SRF çözücü |
 | **L4** | `crates/tensolyth-post` | Zienkiewicz-Zhu `spr_stress`, asal gerilmeler, `line_profile`, `gravity_equilibrium_budget`, `compute_contact_resultants`, `beam_force_profile` |
-| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), DXF içe/dışa aktarım |
+| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), nesne yakalama (`snap.rs`), seçme/sürükleme/silme (`edit.rs`), katmanlı DXF içe/dışa aktarım (`dxf_exchange.rs`) |
 | **L5b** | `crates/tensolyth-io` | `.tlproj` ZIP paketi (`ProjectBundle`: `manifest.json`, `drawing.json`, `model.json`, `results.json`, `srf.json`), VTU, CSV ve HTML rapor çıktıları |
 | **L6** | `crates/tensolyth-examples` | Analitik ve geoteknik doğrulama modelleri (Prandtl, Kirsch, Dupuit, Bishop şevi, RS2 B5 ankrajlı palplanş, NATM tünel) |
 | **L6** | `crates/tensolyth-cli` | Başsız (headless) toplu çözüm, SRF ve benchmark komut satırı aracı (`tensolyth-cli`) |
@@ -163,18 +165,18 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - **Ağ ve Sızma Ayarları:** Eleman tipi seçimi (`T3`, `T6`, `Q4`, `Q8`), kazı/yapı çevresi mesafeye bağlı kademeli ağ yoğunlaştırma (`DistanceSize`), van Genuchten doymamış akış parametreleri (`alpha`, `n`, `k_rel_min`) ve `GaussOrder` seçimi.
 
 ### P1.5 CAD Hassasiyeti, Gelişmiş OSNAP, Ortak Undo/Redo ve DXF Genişletmesi
-*Hedef dosyalar:* `crates/tensolyth-gui/src/cad_tools.rs`, `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-cad/src/lib.rs`
+*Dosyalar:* `crates/tensolyth-cad/src/snap.rs`, `edit.rs`, `dxf_exchange.rs`; `crates/tensolyth-gui/src/canvas_edit.rs`, `project_file.rs`, `cad_tools.rs`
 
-- [ ] **Gelişmiş Yakalama (OSNAP) Modları ve Görsel İpuçları:**
+- [x] **Gelişmiş Yakalama (OSNAP) Modları ve Görsel İpuçları:**
   - Yalnızca köşe yakalayan mevcut `snap_point` fonksiyonuna **Kenar Üzeri (Nearest Edge)**, **Orta Nokta (Midpoint)**, **Kesişim (Intersection)**, **Diklik (Perpendicular)**, bulon uç noktaları ve aktif çizimin başlangıç noktası (`draft_pts[0]`) yakalamalarını ekle.
   - Yakalanan nokta tipine göre tuvalde görsel OSNAP sembolü (kare: uç, üçgen: orta nokta, çarpı: kesişim, kum saati: kenar üzeri) çiz.
-- [ ] **Kapsamlı Tuval Düzenleme ve Poligon Geçerliliği:**
+- [x] **Kapsamlı Tuval Düzenleme ve Poligon Geçerliliği:**
   - `SelectDrag` modunda yalnızca poligon köşelerini değil; `CadLine` (kaplama/kazık/bölme çizgisi) köşelerini, `CadBolt` baş/uç noktalarını ve `RefinementZone` dikdörtgenlerini de seçme, sürükleme ve `Delete` tuşuyla silme desteği ekle.
   - Köşe sürükleme sırasında poligon kenarlarının birbirini kesmesini (self-intersection) engelle.
-- [ ] **Kalıcı Komut Satırı, Birleşik Undo/Redo ve Proje Kayıt Akışı:**
+- [x] **Kalıcı Komut Satırı, Birleşik Undo/Redo ve Proje Kayıt Akışı:**
   - Sağ altta odak kaybetmeyen RS2 tarzı koordinat/komut giriş satırı (`x,y`, `@dx,dy`, `u` son noktayı geri al, `c` veya `close` poligonu kapat).
   - (Tamamlandı: `Drawing` ve `Model` değişikliklerini birlikte kapsayan `Undo` / `Redo`, `crates/tensolyth-gui/src/history.rs`.) Pencere başlığında kaydedilmemiş değişiklik (`*`) göstergesi, `Save` (`Ctrl+S`) / `Save As` (`Ctrl+Shift+S`) ayrımı ve kapatırken kaydetme uyarısı.
-- [ ] **Genişletilmiş DXF İçe ve Dışa Aktarım:**
+- [x] **Genişletilmiş DXF İçe ve Dışa Aktarım:**
   - `import_dxf` içine klasik `POLYLINE`, `ARC`, `CIRCLE`, `SPLINE` varlıkları ile `LwPolylineVertex.bulge` yay ayrıklaştırmasını ekle.
   - DXF katman isimlerine göre (`EXTERNAL`, `MATERIAL`, `EXCAVATION`, `LINER`, `PILE`, `BOLT`, `JOINT`, `WATER`) varlıkları otomatik olarak ilgili CAD nesne tipine dönüştür ve `export_dxf` çıktısında aynı katman yapısını koru.
 
@@ -294,7 +296,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 *Hedef dosyalar:* `crates/*/src/**`, `crates/tensolyth-examples/src/lib.rs`, `.github/workflows/ci.yml`
 
 - [ ] **Tüm Crate'lerde Birim Test Kapsamı:**
-  - `tensolyth-mesh`, `tensolyth-cad`, `tensolyth-fem` ve `tensolyth-gui` testli. `tensolyth-core`, `tensolyth-model`, `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerine modül içi birim testleri, `tensolyth-cad` içine de DXF testleri ekle.
+  - `tensolyth-mesh`, `tensolyth-cad`, `tensolyth-fem` ve `tensolyth-gui` testli. `tensolyth-core`, `tensolyth-model`, `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerine modül içi birim testleri ekle.
 - [ ] **Örnek Modeller ve Kantitatif Benchmark Kontrolleri:**
   - `tensolyth-examples/src/lib.rs` içinde `plaxis_dupuit_seepage` örneğine mansap `seepage_faces` tanımını, `rs2_intro_tunnel_trench` örneğine yüzey sürşarj aşamasını ve `rs2_b5_embedded_tieback` palplanş duvarına zemin-duvar `Goodman` arayüzlerini ekle; ayrıca `HoekBrown`, `ModifiedCamClay`, çok katmanlı `K0Field` ve psödo-statik deprem örnekleri oluştur.
   - `tensolyth-cli benchmark` komutuna yalnızca çözümün bitmesini değil, analitik/referans hedef aralıklara uygunluğu (kantitatif tolerans doğrulaması) ve çalışma süresi raporlamasını ekle.

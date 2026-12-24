@@ -2,9 +2,10 @@
 //! mouse-click polygon/line/pile/bolt/refinement-zone drawing, vertex dragging,
 //! NATM Tunnel Designer, and Composite Lining Designer).
 
+use crate::canvas_edit::{Drag, Selection};
 use tensolyth_cad::{
-    bond_tag, default_bolt_spec, parse_cli_coord, BoltKind, CadLineKind, Drawing, LiningSystem,
-    PlacedTunnel, TunnelLayout, TunnelSection, TunnelShape,
+    bond_tag, default_bolt_spec, is_simple_polygon, parse_cli_coord, BoltKind, CadLineKind, Drawing,
+    LiningSystem, PlacedTunnel, SnapKind, SnapQuery, TunnelLayout, TunnelSection, TunnelShape,
 };
 use tensolyth_core::Result;
 use tensolyth_model::{BoltSpec, LinerSpec};
@@ -123,18 +124,17 @@ pub enum WallSides {
     Right,
 }
 
-/// Vertex being dragged with the select tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DraggedVertex {
-    Region { region: usize, vertex: usize },
-    /// Vertex of the selected stage's piezometric line.
-    Piezo(usize),
+/// Where a click acts, and the object snap that moved it there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Snapped {
+    pub at: [f64; 2],
+    pub kind: Option<SnapKind>,
 }
 
 impl CadTool {
     pub fn label(self) -> &'static str {
         match self {
-            Self::SelectDrag => "Select / Drag Vertex",
+            Self::SelectDrag => "Select / Edit",
             Self::DrawPolygon => "Polygon Region",
             Self::DrawVoid => "Void / Hole",
             Self::DrawLiner => "Liner / Beam",
@@ -156,11 +156,13 @@ pub struct CadState {
     pub snap: bool,
     pub ortho: bool,
     pub osnap: bool,
+    pub snap_modes: Vec<SnapKind>,
     pub grid_step: f64,
     pub draft_pts: Vec<[f64; 2]>,
     pub cli_input: String,
     pub cli_error: String,
-    pub dragging_vertex: Option<DraggedVertex>,
+    pub selected: Option<Selection>,
+    pub drag: Option<Drag>,
 
     // Tunnel & Lining Designer dialogs.
     pub show_tunnel_designer: bool,
@@ -207,11 +209,13 @@ impl Default for CadState {
             snap: true,
             ortho: false,
             osnap: true,
+            snap_modes: SnapKind::ALL.to_vec(),
             grid_step: 1.0,
             draft_pts: Vec::new(),
             cli_input: String::new(),
             cli_error: String::new(),
-            dragging_vertex: None,
+            selected: None,
+            drag: None,
             show_tunnel_designer: false,
             tunnel_cfg: TunnelSection::default(),
             tunnel_as_excavation: true,
@@ -242,48 +246,72 @@ impl Default for CadState {
 }
 
 impl CadState {
-    /// Apply OSNAP (existing vertices), ORTHO, and GRID SNAP to a raw world point.
-    pub fn snap_point(&self, raw: [f64; 2], drawing: &Drawing, view_scale: f64) -> [f64; 2] {
-        let mut p = raw;
-        if self.osnap {
-            let tol = 12.0 / view_scale.max(1e-3);
-            let mut best = tol * tol;
-            for r in &drawing.regions {
-                for &v in &r.vertices {
-                    let d2 = (v[0] - raw[0]).powi(2) + (v[1] - raw[1]).powi(2);
-                    if d2 < best {
-                        best = d2;
-                        p = v;
-                    }
+    /// Apply OSNAP, ORTHO, and GRID SNAP to the next point of what is being drawn.
+    pub fn snap(&self, raw: [f64; 2], drawing: &Drawing, view_scale: f64) -> Snapped {
+        let is_polygon = matches!(self.tool, CadTool::DrawPolygon | CadTool::DrawVoid);
+        let start = self.draft_pts.first().filter(|_| is_polygon && self.draft_pts.len() >= 3);
+        self.snap_with(raw, drawing, view_scale, |q| SnapQuery {
+            from: self.draft_pts.last().copied(),
+            start: start.copied(),
+            ..q
+        })
+    }
+
+    /// The same for a point being dragged away from `from`.
+    pub fn snap_dragged(
+        &self,
+        raw: [f64; 2],
+        drawing: &Drawing,
+        view_scale: f64,
+        from: Option<[f64; 2]>,
+    ) -> Snapped {
+        self.snap_with(raw, drawing, view_scale, |q| SnapQuery { dragged: from, ..q })
+    }
+
+    fn snap_with<'a>(
+        &'a self,
+        raw: [f64; 2],
+        drawing: &Drawing,
+        view_scale: f64,
+        complete: impl FnOnce(SnapQuery<'a>) -> SnapQuery<'a>,
+    ) -> Snapped {
+        let query = complete(SnapQuery {
+            at: raw,
+            tolerance: 12.0 / view_scale.max(1e-3),
+            modes: if self.osnap { &self.snap_modes } else { &[] },
+            from: None,
+            start: None,
+            dragged: None,
+        });
+        if let Some(s) = drawing.snap_to_point(&query) {
+            return Snapped {
+                at: s.at,
+                kind: Some(s.kind),
+            };
+        }
+        let mut at = raw;
+        let mut fixed = None;
+        if let Some(base) = query.from.or(query.dragged).filter(|_| self.ortho) {
+            let level = (at[0] - base[0]).abs() >= (at[1] - base[1]).abs();
+            let k = usize::from(level);
+            at[k] = base[k];
+            fixed = Some((k, base[k]));
+        }
+        let grid = Some(self.grid_step).filter(|&step| self.snap && step > 0.0);
+        if let Some(s) = drawing.snap_to_edge(&SnapQuery { at, ..query }, grid, fixed) {
+            return Snapped {
+                at: s.at,
+                kind: Some(s.kind),
+            };
+        }
+        if let Some(step) = grid {
+            for k in 0..2 {
+                if fixed.is_none_or(|(axis, _)| axis != k) {
+                    at[k] = (at[k] / step).round() * step;
                 }
             }
-            for l in &drawing.lines {
-                for &v in &l.vertices {
-                    let d2 = (v[0] - raw[0]).powi(2) + (v[1] - raw[1]).powi(2);
-                    if d2 < best {
-                        best = d2;
-                        p = v;
-                    }
-                }
-            }
-            if best < tol * tol {
-                return p;
-            }
         }
-        if self.ortho {
-            if let Some(&last) = self.draft_pts.last() {
-                if (p[0] - last[0]).abs() >= (p[1] - last[1]).abs() {
-                    p[1] = last[1];
-                } else {
-                    p[0] = last[0];
-                }
-            }
-        }
-        if self.snap && self.grid_step > 0.0 {
-            p[0] = (p[0] / self.grid_step).round() * self.grid_step;
-            p[1] = (p[1] / self.grid_step).round() * self.grid_step;
-        }
-        p
+        Snapped { at, kind: None }
     }
 
     /// Add bolts of the chosen type to the drawing. Returns `false` and reports why if they are not
@@ -459,16 +487,46 @@ impl CadState {
                 }
                 false
             }
+            CadTool::DrawPolygon | CadTool::DrawVoid
+                if self.draft_pts.len() >= 3 && self.draft_pts[0] == pt =>
+            {
+                self.finish_draft(drawing)
+            }
             _ => {
-                self.draft_pts.push(pt);
+                if self.draft_pts.last() != Some(&pt) {
+                    self.draft_pts.push(pt);
+                }
                 false
             }
         }
     }
 
+    /// Lead the draft back to where it began, for finishing it. Says why if that is not possible.
+    pub fn close_draft(&mut self) -> std::result::Result<(), &'static str> {
+        if self.tool == CadTool::DrawPiezoLine {
+            return Err("A piezometric line cannot be closed.");
+        }
+        if self.draft_pts.len() < 3 {
+            return Err("Closing a shape takes at least three points.");
+        }
+        if !matches!(self.tool, CadTool::DrawPolygon | CadTool::DrawVoid) {
+            self.draft_pts.push(self.draft_pts[0]);
+        }
+        Ok(())
+    }
+
     /// Finalize multi-point polygon or polyline entity. Returns `true` if committed.
     pub fn finish_draft(&mut self, drawing: &mut Drawing) -> bool {
         let pts = std::mem::take(&mut self.draft_pts);
+        let is_polygon = matches!(self.tool, CadTool::DrawPolygon | CadTool::DrawVoid);
+        if is_polygon && pts.len() >= 3 && !is_simple_polygon(&pts) {
+            self.draft_pts = pts;
+            self.cli_error = "The edges of a polygon must not cross or touch each other. Take \
+                              points back with u."
+                .into();
+            return false;
+        }
+        self.cli_error.clear();
         match self.tool {
             CadTool::DrawPolygon if pts.len() >= 3 => {
                 let id = drawing.next_region_id();
@@ -518,6 +576,10 @@ impl CadState {
 
     /// Handle CLI coordinate input (`x,y`, `@dx,dy`, `@L<angle`). Returns `true` if drawing changed.
     pub fn submit_cli(&mut self, drawing: &mut Drawing) -> bool {
+        if self.tool == CadTool::SelectDrag {
+            self.cli_error = "Choose a drafting tool to enter points.".into();
+            return false;
+        }
         let last = self.draft_pts.last().copied();
         match parse_cli_coord(&self.cli_input, last) {
             Ok(pt) => {

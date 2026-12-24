@@ -24,7 +24,7 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 - **Automatic PSLG / DCEL Planar Face Partitioning (done):** Intersect arbitrary *External*, *Material*, *Excavation*, *Stage*, and *Joint* boundaries into a half-edge planar graph that automatically extracts minimal closed regions (so split lines partition regions directly).
 - **Persistent Pre-Solve Stage Tabs & Live Canvas Styling (done):** Display bottom stage tabs in both CAD and Mesh views before solving, showing material fills, excavated voids, active supports, restraints, loads, and piezometric lines per stage.
 - **Direct Pick-on-Canvas Assignment (done):** Click/paint material and excavation assignments on regions, pick boundary segments on canvas for restraints/loads/seepage BCs, and draw piezometric lines.
-- **Advanced Snapping & DXF:** Add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
+- **Advanced Snapping & DXF (done):** Add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
 - **Multi-Bench NATM & Unified CAD Tiebacks (done):** Wire `TunnelSection::{parts, heading_level, invert_level}` to auto-generate top-heading/bench/invert regions + perimeter liners, and author `TENDON3 + BOND4` grouted tiebacks directly from CAD.
 
 ### Milestone P2 — RS2 Interpret Visualization & Reporting

@@ -9,6 +9,8 @@ struct Window {
     app: TensoLythApp,
     ctx: egui::Context,
     time: f64,
+    /// What the last frames asked of the window itself.
+    commands: Vec<egui::ViewportCommand>,
 }
 
 impl Window {
@@ -30,6 +32,7 @@ impl Window {
             app,
             ctx: egui::Context::default(),
             time: 0.0,
+            commands: Vec::new(),
         };
         w.frame(vec![]);
         w.frame(vec![]);
@@ -43,14 +46,59 @@ impl Window {
     fn frame_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         // Far enough apart that separate clicks are not a double click.
         self.time += 0.05;
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1340.0, 840.0))),
-            time: Some(self.time),
+        self.run(egui::RawInput {
             events,
             modifiers,
             ..Default::default()
+        });
+    }
+
+    fn run(&mut self, input: egui::RawInput) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1340.0, 840.0))),
+            time: Some(self.time),
+            ..input
         };
-        let _ = self.ctx.run(input, |ctx| self.app.show(ctx));
+        let output = self.ctx.run(input, |ctx| self.app.show(ctx));
+        let windows = output.viewport_output.into_values();
+        self.commands.extend(windows.flat_map(|w| w.commands));
+    }
+
+    /// Click the close button of the window. Returns whether it would close.
+    fn close(&mut self) -> bool {
+        self.commands.clear();
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.events.push(egui::ViewportEvent::Close);
+        self.run(input);
+        !self.commands.contains(&egui::ViewportCommand::CancelClose)
+    }
+
+    fn title(&self) -> &str {
+        let title = |c: &'_ egui::ViewportCommand| matches!(c, egui::ViewportCommand::Title(_));
+        match self.commands.iter().rfind(|c| title(c)) {
+            Some(egui::ViewportCommand::Title(t)) => t,
+            _ => "",
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.frame(vec![]);
+    }
+
+    /// Type a command without clicking anywhere first.
+    fn command(&mut self, text: &str) {
+        for c in text.chars() {
+            self.frame(vec![Event::Text(c.to_string())]);
+        }
+        self.key(Key::Enter);
     }
 
     fn screen(&self, p: [f64; 2]) -> Pos2 {
@@ -403,4 +451,221 @@ fn designed_tunnel_comes_with_supports_and_stages() {
     assert!(w.app.cad.insert_tunnel(&mut w.app.drawing).is_err());
     assert_eq!(w.app.drawing.regions.len(), 2);
     assert!(w.app.cad.new_liner_specs.is_empty());
+}
+
+#[test]
+fn typed_commands_draw_without_clicking() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawPolygon;
+    for c in ["14,1", "@3,0", "@9,9", "u", "@0,2", "@2<180"] {
+        w.command(c);
+    }
+    assert_eq!(w.app.cad.draft_pts.len(), 4, "{}", w.app.cad.cli_error);
+    w.command("c");
+    let drawn = &w.app.drawing.regions.last().unwrap().vertices;
+    assert_eq!(drawn.len(), 4);
+    assert_eq!(drawn[..3], [[14.0, 1.0], [17.0, 1.0], [17.0, 3.0]]);
+    assert!((drawn[3][0] - 15.0).abs() < 1e-9 && (drawn[3][1] - 3.0).abs() < 1e-9);
+
+    // The keyboard is free again after each command.
+    w.ctrl(Key::Z);
+    assert_eq!(w.app.drawing.regions.len(), 2);
+
+    w.app.cad.tool = CadTool::DrawLiner;
+    for c in ["14,1", "17,1", "17,3", "close"] {
+        w.command(c);
+    }
+    let ring = &w.app.drawing.lines[0].vertices;
+    assert!(ring.len() == 4 && ring[0] == ring[3]);
+    w.command("14,1");
+    w.command("nonsense");
+    assert!(!w.app.cad.cli_error.is_empty() && w.app.cad.draft_pts.len() == 1);
+    // The first Esc drops the mistyped command, the second one the draft.
+    w.key(Key::Escape);
+    assert!(w.app.cad.cli_input.is_empty() && w.app.cad.draft_pts.len() == 1);
+    w.key(Key::Escape);
+    assert!(w.app.cad.draft_pts.is_empty() && w.app.cad.cli_input.is_empty());
+}
+
+#[test]
+fn clicks_snap_to_the_drawing_and_close_a_sound_polygon() {
+    let mut w = Window::open();
+    w.app.cad.snap = false;
+    w.app.cad.tool = CadTool::DrawPolygon;
+    // Near the middle of the bottom, a corner of the pit, and the right side.
+    w.click([10.1, 0.1]);
+    w.click([12.1, 5.9]);
+    w.click([19.9, 3.3]);
+    let draft = w.app.cad.draft_pts.clone();
+    assert_eq!(draft[..2], [[10.0, 0.0], [12.0, 6.0]]);
+    assert!(draft[2][0] == 20.0 && (draft[2][1] - 3.3).abs() < 0.05);
+    w.click([10.1, 0.1]);
+    assert_eq!(w.app.drawing.regions.last().unwrap().vertices, draft, "closed at its start");
+
+    // A bow tie stays a draft.
+    for p in [[1.0, 1.0], [4.0, 4.0], [4.0, 1.0], [1.0, 4.0]] {
+        w.click(p);
+    }
+    w.key(Key::Enter);
+    assert!(w.app.drawing.regions.len() == 3 && !w.app.cad.cli_error.is_empty());
+    w.command("u");
+    w.command("u");
+    w.click([4.0, 2.0]);
+    w.key(Key::Enter);
+    assert_eq!(w.app.drawing.regions.len(), 4);
+}
+
+#[test]
+fn dragged_corner_takes_supports_and_loads_along_in_one_step() {
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    w.app.place_point_load([16.0, 10.0]);
+    let wall = vec![[14.0, 10.0], [14.0, 5.0]];
+    w.app.drawing.add_line("wall", wall, tensolyth_cad::CadLineKind::Pile);
+    w.frame(vec![]);
+    w.app.restart_history();
+    let before = w.app.drawing.clone();
+    let load_at = |w: &Window| {
+        let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
+        p.at.unwrap()
+    };
+
+    w.drag([20.0, 10.0], [20.0, 8.0]);
+    let surface = |x: f64| 10.0 - 2.0 * x / 20.0;
+    let d = &w.app.drawing;
+    assert_eq!(d.regions[0].vertices[2], [20.0, 8.0]);
+    assert!((d.lines[0].vertices[0][1] - surface(14.0)).abs() < 1e-9);
+    assert!((d.regions[1].vertices[2][1] - surface(12.0)).abs() < 1e-9, "the pit too");
+    assert!((load_at(&w)[1] - surface(16.0)).abs() < 1e-9);
+    assert_eq!(d.load_points, [load_at(&w)]);
+    assert!(w.app.remesh(), "{}", w.app.status_text);
+    let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
+    assert_eq!(w.model().mesh.coords[p.node], load_at(&w));
+
+    w.ctrl(Key::Z);
+    assert_eq!(w.app.drawing, before);
+    assert_eq!(load_at(&w), [16.0, 10.0]);
+    assert!(!w.app.history.can_undo());
+
+    // Passing over a place that would break the polygon is harmless.
+    w.drag([20.0, 10.0], [-3.0, -3.0]);
+    assert!(tensolyth_cad::is_simple_polygon(&w.app.drawing.regions[0].vertices));
+}
+
+#[test]
+fn objects_are_selected_one_below_the_other_and_deleted() {
+    let mut w = Window::open();
+    let wall = vec![[12.0, 10.0], [12.0, 7.0], [12.0, 3.0]];
+    w.app.drawing.add_line("wall", wall, tensolyth_cad::CadLineKind::Pile);
+    w.app.drawing.add_refinement_zone("fine", [4.0, 3.0], 2.0, 0.5);
+    w.frame(vec![]);
+    let name = |w: &Window| {
+        let selected = w.app.cad.selected.map(|s| s.object);
+        selected.map(|o| w.app.drawing.object_name(o).to_string()).unwrap_or_default()
+    };
+    w.click([12.0, 8.5]);
+    assert_eq!(name(&w), "wall");
+    w.click([12.0, 8.5]);
+    assert_eq!(name(&w), "pit");
+    w.click([16.0, 5.0]);
+    assert_eq!(name(&w), "");
+    w.key(Key::Delete);
+    assert_eq!(w.app.drawing.lines.len(), 1, "nothing selected");
+
+    w.click([12.0, 7.0]);
+    w.key(Key::Delete);
+    assert_eq!(w.app.drawing.lines[0].vertices, [[12.0, 10.0], [12.0, 3.0]]);
+    w.key(Key::Delete);
+    assert!(w.app.drawing.lines.is_empty());
+    w.ctrl(Key::Z);
+    assert_eq!(w.app.drawing.lines.len(), 1);
+
+    // The zone is resized by its rim and moved by its center without panning the view.
+    let center = w.app.view_center;
+    w.drag([6.0, 3.0], [7.0, 3.0]);
+    w.drag([4.0, 3.0], [5.0, 4.0]);
+    let z = &w.app.drawing.refinement_zones[0];
+    assert_eq!((z.center, z.radius), ([5.0, 4.0], 3.0));
+    assert_eq!(w.app.view_center, center);
+    w.click([5.0, 4.0]);
+    w.key(Key::Delete);
+    assert!(w.app.drawing.refinement_zones.is_empty());
+}
+
+#[test]
+fn unsaved_work_is_marked_and_guarded() {
+    let path = std::env::temp_dir().join(format!("tensolyth_gui_{}.tlproj", std::process::id()));
+    let mut w = Window::open();
+    assert_eq!(w.title(), "Untitled — TensoLyth");
+    assert!(w.close(), "nothing to lose");
+
+    w.app.drawing.mesh_size = 1.7;
+    w.frame(vec![]);
+    assert_eq!(w.title(), "Untitled* — TensoLyth");
+    assert!(w.app.save_to(&path));
+    w.frame(vec![]);
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    assert_eq!(w.title(), format!("{name} — TensoLyth"));
+
+    w.app.drawing.mesh_size = 1.9;
+    w.frame(vec![]);
+    assert!(w.app.has_unsaved_work());
+    w.ctrl(Key::Z);
+    assert!(!w.app.has_unsaved_work(), "back at what is in the file");
+    w.ctrl(Key::Y);
+
+    // Closing asks; staying keeps everything, saving lets the window go.
+    assert!(!w.close());
+    let ctx = w.ctx.clone();
+    w.app.answer_unsaved(&ctx, None);
+    assert!(w.app.has_unsaved_work() && w.app.project.asking.is_none());
+    w.app.leave(&ctx, Leave::Example(0));
+    assert_eq!(w.app.project.asking, Some(Leave::Example(0)));
+    assert_eq!(w.app.drawing.mesh_size, 1.9);
+    w.frame(vec![]);
+    w.key(Key::Escape);
+    assert_eq!(w.app.project.asking, None);
+    assert!(!w.close());
+    w.commands.clear();
+    w.app.answer_unsaved(&ctx, Some(true));
+    w.frame(vec![]);
+    assert!(w.commands.contains(&egui::ViewportCommand::Close));
+    assert!(w.close());
+
+    // The file knows that its mesh is older than its drawing.
+    let mut other = Window::open();
+    other.app.open_from(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(other.app.drawing.mesh_size, 1.9);
+    assert!(other.app.mesh_outdated && !other.app.has_unsaved_work());
+    assert_eq!(other.app.project.path.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+fn new_results_count_as_unsaved_work() {
+    let mut w = Window::open();
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    assert!(w.app.result.is_some() && w.app.has_unsaved_work());
+}
+
+#[test]
+fn dxf_comes_with_its_piezometric_line() {
+    let path = std::env::temp_dir().join(format!("tensolyth_gui_{}.dxf", std::process::id()));
+    let mut w = Window::open();
+    let line = vec![[0.0, 8.0], [20.0, 6.0]];
+    let water = WaterCondition::piezo(line).unwrap();
+    w.app.model.as_mut().unwrap().stages[1].water = water.clone();
+    export_dxf(&path, &w.app.drawing, Some((w.model(), 1))).unwrap();
+    let mut other = Window::open();
+    other.app.import_dxf_from(&path);
+    let _ = std::fs::remove_file(&path);
+    other.frame(vec![]);
+    assert_eq!(other.app.drawing.regions.len(), 2);
+    assert!(other.model().stages.iter().all(|s| s.water == water));
+    assert!(other.app.mesh_outdated && other.app.remesh());
 }

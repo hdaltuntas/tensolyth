@@ -90,6 +90,8 @@ pub struct Document {
 
 #[derive(Clone)]
 struct Snapshot {
+    /// Different for every state, so that undoing back to a saved one can be noticed.
+    revision: u64,
     drawing: Drawing,
     model: Option<(Setup, Rc<Mesh>)>,
     mesh_outdated: bool,
@@ -114,6 +116,8 @@ pub struct History {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     current: Snapshot,
+    /// Highest revision given out.
+    latest: u64,
 }
 
 impl History {
@@ -122,7 +126,9 @@ impl History {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
+            latest: 0,
             current: Snapshot {
+                revision: 0,
                 drawing: drawing.clone(),
                 model: model.map(|m| (Setup::of(m), Rc::new(m.mesh.clone()))),
                 mesh_outdated: outdated,
@@ -149,7 +155,9 @@ impl History {
             return;
         }
         let mesh = self.current.model.as_ref().map(|(_, mesh)| mesh.clone());
+        self.latest += 1;
         let next = Snapshot {
+            revision: self.latest,
             drawing: drawing.clone(),
             model: model.map(|m| {
                 let mesh = mesh.unwrap_or_else(|| Rc::new(m.mesh.clone()));
@@ -169,6 +177,13 @@ impl History {
     /// its own; the edits before it must have been tracked.
     pub fn meshed(&mut self, drawing: &Drawing, model: &Model) {
         self.current = Self::new(drawing, Some(model), false, true).current;
+        self.latest += 1;
+        self.current.revision = self.latest;
+    }
+
+    /// Number of the current state. Undo and redo bring the number back with the state.
+    pub fn revision(&self) -> u64 {
+        self.current.revision
     }
 
     pub fn can_undo(&self) -> bool {
