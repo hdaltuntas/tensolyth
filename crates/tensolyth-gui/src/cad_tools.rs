@@ -796,6 +796,19 @@ pub fn show_lining_designer_window(
                     .speed(0.1)
                     .range(0.2..=5.0),
             );
+            ui.horizontal(|ui| {
+                let strength = |v| egui::DragValue::new(v).speed(100.0).range(0.0..=1e6);
+                let [fc, ft] = &mut cad.lining_cfg.shotcrete_strength;
+                ui.add(strength(fc).prefix("fc [kPa]: ")).on_hover_text("Compressive strength");
+                ui.add(strength(ft).prefix("ft [kPa]: ")).on_hover_text("Tensile strength");
+            });
+            ui.horizontal(|ui| {
+                let yields = egui::DragValue::new(&mut cad.lining_cfg.steel_yield).speed(1000.0);
+                ui.add(yields.range(0.0..=1e7).prefix("Rib fy [kPa]: "));
+                let web = egui::DragValue::new(&mut cad.lining_cfg.rib_shear_area).speed(1e-4);
+                ui.add(web.range(0.0..=0.2).prefix("Rib web [m2]: "))
+                    .on_hover_text("Area that carries shear");
+            });
             match cad.lining_cfg.to_liner_spec() {
                 Ok(spec) => {
                     ui.label(format!(

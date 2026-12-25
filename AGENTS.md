@@ -4,10 +4,10 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ---
 
-## 0. Mevcut Durum (24 Aralık 2026)
+## 0. Mevcut Durum (25 Aralık 2026)
 
-- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2.1, P2.2 ve P2.3. **Sıradaki iş: P2.4** (bulon/arayüz diyagramları, M-N / V-N kapasite zarfları, yeraltı suyu katmanları).
-- **Doğrulama:** `cargo check` uyarısız, 154 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2.1, P2.2, P2.3 ve P2.4. **Sıradaki iş: P2.5** (veri ipuçları ve kırıklı sorgu hattı, VTU/`.pvd`, sıkıştırılmış `.tlproj`, görsel ve rapor çıktıları).
+- **Doğrulama:** `cargo check` uyarısız, 168 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -17,6 +17,10 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
 - SRF arama bölgesi dikdörtgendir ve elemanları merkezlerine göre ayırır. Ayarları projeye SRF sonucuyla birlikte kaydedilir; sonuç yoksa kaydedilmez.
 - Dayanım faktörü, toplam gerilme ve birim deformasyon konturları eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir (arayüz bunu söyler).
+- Bulon aderansı ve arayüzün plastik kayması eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir.
+- Kapasite zarfları kesitin göçmeye kadar elastik kaldığını varsayar; betonarmede donatının akmasından sonraki kapasiteyi göstermez. Kaplama Tasarımcısı dışındaki kaplamaların kesit ve dayanımları kapasite penceresinde girilir.
+- Debi kesiti, palplanş ucu gibi tekil noktalarda biterse debiyi eksik verir (denenen ağda %13). Kesiti duvardan uzakta, zeminin dışına taşırarak çizin.
+- Akış okları ve debi yalnızca sızma koşullarıyla çözülen aşamalarda vardır.
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
@@ -224,14 +228,14 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - `deform_scale > 0` iken başlangıçtaki kazı ve dış sınır hatlarını ince gri referans çizgisi olarak göster.
 
 ### P2.4 Yapısal Diyagramlar, M-N / V-N Destek Kapasite Zarfları ve Yeraltı Suyu Katmanları
-*Hedef dosyalar:* `crates/tensolyth-post/src/contact_audit.rs`, `crates/tensolyth-gui/src/results_tools.rs`
+*Dosyalar:* `crates/tensolyth-post/src/bolts.rs`, `capacity.rs`, `flow.rs`, `contact_audit.rs`; `crates/tensolyth-gui/src/result_layers.rs`, `capacity_window.rs`; testler `crates/tensolyth-fem/tests/groundwater_flow.rs`, `cad_anchor.rs`, `shotcrete_curing.rs`
 
-- [ ] **Bulon/Ankraj ve Arayüz Tuval Diyagramları:**
+- [x] **Bulon/Ankraj ve Arayüz Tuval Diyagramları:**
   - Tuval üzerinde `Bar2`, `Bond4` ve `Tendon3` elemanları boyunca eksenel çekme kuvveti dağılımını, aderans kayma gerilmesini (`Bond4` çevre kayması) ve akmaya ulaşan segmentleri renk/kalınlık diyagramı olarak çiz; seçilen bulon için `Mesafe - Eksenel Kuvvet / Aderans Gerilmesi` grafiği aç.
   - `Iface4`/`Iface6` arayüzleri boyunca normal basınç (`sig_n`), kayma gerilmesi (`tau`), plastik kayma miktarı ve ayrılma (`gap_n`) diyagramlarını hem tuval üzerinde hem de `egui_plot` eğrisi olarak göster.
-- [ ] **M-N ve V-N Destek Kapasite Zarfları (Support Capacity Plots):**
+- [x] **M-N ve V-N Destek Kapasite Zarfları (Support Capacity Plots):**
   - Püskürtme beton / betonarme kaplama ve çelik iksa kesitleri için eksenel kuvvet – eğilme momenti (**M-N**) ve eksenel kuvvet – kesme kuvveti (**V-N**) etkileşim diyagramlarını (`FS = 1.0, 1.2, 1.5, 2.0` güvenlik katsayısı zarflarıyla birlikte) `egui_plot` üzerinde çiz ve seçili aşamadaki tüm `Beam2` iç kuvvet noktalarını zarf üzerine işaretle.
-- [ ] **Yeraltı Suyu Görselleştirme Katmanları:**
+- [x] **Yeraltı Suyu Görselleştirme Katmanları:**
   - **Freatik Yüzey ($p = 0$ Su Tablası Eğrisi):** Sızma veya piezometrik analiz sonucunda $p = 0$ eşdeğer eğrisini mavi/camgöbeği çizgi ve su tablası üçgen sembolüyle tuval üzerinde çiz.
   - **Darcy Akış Hızı Vektörleri ve Eşpotansiyel Çizgiler:** Sızma çözümünden eleman/düğüm Darcy hız vektörlerini ($\mathbf{q} = -k_r(h)\mathbf{K}\nabla h$) kurtarıp oklarla göster.
   - **Debi Kesiti (Discharge Section):** Kullanıcının çizdiği bir kesit doğrusu boyunca toplam sızma debisini ($Q$ [`m^3/s/m`]) sayısal olarak integre edip tuval üzerinde etiketle.

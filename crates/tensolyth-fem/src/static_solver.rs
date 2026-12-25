@@ -73,6 +73,14 @@ pub struct StageResult {
     pub bars: BTreeMap<String, Vec<f64>>,
     /// Active interface point tractions & relative displacements, keyed by tag.
     pub interfaces: BTreeMap<String, Vec<([f64; 2], [f64; 2], PlasticFlag)>>,
+    /// Force between bar and grout per length at both ends of each active `BOND4` element, keyed by
+    /// structure tag. The axial force grows by it along the bar. Missing in older files.
+    #[serde(default)]
+    pub bonds: BTreeMap<String, Vec<[f64; 2]>>,
+    /// Plastic opening and slip of the points in `interfaces` since they last gained ground on
+    /// both faces. Missing in older files.
+    #[serde(default)]
+    pub interface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
     pub active_regions: BTreeSet<i32>,
     pub active_structures: BTreeSet<String>,
     pub steps: usize,
@@ -135,6 +143,8 @@ pub(crate) struct SolverState {
     pub iface_init_tractions: BTreeMap<String, Vec<[f64; 2]>>,
     /// Committed plastic relative displacements `[gn_p, gs_p]` per interface integration point.
     pub iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
+    /// The part of `iface_plastic` that stands for movement without ground on both faces.
+    pub iface_exposed: BTreeMap<String, Vec<[f64; 2]>>,
     /// Interface elements that transmitted traction in the previous stage.
     pub iface_live: BTreeMap<String, Vec<bool>>,
     pub prev_active_regions: BTreeSet<i32>,
@@ -272,6 +282,7 @@ where
         bond_q: BTreeMap::new(),
         iface_init_tractions: BTreeMap::new(),
         iface_plastic: BTreeMap::new(),
+        iface_exposed: BTreeMap::new(),
         iface_live: BTreeMap::new(),
         prev_active_regions: BTreeSet::new(),
         prev_region_mat: BTreeMap::new(),
@@ -1547,6 +1558,20 @@ where
     let undrained_c = |r: &i32| region_specs[r].drainage == Drainage::UndrainedC;
     let total_stress_regions = active_regions.iter().copied().filter(undrained_c).collect();
 
+    let interface_plastic = stage_ifaces
+        .iter()
+        .map(|(tag, points)| {
+            let exposed = state.iface_exposed.get(tag);
+            let own = |(i, p): (usize, &InterfacePointResult)| {
+                let before = exposed.map_or([0.0; 2], |e| e[i]);
+                [0, 1].map(|k| p.plastic_disp[k] - before[k])
+            };
+            (tag.clone(), points.iter().enumerate().map(own).collect())
+        })
+        .collect();
+    let bonds = state.bond_q.iter().filter(|(tag, _)| active_structures.contains(*tag));
+    let bonds = bonds.map(|(tag, q)| (tag.clone(), q.clone())).collect();
+
     let ifaces_out = stage_ifaces
         .into_iter()
         .map(|(k, v)| {
@@ -1584,6 +1609,8 @@ where
         beams: stage_beams,
         bars: stage_bars,
         interfaces: ifaces_out,
+        bonds,
+        interface_plastic,
         active_regions,
         active_structures,
         steps: stats.steps,
@@ -1614,6 +1641,8 @@ fn restart_backfilled_interfaces(
         ) else {
             continue;
         };
+        let exposed = state.iface_exposed.entry(tag.clone());
+        let exposed = exposed.or_insert_with(|| vec![[0.0; 2]; plastic.len()]);
         let n_face = b.nen() / 2;
         for (e, el) in b.conn.chunks(b.nen()).enumerate() {
             if !live[e] || was_live[e] {
@@ -1632,6 +1661,7 @@ fn restart_backfilled_interfaces(
                     rel[1] * t[0] - rel[0] * t[1],
                     rel[0] * t[0] + rel[1] * t[1],
                 ];
+                exposed[e * n_face + g] = plastic[e * n_face + g];
             }
         }
     }

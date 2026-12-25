@@ -3,10 +3,12 @@
 mod assign;
 mod cad_tools;
 mod canvas_edit;
+mod capacity_window;
 mod contour;
 mod editors;
 mod history;
 mod project_file;
+mod result_layers;
 mod results_tools;
 mod srf_window;
 mod stage_bar;
@@ -21,6 +23,7 @@ use assign::{
 use cad_tools::{
     show_lining_designer_window, show_tunnel_designer_window, CadState, CadTool, WallSides,
 };
+use capacity_window::CapacityWindow;
 use contour::{ContourSettings, Faces, Range};
 use history::{Document, History};
 use project_file::{Leave, ProjectFile};
@@ -30,6 +33,10 @@ use editors::{
     show_structure_editor, EditorWindows,
 };
 use egui_plot::{Line, Plot, PlotPoints};
+use result_layers::{
+    bolt_at, paint_bolts, paint_equipotentials, paint_flow, paint_interfaces, paint_section,
+    paint_water_table, InterfaceDiagram,
+};
 use results_tools::{
     paint_bcs_and_loads, paint_beam_diagrams, paint_principal_arrows,
     paint_rulers, show_balance_audit_window, show_contact_window, show_interpret_window,
@@ -66,8 +73,9 @@ use tensolyth_model::{
     Fixity, InitialStress, MaterialSpec, Mesh, Model, PointLoad, SolverSettings, Stage, WaterCondition,
 };
 use tensolyth_post::{
-    gravity_equilibrium_budget, nodal_scalar_field, spr_stress, spr_total_stress, EquilibriumBudget, ScalarField,
-    StressSign,
+    bolt_profiles, discharge, flow_vectors, gravity_equilibrium_budget, interface_profiles,
+    nodal_scalar_field, pressure_head, spr_stress, spr_total_stress, EquilibriumBudget, FlowVector,
+    ScalarField, StressSign,
 };
 use workflow::{show_workflow_bar, WorkflowStatus, WorkflowStep};
 
@@ -86,6 +94,9 @@ struct PostCache {
     total_spr_by_stage: BTreeMap<usize, Vec<Stress4>>,
     quality: Option<MeshQuality>,
     budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
+    flow: BTreeMap<usize, Vec<FlowVector>>,
+    /// Discharge through a line in a stage.
+    discharge: Option<(usize, [[f64; 2]; 2], Option<f64>)>,
     outlines: Option<MeshOutlines>,
     faces: Option<Faces>,
     cad_geometry: Option<CadGeometry>,
@@ -99,6 +110,8 @@ impl PostCache {
         self.spr_by_stage.clear();
         self.total_spr_by_stage.clear();
         self.budgets = None;
+        self.flow.clear();
+        self.discharge = None;
     }
 
     fn clear_all(&mut self) {
@@ -194,6 +207,7 @@ struct TensoLythApp {
 
     editors: EditorWindows,
     results_win: ResultsWindows,
+    capacity: CapacityWindow,
     post_cache: PostCache,
     show_consolidation_win: bool,
     consol_input: ConsolidationInput,
@@ -241,6 +255,7 @@ impl Default for TensoLythApp {
             status_text: "Ready".into(),
             editors: EditorWindows::default(),
             results_win: ResultsWindows::default(),
+            capacity: CapacityWindow::default(),
             post_cache: PostCache::default(),
             show_consolidation_win: false,
             consol_input: ConsolidationInput {
@@ -1026,6 +1041,7 @@ impl TensoLythApp {
                 self.assign.stop();
                 self.results_win.picking_query_line = false;
                 self.results_win.query_pick_first = None;
+                self.results_win.layers.stop_picking();
                 self.srf.stop_picking();
             }
         }
@@ -1200,8 +1216,12 @@ impl TensoLythApp {
                         self.results_win.show_query = true;
                         ui.close_menu();
                     }
-                    if ui.button("Structural Forces (N-V-M Charts)").clicked() {
+                    if ui.button("Structural Forces (Liners & Bolts)").clicked() {
                         self.results_win.show_structures = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Support Capacity (M-N, V-N)").clicked() {
+                        self.capacity.open = true;
                         ui.close_menu();
                     }
                     if ui.button("Contact Results, Resultants & History").clicked() {
@@ -1633,7 +1653,9 @@ impl TensoLythApp {
                             }
                         });
                     let (shown, stage) = self.shown_results();
-                    let old = shown.and_then(|r| r.stages.get(stage)).is_some_and(|st| {
+                    let shown = shown.and_then(|r| r.stages.get(stage));
+                    let seepage = shown.is_some_and(|st| st.head.is_some());
+                    let old = shown.is_some_and(|st| {
                         match self.selected_field {
                             ScalarField::StrengthFactor => st.strength_factor.is_empty(),
                             ScalarField::Exx
@@ -1676,6 +1698,7 @@ impl TensoLythApp {
                                 .text("Diag x"),
                         );
                     }
+                    self.results_win.layers.show(ui, seepage);
                     ui.checkbox(&mut self.show_mesh_edges, "Show mesh edges");
                     ui.checkbox(&mut self.show_plastic_pts, "Show plastic GPs");
                     ui.checkbox(&mut self.results_win.show_bc_overlays, "Show fixities & loads");
@@ -1932,6 +1955,11 @@ impl TensoLythApp {
                 }
                 self.paint_editing(&painter, rect, response.hover_pos());
             } else if let Some(ref model) = self.model {
+                // A click that ends a tool does not select a bolt as well.
+                let mouse_taken = assigning
+                    || self.srf.picking_area
+                    || self.results_win.picking_query_line
+                    || self.results_win.layers.picking_section;
                 // Interactive Query Line picking on the Results canvas.
                 if assigning {
                     // The assignment tool has the mouse.
@@ -1954,6 +1982,12 @@ impl TensoLythApp {
                             self.results_win.query_pick_first = Some(w);
                         }
                     }
+                } else if self.results_win.layers.picking_section {
+                    let at = response.interact_pointer_pos();
+                    if let Some(at) = at.filter(|_| response.clicked_by(egui::PointerButton::Primary)) {
+                        let at = self.screen_to_world(rect, at);
+                        self.results_win.layers.pick_section(at);
+                    }
                 } else if response.double_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         let w = self.screen_to_world(rect, pos);
@@ -1968,6 +2002,7 @@ impl TensoLythApp {
                     }
                 }
 
+                let mut picked_bolt = None;
                 // As in `shown_results`, which would borrow all of `self`.
                 let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
                 let (shown, shown_stage) = if self.post_cache.critical {
@@ -1997,6 +2032,19 @@ impl TensoLythApp {
                     self.post_cache.faces = Some(Faces::new(&model.mesh, active));
                 }
 
+                if let Some(st) = stage_opt.filter(|st| st.head.is_some()) {
+                    // The critical state belongs to the selected stage of the model too.
+                    let (cache, stage) = (&mut self.post_cache, self.selected_stage);
+                    if self.results_win.layers.vectors {
+                        cache.flow.entry(stage).or_insert_with(|| flow_vectors(model, stage, st));
+                    }
+                    if let Some(line) = self.results_win.layers.section {
+                        if cache.discharge.is_none_or(|(s, l, _)| (s, l) != (stage, line)) {
+                            cache.discharge = Some((stage, line, discharge(model, stage, st, line)));
+                        }
+                    }
+                }
+
                 let node_pos = |nid: usize| -> egui::Pos2 {
                     let mut p = model.mesh.coords[nid];
                     if let Some(st) = stage_opt {
@@ -2009,8 +2057,8 @@ impl TensoLythApp {
                     self.world_to_screen(rect, p)
                 };
 
+                let nodes: Vec<egui::Pos2> = (0..model.mesh.nn()).map(node_pos).collect();
                 if let Some(faces) = &self.post_cache.faces {
-                    let nodes: Vec<egui::Pos2> = (0..model.mesh.nn()).map(node_pos).collect();
                     let color = |reg| region_color(model, stage_cfg, reg);
                     faces.paint(&painter, &nodes, contour.as_ref(), color, self.show_mesh_edges);
                 }
@@ -2038,7 +2086,43 @@ impl TensoLythApp {
                     paint_mesh_labels(&painter, model, outlines, stage_cfg, to_screen);
                 }
 
+                let water = self.post_cache.faces.as_ref().zip(stage_opt);
+                if let Some((faces, st)) = water.filter(|(_, st)| st.head.is_some()) {
+                    let layers = &self.results_win.layers;
+                    if let Some(head) = st.head.as_ref().filter(|_| layers.equipotentials) {
+                        paint_equipotentials(&painter, faces, head, &nodes, layers.levels);
+                    }
+                    if let Some(vectors) = self.post_cache.flow.get(&self.selected_stage) {
+                        if layers.vectors {
+                            paint_flow(&painter, rect, vectors, node_pos);
+                        }
+                    }
+                    if let Some(water) = pressure_head(model, st).filter(|_| layers.water_table) {
+                        paint_water_table(&painter, faces, &water, &nodes);
+                    }
+                    let q = self.post_cache.discharge;
+                    if let Some((_, line, q)) = q.filter(|q| layers.section == Some(q.1)) {
+                        paint_section(&painter, line.map(to_screen), q, model.analysis);
+                    }
+                }
+                let start = self.results_win.layers.section_start.zip(response.hover_pos());
+                if let Some((from, to)) = start.filter(|_| self.results_win.layers.picking_section) {
+                    let stroke = egui::Stroke::new(2.0_f32, result_layers::SECTION);
+                    painter.line_segment([to_screen(from), to], stroke);
+                }
+
                 if let Some(st) = stage_opt {
+                    let bolts = bolt_profiles(model, st);
+                    paint_bolts(&painter, &bolts, &self.results_win.layers, node_pos);
+                    if self.results_win.layers.interfaces != InterfaceDiagram::Off {
+                        let profiles = interface_profiles(&model.mesh, st);
+                        paint_interfaces(&painter, &profiles, &self.results_win.layers, node_pos);
+                    }
+                    let at = response.interact_pointer_pos();
+                    let at = at.filter(|_| !mouse_taken && response.clicked_by(egui::PointerButton::Primary));
+                    if let Some(bolt) = at.and_then(|p| bolt_at(&bolts, p, node_pos)) {
+                        picked_bolt = Some(bolt);
+                    }
                     // Filled N-V-M structural diagrams on deformed mesh.
                     paint_beam_diagrams(
                         &painter,
@@ -2176,6 +2260,10 @@ impl TensoLythApp {
                         egui::Color32::LIGHT_GRAY,
                     );
                 }
+                if picked_bolt.is_some() {
+                    self.results_win.layers.bolt = picked_bolt;
+                    self.results_win.show_structures = true;
+                }
             }
 
             if let (Some(from), Some(to)) =
@@ -2304,6 +2392,12 @@ impl TensoLythApp {
             shown,
             shown_stage,
         );
+        let up_to_shown: Vec<(usize, &StageResult)> = match (critical, shown) {
+            (Some(_), _) => cur_stage.map(|st| (self.selected_stage, st)).into_iter().collect(),
+            (None, Some(r)) => r.stages.iter().enumerate().take(shown_stage + 1).collect(),
+            _ => Vec::new(),
+        };
+        self.capacity.show(ctx, self.model.as_mut(), &up_to_shown, self.solving);
         let cached_spr = self
             .post_cache
             .spr_by_stage

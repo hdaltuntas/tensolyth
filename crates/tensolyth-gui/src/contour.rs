@@ -376,6 +376,37 @@ impl Faces {
         all
     }
 
+    pub fn nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.edges.iter().flatten().copied()
+    }
+
+    /// Lines where nodal values pass the given levels, each with the index of its level.
+    pub fn level_lines(
+        &self,
+        nodal: &[f64],
+        nodes: &[Pos2],
+        levels: &[f64],
+    ) -> Vec<(usize, [Pos2; 2])> {
+        let at = self.with_centers(nodes, |terms| {
+            let sum = terms.iter().fold(egui::Vec2::ZERO, |s, (p, w)| s + p.to_vec2() * *w as f32);
+            sum.to_pos2()
+        });
+        let values = self.with_centers(nodal, |terms| terms.iter().map(|(v, w)| v * w).sum());
+        let mut lines = Vec::new();
+        for (t, _) in &self.triangles {
+            let v = t.map(|n| values[n]);
+            if v.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            for (k, &level) in levels.iter().enumerate() {
+                if let Some(ends) = crossing(v, level) {
+                    lines.push((k, ends.map(|(i, j, s)| at[t[i]].lerp(at[t[j]], s as f32))));
+                }
+            }
+        }
+        lines
+    }
+
     /// Draw the elements at the given places of the nodes on the screen. Without a contour, or
     /// where it has no values, they get the colour of their region.
     pub fn paint(
@@ -453,6 +484,17 @@ impl Faces {
 /// A place on the side of a triangle: from one corner to another, and how far.
 type OnSide = (usize, usize, f64);
 
+/// Where a triangle with these values at its corners passes a level.
+fn crossing(v: [f64; 3], level: f64) -> Option<[OnSide; 2]> {
+    let mut ends = Vec::with_capacity(2);
+    for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+        if (v[i] >= level) != (v[j] >= level) {
+            ends.push((i, j, (level - v[i]) / (v[j] - v[i])));
+        }
+    }
+    ends.try_into().ok()
+}
+
 /// The contour of one stage, ready to be drawn.
 pub struct Contour {
     values: Vec<f64>,
@@ -504,15 +546,7 @@ impl Contour {
             if level > highest {
                 break;
             }
-            let mut ends = Vec::with_capacity(2);
-            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
-                if (v[i] >= level) != (v[j] >= level) {
-                    ends.push((i, j, (level - v[i]) / (v[j] - v[i])));
-                }
-            }
-            if let [a, b] = ends[..] {
-                lines.push((k, [a, b]));
-            }
+            lines.extend(crossing(v, level).map(|ends| (k, ends)));
         }
         lines
     }

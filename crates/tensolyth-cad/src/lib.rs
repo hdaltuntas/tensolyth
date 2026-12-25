@@ -37,7 +37,7 @@ use tensolyth_mesh::{
     add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
     unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
 };
-use tensolyth_model::{LinerSpec, Mesh};
+use tensolyth_model::{ConcreteSection, LinerSection, LinerSpec, Mesh, SteelSection};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CadRegion {
@@ -377,11 +377,28 @@ pub struct LiningSystem {
     pub rib_area: f64,
     pub rib_inertia: f64,
     pub rib_spacing: f64,
+    /// Compressive and tensile strength of the shotcrete [kPa].
+    #[serde(default = "default_shotcrete_strength")]
+    pub shotcrete_strength: [f64; 2],
+    #[serde(default = "default_steel_yield")]
+    pub steel_yield: f64,
+    /// Area of the rib web that carries shear [m2].
+    #[serde(default = "default_rib_shear_area")]
+    pub rib_shear_area: f64,
 }
 
 /// HEB 140, like the default area and inertia.
 fn default_rib_height() -> f64 {
     0.14
+}
+fn default_rib_shear_area() -> f64 {
+    0.0013
+}
+fn default_shotcrete_strength() -> [f64; 2] {
+    [25e3, 2.5e3]
+}
+fn default_steel_yield() -> f64 {
+    275e3
 }
 
 impl Default for LiningSystem {
@@ -398,6 +415,9 @@ impl Default for LiningSystem {
             rib_area: 0.004,
             rib_inertia: 1.5e-5,
             rib_spacing: 1.5,
+            shotcrete_strength: default_shotcrete_strength(),
+            steel_yield: default_steel_yield(),
+            rib_shear_area: default_rib_shear_area(),
         }
     }
 }
@@ -454,6 +474,26 @@ impl LiningSystem {
         let ei_tot = ei_sc + ei_st + ea_sc * ea_st / ea_tot * offset * offset;
         let a_eq = ea_tot / self.e_shotcrete;
         let i_eq = ei_tot / self.e_shotcrete;
+        let steel = SteelSection {
+            e: self.e_steel,
+            area: self.rib_area,
+            inertia: self.rib_inertia,
+            height: self.rib_height,
+            shear_area: self.rib_shear_area,
+            yield_strength: self.steel_yield,
+            spacing: self.rib_spacing,
+            offset,
+        };
+        let section = LinerSection {
+            concrete: Some(ConcreteSection {
+                thickness: t,
+                e: self.e_shotcrete,
+                compressive: self.shotcrete_strength[0],
+                tensile: self.shotcrete_strength[1],
+            }),
+            // Ribs without inertia or height cannot be checked in bending.
+            steel: [steel.area, steel.inertia, steel.height].iter().all(|&v| v > 0.0).then_some(steel),
+        };
         let spec = LinerSpec {
             name: self.name.clone(),
             e: self.e_shotcrete,
@@ -465,6 +505,7 @@ impl LiningSystem {
             shotcrete_ea: ea_sc,
             shotcrete_ei: ei_sc,
             initial_capacity_percent: 100.0,
+            section: Some(section),
         };
         spec.validate()?;
         Ok(spec)

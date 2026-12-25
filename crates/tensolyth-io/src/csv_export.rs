@@ -77,6 +77,7 @@ pub fn export_contact_points_csv(path: &Path, mesh: &Mesh, stage: &StageResult) 
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record([
         "tag", "elem", "point", "x", "y", "pressure_kPa", "shear_kPa", "gap_m", "slip_m", "status",
+        "plastic_slip_m",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
     for row in extract_contact_results(mesh, stage) {
@@ -91,6 +92,7 @@ pub fn export_contact_points_csv(path: &Path, mesh: &Mesh, stage: &StageResult) 
             format!("{:.6e}", row.gap),
             format!("{:.6e}", row.slip),
             row.status.to_string(),
+            format!("{:.6e}", row.plastic_slip),
         ])
         .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
     }

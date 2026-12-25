@@ -175,6 +175,7 @@ fn test_timoshenko_beam_cantilever_deflection() {
         shotcrete_ea: 0.0,
         shotcrete_ei: 0.0,
         initial_capacity_percent: 100.0,
+        section: None,
     };
     let l = 4.0;
     let p_load = -10.0;
@@ -773,6 +774,7 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
+            section: None,
         },
     );
     let mut interfaces = BTreeMap::new();

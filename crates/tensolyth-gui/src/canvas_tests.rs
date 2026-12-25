@@ -913,3 +913,138 @@ fn every_field_draws_and_the_undeformed_outline_follows_the_scale() {
     assert_eq!(outline(&mut w, 0.0), 0);
     assert!(outline(&mut w, 20.0) > 10);
 }
+
+/// An example, solved and shown at its last stage.
+fn solved_example(id: &str) -> Window {
+    let mut w = Window::open();
+    let example = tensolyth_examples::EXAMPLES.iter().position(|e| e.id == id);
+    w.app.load_example(example.unwrap());
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    assert!(w.app.result.is_some(), "{}", w.app.status_text);
+    w.app.selected_stage = w.model().stages.len() - 1;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    w
+}
+
+impl Window {
+    /// Everything written in the last frame.
+    fn texts(&self) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        self.shapes.iter().for_each(|s| collect(s, &mut out));
+        out
+    }
+
+    fn says(&self, text: &str) -> bool {
+        self.texts().iter().any(|t| t.contains(text))
+    }
+}
+
+#[test]
+fn clicked_anchor_opens_its_chart() {
+    let mut w = solved_example("rs2_b5_embedded_tieback");
+    let stage = w.app.result.as_ref().unwrap().stages.last().unwrap();
+    let bolts = bolt_profiles(w.model(), stage);
+    let force = |s: &tensolyth_post::BoltSegment| s.axial.abs();
+    let largest = bolts.iter().flat_map(|b| &b.segments).map(force).fold(0.0, f64::max);
+    assert!(largest > 0.0);
+    assert!(w.says(&format!("T = {largest:.1} kN")), "{:?}", w.texts());
+    w.app.results_win.layers.bolts = result_layers::BoltDiagram::Off;
+    w.frame(vec![]);
+    assert!(!w.says("T = "));
+
+    let [a, b] = bolts[0].segments[0].nodes.map(|n| w.model().mesh.coords[n]);
+    let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+    w.app.deform_scale = 0.0;
+    w.frame(vec![]);
+    w.click(middle);
+    assert_eq!(w.app.results_win.layers.bolt, Some((bolts[0].tag.clone(), 1)));
+    assert!(w.app.results_win.show_structures);
+    w.frame(vec![]);
+    assert!(w.says("Largest use"));
+}
+
+#[test]
+fn groundwater_layers_show_the_flow() {
+    let mut w = solved_example("plaxis_dupuit_seepage");
+    assert!(w.lines_of(result_layers::WATER_TABLE) > 5);
+    assert_eq!(w.lines_of(result_layers::FLOW), 0);
+    let layers = &mut w.app.results_win.layers;
+    (layers.vectors, layers.equipotentials) = (true, true);
+    w.frame(vec![]);
+    assert!(w.lines_of(result_layers::FLOW) > 30);
+    assert!(w.lines_of(result_layers::EQUIPOTENTIAL) > 50);
+
+    // A section drawn upwards through the dam.
+    w.app.results_win.layers.picking_section = true;
+    w.click([10.0, -0.5]);
+    w.click([10.0, 10.5]);
+    let layers = &w.app.results_win.layers;
+    assert!(layers.section.is_some() && !layers.picking_section);
+    w.frame(vec![]);
+    let q = w.app.post_cache.discharge.unwrap().2.unwrap();
+    assert!((q / 1.9e-5 - 1.0).abs() < 0.05, "{q}");
+    assert!(w.says(&format!("Q = {q:.3e} m3/s/m")));
+
+    // Outside the ground there is none, and Esc gives up a section half drawn.
+    w.app.results_win.layers.section = Some([[50.0, 0.0], [50.0, 5.0]]);
+    w.frame(vec![]);
+    assert!(w.app.post_cache.discharge.unwrap().2.is_none());
+    w.app.results_win.layers.picking_section = true;
+    w.click([5.0, 1.0]);
+    w.key(Key::Escape);
+    let layers = &w.app.results_win.layers;
+    assert!(!layers.picking_section && layers.section_start.is_none());
+}
+
+#[test]
+fn support_capacity_keeps_results_and_joins_the_undo() {
+    let mut w = solved_example("lined_tunnel");
+    w.app.capacity.open = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("no strengths yet"));
+    let liner = w.app.model.as_mut().unwrap().liners.get_mut("shotcrete").unwrap();
+    liner.section = Some(tensolyth_model::LinerSection::plain(liner));
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("M-N: smallest FS") && w.says("V-N: smallest FS"), "{:?}", w.texts());
+    assert!(!w.says("Solved with EA"), "a plain section has the stiffness of the liner");
+    assert!(w.app.result.is_some());
+    w.ctrl(Key::Z);
+    assert!(w.model().liners["shotcrete"].section.is_none());
+}
+
+#[test]
+fn interface_diagrams_show_pressure_and_opening() {
+    let mut w = solved_example("unilateral_contact");
+    let show = |w: &mut Window, stage, diagram| {
+        w.app.selected_stage = stage;
+        w.app.results_win.layers.interfaces = diagram;
+        w.frame(vec![]);
+        w.frame(vec![]);
+    };
+    // Pressed together first, then lifted by 5 mm.
+    show(&mut w, 0, InterfaceDiagram::Pressure);
+    assert!(w.says("299.1 kPa"), "{:?}", w.texts());
+    show(&mut w, 0, InterfaceDiagram::Gap);
+    assert!(!w.says(" mm"), "closed");
+    show(&mut w, 1, InterfaceDiagram::Gap);
+    assert!(w.says("5.00 mm"));
+    w.app.results_win.show_contact = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("Plastic slip") && !w.says("older version"));
+}

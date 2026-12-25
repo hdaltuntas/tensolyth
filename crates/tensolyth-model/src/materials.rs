@@ -690,6 +690,111 @@ pub struct LinerSpec {
     pub shotcrete_ei: f64,
     #[serde(default = "default_100")]
     pub initial_capacity_percent: f64,
+    /// What the section is made of, for checking its strength. The solver does not use it.
+    #[serde(default)]
+    pub section: Option<LinerSection>,
+}
+
+/// Concrete and steel of a liner, each optional. They share the forces by stiffness.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LinerSection {
+    pub concrete: Option<ConcreteSection>,
+    pub steel: Option<SteelSection>,
+}
+
+/// Concrete or shotcrete, 1 m wide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConcreteSection {
+    pub thickness: f64,
+    pub e: f64,
+    /// Compressive and tensile strength, both positive [kPa].
+    pub compressive: f64,
+    pub tensile: f64,
+}
+
+/// Steel ribs, reinforcement, or sheet piles; values of one of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SteelSection {
+    pub e: f64,
+    pub area: f64,
+    pub inertia: f64,
+    /// Distance between the outermost fibres [m].
+    pub height: f64,
+    /// Area that carries shear, such as the web. Zero leaves all shear to the concrete.
+    pub shear_area: f64,
+    pub yield_strength: f64,
+    pub spacing: f64,
+    /// Distance from the middle of the concrete [m].
+    pub offset: f64,
+}
+
+impl ConcreteSection {
+    pub fn inertia(&self) -> f64 {
+        self.thickness.powi(3) / 12.0
+    }
+}
+
+impl LinerSection {
+    /// A plain section with the stiffness of the liner, with usual strengths for C25 concrete or
+    /// for S275 steel, whichever its modulus is closer to.
+    pub fn plain(liner: &LinerSpec) -> Self {
+        let height = (12.0 * liner.i / liner.a).sqrt();
+        if liner.e < 1e8 {
+            // The rectangle of the same A and I has another modulus unless the liner is one.
+            Self {
+                concrete: Some(ConcreteSection {
+                    thickness: height,
+                    e: liner.e * liner.a / height,
+                    compressive: 25e3,
+                    tensile: 2.5e3,
+                }),
+                steel: None,
+            }
+        } else {
+            Self {
+                concrete: None,
+                steel: Some(SteelSection {
+                    e: liner.e,
+                    area: liner.a,
+                    inertia: liner.i,
+                    height,
+                    shear_area: liner.a_s,
+                    yield_strength: 275e3,
+                    spacing: 1.0,
+                    offset: 0.0,
+                }),
+            }
+        }
+    }
+
+    /// Axial and bending stiffness per metre of tunnel or wall.
+    pub fn stiffness(&self) -> [f64; 2] {
+        let concrete = self.concrete.as_ref().map_or([0.0; 2], |c| {
+            [c.e * c.thickness, c.e * c.inertia()]
+        });
+        let Some(s) = &self.steel else { return concrete };
+        let steel = [s.area, s.inertia].map(|v| s.e * v / s.spacing);
+        let ea = concrete[0] + steel[0];
+        let apart = concrete[0] * steel[0] / ea * s.offset * s.offset;
+        [ea, concrete[1] + steel[1] + apart]
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let positive = |v: &[f64]| v.iter().all(|v| v.is_finite() && *v > 0.0);
+        let concrete = self.concrete.as_ref().is_none_or(|c| {
+            positive(&[c.thickness, c.e, c.compressive]) && c.tensile.is_finite() && c.tensile >= 0.0
+        });
+        let steel = self.steel.as_ref().is_none_or(|s| {
+            positive(&[s.e, s.area, s.inertia, s.height, s.yield_strength, s.spacing])
+                && s.shear_area.is_finite()
+                && s.shear_area >= 0.0
+                && s.offset.is_finite()
+        });
+        if concrete && steel {
+            return Ok(());
+        }
+        Err(TensoLythError::Model("liner section: invalid dimensions or strengths".into()))
+    }
 }
 
 fn default_100() -> f64 {
@@ -734,7 +839,7 @@ impl LinerSpec {
                 self.name
             )));
         }
-        Ok(())
+        self.section.as_ref().map_or(Ok(()), LinerSection::validate)
     }
 
     /// Let the whole section stiffen like shotcrete, or none of it.
@@ -768,6 +873,7 @@ impl LinerSpec {
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
+            section: self.section.clone(),
         })
     }
 }

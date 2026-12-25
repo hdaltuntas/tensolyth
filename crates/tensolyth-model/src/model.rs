@@ -33,6 +33,21 @@ pub struct Model {
 }
 
 impl Model {
+    /// Stiffness of the shotcrete in a lining in a stage [%], as the solver uses it.
+    pub fn shotcrete_percent(&self, tag: &str, stage: usize) -> f64 {
+        let Some(liner) = self.liners.get(tag) else { return 100.0 };
+        let earlier = self.stages.iter().take(stage).any(|s| s.active_structures.contains(tag));
+        let own = if earlier { 100.0 } else { liner.initial_capacity_percent };
+        let set = self.stages.get(stage).and_then(|s| s.liner_capacity.get(tag));
+        set.copied().unwrap_or(own)
+    }
+
+    /// Material of a region in a stage, including the override of the stage.
+    pub fn material_in_stage(&self, region: i32, stage: usize) -> Option<&MaterialSpec> {
+        let changed = self.stages.get(stage).and_then(|s| s.material_override.get(&region));
+        self.materials.get(changed.or_else(|| self.region_material.get(&region))?)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.mesh.validate()?;
         self.initial.validate()?;

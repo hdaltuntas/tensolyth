@@ -3,10 +3,11 @@
 //! - In-plane principal stress arrows (s1/s3)
 //! - Multi-stage Query Line comparison + CSV export
 //! - Independent Interpret window with stage playback animation
-//! - Liner N-V-M arc-length charts
+//! - Liner N-V-M arc-length charts and the charts of single bolts
 //! - Contact Point Results / Resultants / Stage History inspector
 //! - Mesh Quality preflight diagnostic window
 
+use crate::result_layers::{show_bolt_chart, show_interface_chart, Layers};
 use crate::stage_canvas::{paint_loads, MeshOutlines};
 use egui::Color32;
 use egui_plot::{Legend, Line, Plot, PlotPoints};
@@ -15,8 +16,8 @@ use tensolyth_fem::{SolveResult, StageResult};
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::Model;
 use tensolyth_post::{
-    beam_force_profile, compute_contact_resultants, extract_contact_history,
-    extract_contact_results, gravity_equilibrium_budget, line_profile, principal_stresses,
+    beam_force_profile, bolt_profiles, compute_contact_resultants, extract_contact_history,
+    extract_contact_results, gravity_equilibrium_budget, interface_profiles, line_profile, principal_stresses,
     spr_stress, EquilibriumBudget, ScalarField, StressSign,
 };
 
@@ -50,6 +51,7 @@ pub struct ResultsWindows {
     pub diagram_kind: DiagramKind,
     pub diagram_scale: f32,
     pub show_principal_arrows: bool,
+    pub layers: Layers,
     pub stress_sign: StressSign,
 
     pub query_start: [f64; 2],
@@ -77,6 +79,7 @@ impl Default for ResultsWindows {
             diagram_kind: DiagramKind::MomentM,
             diagram_scale: 0.01,
             show_principal_arrows: false,
+            layers: Layers::default(),
             stress_sign: StressSign::default(),
             query_start: [0.0, 5.0],
             query_end: [20.0, 5.0],
@@ -380,10 +383,7 @@ pub fn show_structures_window(
                         });
                 }
             }
-            for (tag, ax) in &st.bars {
-                let max_t = ax.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-                ui.label(format!("Bolt/Tendon '{tag}': {} segs, max |T| = {max_t:.2} kN/m", ax.len()));
-            }
+            show_bolt_chart(ui, &mut rw.layers, &bolt_profiles(m, st));
         });
     rw.show_structures = open;
 }
@@ -442,6 +442,7 @@ pub fn show_contact_window(
                     }
                 }
             });
+            show_interface_chart(ui, &mut rw.layers, &interface_profiles(&m.mesh, st));
             ui.separator();
             ui.strong("Interface Resultants (Current Stage)");
             for cr in &res {

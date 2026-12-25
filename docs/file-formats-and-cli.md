@@ -9,7 +9,7 @@ A `.tlproj` file is a Deflate-compressed ZIP archive written atomically via temp
 | `manifest.json` | Optional (v1 default) | `{"app": "TensoLyth", "schema_version": 1}`; `mesh_outdated` if the drawing was edited after meshing, and `drawing_unrelated` if it is not the geometry of the model (both default to `false`) |
 | `drawing.json` | Optional | Parametric 2D CAD `Drawing` (regions, holes, lines, bolts, refinement zones, mesh size) |
 | `model.json` | Optional (required for headless CLI solve) | Validated `Model` (`Mesh`, `materials`, `fixities`, `stages`, `initial`, `settings`, `liners`, `bolts`, `interfaces`) |
-| `results.json` | Optional | Multi-stage `SolveResult` (`StageResult` displacements, rotations, reactions, GP stresses, plastic flags, pore/excess pore pressures, nodal heads, beam N-V-M, bolt axial forces, interface tractions) |
+| `results.json` | Optional | Multi-stage `SolveResult` (`StageResult` displacements, rotations, reactions, GP stresses, plastic flags, pore/excess pore pressures, nodal heads, beam N-V-M, bolt axial forces, grout bond, interface tractions and plastic slip). Files from before the last two were stored open without them |
 | `srf.json` | Optional | `SrfResult` (`factor`, `bracket`, `trials`, the `critical` stage, and the `options` it was run with). `null` numbers here and in `results.json` stand for values that do not exist, such as displacements of excavated nodes |
 
 > [!NOTE]
@@ -25,7 +25,7 @@ A `.tlproj` file is a Deflate-compressed ZIP archive written atomically via temp
 - **CSV Tabular Exports (`csv_export.rs`):**
   - Nodal coordinates, displacements, reactions, and recovered SPR stresses (`export_nodes_csv`).
   - Liner `Beam2` end forces `[N, V, M]` (`export_beams_csv`).
-  - Contact/interface point tables, stage history, and audit JSON (`export_contact_points_csv`, `export_contact_history_csv`, `export_contact_audit_json`).
+  - Contact/interface point tables (with `plastic_slip_m` as the last column), stage history, and audit JSON (`export_contact_points_csv`, `export_contact_history_csv`, `export_contact_audit_json`).
   - Multi-point Query Line profiles (`export_query_profile_csv`).
 - **HTML Summary Report (`report.rs`):**
   - Self-contained HTML stage convergence, maximum displacement, and maximum equivalent plastic strain summary with HTML-escaped stage labels.

@@ -99,6 +99,18 @@ fn interpolate_in_elem(
     nodal: &[f64],
     pt: [f64; 2],
 ) -> Option<f64> {
+    let (xi, eta) = local_coords(mesh, etype, el, pt)?;
+    let (n, _, _) = tensolyth_fem::shape_functions(etype, xi, eta);
+    Some(n.iter().zip(el).map(|(n, &node)| n * nodal[node]).sum())
+}
+
+/// Reference coordinates of a point, or `None` if it is outside the element.
+pub(crate) fn local_coords(
+    mesh: &Mesh,
+    etype: ElemType,
+    el: &[usize],
+    pt: [f64; 2],
+) -> Option<(f64, f64)> {
     let p0 = mesh.coords[el[0]];
     let p1 = mesh.coords[el[1]];
     let p2 = mesh.coords[el[2]];
@@ -112,12 +124,7 @@ fn interpolate_in_elem(
             let eta =
                 ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det;
             if xi >= -1e-6 && eta >= -1e-6 && xi + eta <= 1.0 + 1e-6 {
-                let (n, _, _) = tensolyth_fem::shape_functions(etype, xi, eta);
-                let mut v = 0.0;
-                for (a, &na) in n.iter().enumerate() {
-                    v += na * nodal[el[a]];
-                }
-                return Some(v);
+                return Some((xi, eta));
             }
             None
         }
@@ -161,12 +168,7 @@ fn interpolate_in_elem(
                 }
             }
             if converged && xi.abs() <= 1.0 + 1e-5 && eta.abs() <= 1.0 + 1e-5 {
-                let (n, _, _) = tensolyth_fem::shape_functions(etype, xi.clamp(-1.0, 1.0), eta.clamp(-1.0, 1.0));
-                let mut v = 0.0;
-                for (a, &na) in n.iter().enumerate() {
-                    v += na * nodal[el[a]];
-                }
-                return Some(v);
+                return Some((xi.clamp(-1.0, 1.0), eta.clamp(-1.0, 1.0)));
             }
             None
         }

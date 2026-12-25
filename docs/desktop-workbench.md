@@ -87,9 +87,14 @@ Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager 
   - `Critical SRF State` next to the stage tabs shows the last stage on the verge of failure in all contours, diagrams, result windows, and VTU/CSV exports. `gamma_max [-]` shows the shear band.
 - **Deformed Overlays & Yield Symbols:**
   - Scrubbing `Deform x` updates the continuum mesh, structural elements, filled `Beam2` `Axial N` / `Shear V` / `Moment M` diagrams, principal stress trajectories, boundary restraint/load symbols, and plastic markers coherently in deformed space.
+  - **Bolts (`result_layers.rs`):** Axial force per bolt or grout bond along bolts and anchors. A thick red line means the bolt yields, a dashed one that the grout slips. Click a bolt to open its charts.
+  - **Interfaces:** Normal pressure, shear stress, plastic slip, or opening. `Size [px]` is the length of the largest value, which is labelled.
+- **Groundwater:** For stages solved with seepage conditions: the water table (`p = 0`) with its triangle, flow vectors whose length goes with the root of the velocity, and equipotentials labelled with their head. `Discharge section` takes two clicks and shows the flow through the line between them with an arrow in its direction. Every element crossed by the line counts, so end the line outside the ground to catch the whole flow.
+- **Yield symbols:**
   - Plastic elements distinguish **shear yielding (`✕`)** from **tensile / apex yielding (`○`)**.
 - **Interactive Inspection Windows:**
   - **Interpret Window:** Stage playback animation and double-click nodal stress/displacement readout.
   - **Query Line Profile:** Interactive 2-point canvas picker, multi-stage `egui_plot` comparison charts, and CSV export.
-  - **Structural Forces:** Arc-length `N-V-M` liner charts and bolt/tendon peak axial force summaries.
-  - **Contact & Equilibrium Audits:** Per-stage interface normal/shear resultant forces, gap/slip counts, and global vertical force-balance verification.
+  - **Structural Forces:** Arc-length `N-V-M` liner charts, and axial force and grout bond along one chosen bolt with their limits.
+  - **Support Capacity (`capacity_window.rs`):** Forces of a liner in the selected stage against its M-N and V-N envelopes for safety factors of 1.0, 1.2, 1.5, and 2.0, for the concrete or the steel in it. Linings from the Lining Designer bring their section along; for others, enter it in the window. Changing strengths does not discard results, and the window warns if the section does not have the stiffness the liner was solved with.
+  - **Contact & Equilibrium Audits:** Tractions, gap, and slip along one chosen interface, per-stage interface normal/shear resultant forces, gap/slip counts, and global vertical force-balance verification.

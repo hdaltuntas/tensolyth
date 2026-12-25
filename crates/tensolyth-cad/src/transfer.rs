@@ -49,6 +49,7 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
                             shotcrete_ea: 0.0,
                             shotcrete_ei: 0.0,
                             initial_capacity_percent: 100.0,
+                            section: None,
                         },
                     );
                     newly_added_tags.push(tag.clone());
