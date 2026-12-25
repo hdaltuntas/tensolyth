@@ -49,11 +49,7 @@ impl Window {
     fn frame_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         // Far enough apart that separate clicks are not a double click.
         self.time += 0.05;
-        self.run(egui::RawInput {
-            events,
-            modifiers,
-            ..Default::default()
-        });
+        self.run(egui::RawInput { events, modifiers, ..Default::default() });
     }
 
     fn run(&mut self, input: egui::RawInput) {
@@ -116,6 +112,30 @@ impl Window {
             pressed,
             modifiers: Modifiers::NONE,
         }]);
+    }
+
+    /// Where a text was drawn last.
+    fn find_text(&self, text: &str) -> Option<Pos2> {
+        self.shapes.iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text().contains(text) => {
+                Some(t.pos + 0.5 * t.galley.size())
+            }
+            _ => None,
+        })
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.find_text(text).is_some()
+    }
+
+    fn press_text(&mut self, text: &str) {
+        let at = self.find_text(text).unwrap_or_else(|| panic!("'{text}' is not shown"));
+        self.time += 1.0;
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.button(at, PointerButton::Primary, true);
+        self.button(at, PointerButton::Primary, false);
+        self.time += 1.0;
+        self.frame(vec![]);
     }
 
     fn click_with(&mut self, p: [f64; 2], button: PointerButton) {
@@ -345,9 +365,8 @@ fn point_load_is_placed_on_the_surface_and_stays_there() {
     w.app.selected_stage = 1;
     // Slightly below the surface: it belongs on it.
     w.click([15.3, 9.97]);
-    let loads = |w: &Window| -> Vec<usize> {
-        w.model().stages.iter().map(|s| s.loads.len()).collect()
-    };
+    let loads =
+        |w: &Window| -> Vec<usize> { w.model().stages.iter().map(|s| s.loads.len()).collect() };
     assert_eq!(loads(&w), [0, 1]);
     let place = |w: &Window| {
         let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
@@ -406,6 +425,116 @@ fn joints_and_one_sided_walls_reach_the_model() {
     };
     assert!(!ground_on(true) && ground_on(false));
     assert!(tensolyth_fem::run_model(m).is_ok());
+}
+
+#[test]
+fn joint_network_is_designed_drawn_and_solved() {
+    let mut w = Window::open();
+    w.app.cad.network.open = true;
+    let design = &mut w.app.cad.network.network;
+    design.kind = tensolyth_cad::NetworkKind::Parallel {
+        angle: 20.0,
+        spacing: 2.5,
+        length: 0.0,
+        persistence: 1.0,
+    };
+    w.frame(vec![]);
+    w.frame(vec![]);
+    let button = |w: &Window, label: &str| {
+        let text = |s: &egui::Shape| match s {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        };
+        w.shapes.iter().find_map(text).unwrap_or_else(|| panic!("no {label} in {:?}", w.texts()))
+    };
+    let click = |w: &mut Window, label: &str| {
+        let at = button(w, label);
+        w.button(at, PointerButton::Primary, true);
+        w.button(at, PointerButton::Primary, false);
+        w.frame(vec![]);
+    };
+    click(&mut w, "Add to the drawing");
+    assert_eq!(w.app.drawing.networks.len(), 1, "{}", w.app.cad.network.error);
+    let count =
+        |w: &Window| w.app.drawing.network_joints(&w.app.drawing.networks[0]).unwrap().len();
+    let before = count(&w);
+    // The same name again changes the network instead of adding one.
+    if let tensolyth_cad::NetworkKind::Parallel { spacing, .. } =
+        &mut w.app.cad.network.network.kind
+    {
+        *spacing = 4.0;
+    }
+    w.frame(vec![]);
+    click(&mut w, "Update");
+    assert!(w.app.drawing.networks.len() == 1 && count(&w) < before);
+    assert!(w.says("joints (joint network)"));
+    w.ctrl(Key::Z);
+    assert_eq!(count(&w), before);
+
+    assert!(w.app.remesh());
+    let m = w.model();
+    assert_eq!(m.interfaces.keys().collect::<Vec<_>>(), ["joints"]);
+    assert!(m.stages.iter().all(|s| s.active_structures.contains("joints")));
+    assert!(tensolyth_fem::run_model(m).is_ok());
+}
+
+#[test]
+fn every_law_can_be_edited() {
+    use tensolyth_model::{
+        ConstitutiveParams, InterfaceLaw, InterfaceSpec, MaterialSpec, SmallStrain,
+    };
+    let mut w = Window::open();
+    let mut hs = MaterialSpec::hardening_soil("hs", 3e4, 5.0, 32.0, 19.0);
+    if let ConstitutiveParams::HardeningSoil { small_strain, .. } = &mut hs.params {
+        *small_strain = Some(SmallStrain { g0: 1.2e5, gamma_07: 1.5e-4 });
+    }
+    let mut clay = MaterialSpec::soft_soil("clay", 0.1, 0.02, 5.0, 25.0, 16.0);
+    if let ConstitutiveParams::SoftSoil { mu_star, .. } = &mut clay.params {
+        *mu_star = Some(0.004);
+    }
+    let layered = MaterialSpec::elastic("layered", 0.0, 0.0, 25.0).with_params(
+        ConstitutiveParams::TransverselyIsotropic {
+            e: 1e7,
+            e_n: 5e6,
+            nu: 0.2,
+            nu_n: 0.2,
+            g_n: 2e6,
+            angle: 30.0,
+        },
+    );
+    let mc = MaterialSpec::mohr_coulomb("mc", 5e4, 0.3, 15.0, 28.0, 0.0, 19.0);
+    let model = w.app.model.as_mut().unwrap();
+    for m in [&hs, &clay, &layered, &mc] {
+        model.materials.insert(m.name.clone(), m.clone());
+    }
+    let joint = InterfaceSpec::barton_bandis("rough", 1e6, 1e5, 8.0, 5e4, 28.0);
+    model.interfaces.insert("rough".into(), joint.clone());
+    assert_eq!(joint.law, InterfaceLaw::BartonBandis);
+    w.app.editors.show_materials = true;
+    let expected = [
+        ("hs", "gamma_0.7: "),
+        ("clay", "Creep mu*"),
+        ("layered", "+ Joint set"),
+        ("mc", "Loses strength after yielding"),
+    ];
+    for (name, text) in expected {
+        w.app.editors.selected_mat = name.into();
+        w.frame(vec![]);
+        w.frame(vec![]);
+        assert!(w.texts().iter().any(|t| t.contains(text)), "{name}: {:?}", w.texts());
+    }
+    w.app.editors.show_materials = false;
+    w.app.editors.show_structures = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.texts().iter().any(|t| t.contains("JRC: ")));
+    // Looking at values must not change them.
+    let m = w.model();
+    assert_eq!([&m.materials["hs"], &m.materials["clay"]], [&hs, &clay]);
+    assert_eq!([&m.materials["layered"], &m.materials["mc"]], [&layered, &mc]);
+    assert_eq!(m.interfaces["rough"], joint);
 }
 
 #[test]
@@ -1149,4 +1278,113 @@ fn exports_write_files_and_leave_the_window_alone() {
     w.app.export(Export::Svg, &dir.join("missing").join("a.svg"));
     assert!(w.app.status_text.starts_with("Export failed"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn geogrids_and_bolts_across_the_mesh_are_drawn() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawGeogrid;
+    w.click([13.0, 8.0]);
+    w.click([19.0, 8.0]);
+    w.click_with([19.0, 8.0], PointerButton::Secondary);
+    w.app.cad.tool = CadTool::DrawBolt;
+    w.app.cad.bolt.across = true;
+    w.click([12.0, 7.0]);
+    w.click([16.0, 5.0]);
+    assert!(w.app.remesh());
+    let m = w.model();
+    let grid = m.mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("geogrid_1")).unwrap();
+    assert!(grid.ne() > 1 && m.bolts["geogrid_1"].tension_only);
+    let bolt = &w.app.drawing.bolts[0];
+    assert!(bolt.across && m.bolts.contains_key(bolt.tag()));
+    assert!(!m.mesh.hanging.is_empty());
+    m.validate().unwrap();
+}
+
+#[test]
+fn conditions_of_a_stage_are_shown_and_solved() {
+    use tensolyth_model::*;
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    let model = w.app.model.as_mut().unwrap();
+    let soil = model.region_material[&1].clone();
+    let stage = &mut model.stages[1];
+    stage.fixities = vec![
+        Fixity::sliding("left", Roller::Normal),
+        Fixity::sliding("right", Roller::Along(30.0)),
+    ];
+    stage.released = vec!["left".into(), "right".into()];
+    let spring = |name: &str, place| Spring {
+        name: name.into(),
+        place,
+        stiffness: [100.0, 50.0],
+        compression_only: false,
+    };
+    stage.springs = vec![
+        spring("bed", SpringPlace::Bed("right".into())),
+        spring("nodes", SpringPlace::Nodes("top".into())),
+    ];
+    stage.pore_rules.insert(soil, PoreRule::Overburden { ru: 0.1 });
+    stage.core_softening.insert(2, 50.0);
+    let points = vec![[0.0, 0.0], [20.0, 1.0]];
+    stage.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        q: [1.0, -5.0],
+        profile: Some(LoadProfile { vertical: false, points }),
+        ..EdgeLoad::default()
+    }));
+    stage.dynamics = Some(Dynamics {
+        record: vec![[0.0, 0.0], [0.05, 0.5], [0.1, 0.0]],
+        watch: vec![WatchPoint { name: "top".into(), at: [0.0, 10.0] }],
+        ..Dynamics::new(0.1, 5)
+    });
+    let before = w.model().stages.clone();
+    w.app.mode = WorkspaceMode::MeshAndResults;
+    w.app.editors.show_stages = true;
+    w.frame(vec![]);
+    for title in
+        ["Supports and springs of this stage", "Pore pressure rules", "Tunnel core", "Shaking"]
+    {
+        w.frame(vec![]);
+        w.press_text(title);
+    }
+    w.frame(vec![]);
+    assert!(w.shows("Compression only") && w.shows("Set factors"));
+    w.app.editors.show_boundaries = true;
+    w.app.editors.show_structures = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert_eq!(w.model().stages, before, "showing changes nothing");
+
+    let result = tensolyth_fem::run_model(w.model()).unwrap();
+    w.app.result = Some(result);
+    w.app.results_win.show_motion = true;
+    w.app.results_win.show_structures = true;
+    w.app.editors.show_stages = false;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.shows("Largest acceleration in the model"));
+    assert!(w.shows("Spring 'bed'"));
+}
+
+#[test]
+fn sliding_supports_and_beds_are_assigned_by_picking() {
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    w.app.assign.tool = Some(AssignTool::Boundary);
+    let pick = |w: &mut Window| {
+        let segments = w.app.drawing.boundary_segments().unwrap();
+        let right = segments.iter().find(|s| s.ends.iter().all(|p| p[0] == 20.0)).unwrap();
+        w.app.assign.picked = vec![right.span.clone()];
+    };
+    pick(&mut w);
+    w.app.assign_to_boundary(BoundaryCommand::Slide);
+    pick(&mut w);
+    w.app.assign_to_boundary(BoundaryCommand::Bed(500.0));
+    let m = w.model();
+    m.validate().unwrap();
+    assert!(m.stages[0].fixities.is_empty() && m.stages[0].springs.is_empty());
+    let stage = &m.stages[1];
+    assert!(m.mesh.node_sets.contains_key(&stage.fixities[0].node_set));
+    assert!(m.mesh.edge_sets.contains_key(stage.springs[0].place.set()));
 }

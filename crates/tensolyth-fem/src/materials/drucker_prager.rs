@@ -7,8 +7,8 @@
 //!   division-by-zero or negative plastic multipliers under softening.
 
 use super::{
-    equivalent_plastic_strain_inc, isotropic_elastic_d, mat4_vec, strength_ratio, ConstitutiveModel,
-    MaterialOutput,
+    equivalent_plastic_strain_inc, isotropic_elastic_d, mat4_vec, strength_ratio,
+    ConstitutiveModel, MaterialOutput,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 use tensolyth_model::DpMatch;
@@ -54,9 +54,7 @@ impl DruckerPrager {
 
     pub fn new(e: f64, nu: f64, alpha: f64, beta: f64, k0: f64, h_bar: f64) -> Result<Self> {
         if !e.is_finite() || e <= 0.0 || !(-1.0 < nu && nu < 0.5) {
-            return Err(TensoLythError::Model(
-                "DruckerPrager: invalid E or nu".into(),
-            ));
+            return Err(TensoLythError::Model("DruckerPrager: invalid E or nu".into()));
         }
         let g = e / (2.0 * (1.0 + nu));
         let k_bulk = e / (3.0 * (1.0 - 2.0 * nu));
@@ -69,17 +67,7 @@ impl DruckerPrager {
             )));
         }
         let d = isotropic_elastic_d(e, nu);
-        Ok(Self {
-            e,
-            nu,
-            g,
-            k_bulk,
-            alpha,
-            beta,
-            k0,
-            h_bar,
-            d,
-        })
+        Ok(Self { e, nu, g, k_bulk, alpha, beta, k0, h_bar, d })
     }
 }
 
@@ -168,12 +156,8 @@ impl ConstitutiveModel for DruckerPrager {
             let p_apex = k_curr / (3.0 * self.alpha);
             let sig = [p_apex, p_apex, p_apex, 0.0];
             // Plastic strain increment: dep_p = D^{-1} * (sig_tr - sig).
-            let ds = [
-                sig_tr[0] - sig[0],
-                sig_tr[1] - sig[1],
-                sig_tr[2] - sig[2],
-                sig_tr[3] - sig[3],
-            ];
+            let ds =
+                [sig_tr[0] - sig[0], sig_tr[1] - sig[1], sig_tr[2] - sig[2], sig_tr[3] - sig[3]];
             let inv_e = 1.0 / self.e;
             let dep_p = [
                 inv_e * (ds[0] - self.nu * (ds[1] + ds[2])),
@@ -191,11 +175,7 @@ impl ConstitutiveModel for DruckerPrager {
         }
 
         // Smooth cone radial return.
-        let factor = if rho > 1e-30 {
-            1.0 - self.g * dgamma / rho
-        } else {
-            0.0
-        };
+        let factor = if rho > 1e-30 { 1.0 - self.g * dgamma / rho } else { 0.0 };
         let p_new = p - 3.0 * self.k_bulk * self.beta * dgamma;
         let sig = [
             p_new + factor * s_dev[0],
@@ -209,12 +189,7 @@ impl ConstitutiveModel for DruckerPrager {
 
         // Consistent algorithmic tangent on the smooth cone.
         let n_dev = if rho > 1e-30 {
-            [
-                s_dev[0] / rho,
-                s_dev[1] / rho,
-                s_dev[2] / rho,
-                s_dev[3] / rho,
-            ]
+            [s_dev[0] / rho, s_dev[1] / rho, s_dev[2] / rho, s_dev[3] / rho]
         } else {
             [0.0; 4]
         };
@@ -222,11 +197,7 @@ impl ConstitutiveModel for DruckerPrager {
         // Note: d(rho)/d(sig) = [n0/2, n1/2, n2/2, n3] in stress space, and D*n_flow = G*n_dev + 3*K*beta*I.
         let mut dep = self.d;
         // Deviatoric projection factor from radial return:
-        let c_dev = if rho > 1e-30 {
-            2.0 * self.g * self.g * dgamma / rho
-        } else {
-            0.0
-        };
+        let c_dev = if rho > 1e-30 { 2.0 * self.g * self.g * dgamma / rho } else { 0.0 };
         // P_dev in engineering Voigt:
         let p_dev = [
             [2.0 / 3.0, -1.0 / 3.0, -1.0 / 3.0, 0.0],
@@ -252,23 +223,15 @@ impl ConstitutiveModel for DruckerPrager {
             self.g * n_dev[2] + 3.0 * self.k_bulk * self.beta * m[2],
             self.g * n_dev[3],
         ];
-        let c_nn = if rho > 1e-30 {
-            self.g * self.g * dgamma / rho
-        } else {
-            0.0
-        };
+        let c_nn = if rho > 1e-30 { self.g * self.g * dgamma / rho } else { 0.0 };
 
         for i in 0..4 {
             for j in 0..4 {
-                dep[i][j] -= c_dev * p_dev[i][j] - c_nn * n_dev[i] * n_dev[j] + b_d[i] * a_d[j] / denom;
+                dep[i][j] -=
+                    c_dev * p_dev[i][j] - c_nn * n_dev[i] * n_dev[j] + b_d[i] * a_d[j] / denom;
             }
         }
 
-        Ok(MaterialOutput {
-            sig,
-            q: vec![ep_bar_old + dq],
-            dep,
-            flag: PlasticFlag::Shear,
-        })
+        Ok(MaterialOutput { sig, q: vec![ep_bar_old + dq], dep, flag: PlasticFlag::Shear })
     }
 }

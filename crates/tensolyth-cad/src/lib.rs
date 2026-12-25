@@ -12,6 +12,7 @@ pub mod edit;
 mod geom;
 pub mod meshing;
 pub mod natm;
+pub mod network;
 pub mod regions;
 mod sides;
 pub mod snap;
@@ -25,6 +26,7 @@ pub use edit::*;
 pub use geom::is_simple_polygon;
 pub use meshing::*;
 pub use natm::*;
+pub use network::*;
 pub use regions::*;
 pub use snap::*;
 pub use transfer::*;
@@ -34,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
+    add_bars_along, add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
     unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
 };
 use tensolyth_model::{ConcreteSection, LinerSection, LinerSpec, Mesh, SteelSection};
@@ -58,19 +60,17 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum CadLineKind {
+    #[default]
     Constraint,
     Split,
     Liner,
     Pile,
     /// Rock joint, fault, or other contact between ground and ground.
     Joint,
-}
-
-impl Default for CadLineKind {
-    fn default() -> Self {
-        Self::Constraint
-    }
+    /// Geotextile or geogrid, which takes tension only.
+    Geogrid,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,9 +106,17 @@ pub struct Drawing {
     pub element: ElementShape,
     #[serde(default)]
     pub grading: Option<MeshGrading>,
+    /// Leave mesh nodes on the straight pieces of circles and vaults instead of the true arc.
+    #[serde(default)]
+    pub straight_arcs: bool,
+    /// Largest number of rings of radial elements around tunnels and shafts.
+    #[serde(default)]
+    pub radial_layers: usize,
     /// Positions of point loads, where the mesh gets nodes.
     #[serde(default)]
     pub load_points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub networks: Vec<JointNetwork>,
 }
 
 impl Drawing {
@@ -130,6 +138,7 @@ impl Drawing {
             && !self.lines.iter().any(|l| l.name == n)
             && !self.bolts.iter().any(is_bolt)
             && !self.boundary_groups.iter().any(|g| g.name == n)
+            && !self.networks.iter().any(|j| j.name == n)
     }
 
     /// Whether both drawings give the same mesh, whatever is hidden.
@@ -139,16 +148,14 @@ impl Drawing {
             d.regions.iter_mut().for_each(|r| r.visible = true);
             d.lines.iter_mut().for_each(|l| l.visible = true);
             d.bolts.iter_mut().for_each(|b| b.visible = true);
+            d.networks.iter_mut().for_each(|n| n.visible = true);
             d
         };
         shown(self) == shown(other)
     }
 
     pub fn new(mesh_size: f64) -> Self {
-        Self {
-            mesh_size: mesh_size.max(0.05),
-            ..Self::default()
-        }
+        Self { mesh_size: mesh_size.max(0.05), ..Self::default() }
     }
 
     pub fn add_rectangle(
@@ -214,7 +221,12 @@ impl Drawing {
         });
     }
 
-    pub fn add_line(&mut self, name: impl Into<String>, vertices: Vec<[f64; 2]>, kind: CadLineKind) {
+    pub fn add_line(
+        &mut self,
+        name: impl Into<String>,
+        vertices: Vec<[f64; 2]>,
+        kind: CadLineKind,
+    ) {
         let name = self.unused_name(&name.into());
         self.lines.push(CadLine {
             name,
@@ -237,10 +249,17 @@ impl Drawing {
             kind: BoltKind::EndAnchored,
             bonded_length: 0.0,
             group: None,
+            across: false,
         });
     }
 
-    pub fn add_refinement_zone(&mut self, name: impl Into<String>, center: [f64; 2], radius: f64, h_local: f64) {
+    pub fn add_refinement_zone(
+        &mut self,
+        name: impl Into<String>,
+        center: [f64; 2],
+        radius: f64,
+        h_local: f64,
+    ) {
         self.refinement_zones.push(RefinementZone {
             name: name.into(),
             center,
@@ -303,19 +322,26 @@ impl Drawing {
         for f in &faces {
             dom.add_seed(f.face.seed, f.region);
         }
+        dom.curved = !self.straight_arcs;
+        dom.rings = self.rings(&faces);
 
         let sz = self.size_field(&faces)?;
-        let mut mesh = unstructured_mesh_sized(&dom, &sz, etype)?;
+        let mut jointed = dom.clone();
+        self.add_networks_to_domain(&mut jointed)?;
+        let mut mesh = unstructured_mesh_sized(&jointed, &sz, etype)?;
         self.check_load_points(&mesh)?;
         sides::add_side_sets(self, &dom, &mut mesh);
         boundary::add_group_sets(self, &dom, &mut mesh);
 
         let mut rings: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for line in &self.lines {
-            if matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile)
-                && mesh.edge_sets.contains_key(&line.name)
-            {
-                mesh = add_beams(&mesh, &line.name, &line.name)?;
+            let is_support =
+                matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile | CadLineKind::Geogrid);
+            if is_support && mesh.edge_sets.contains_key(&line.name) {
+                mesh = match line.kind {
+                    CadLineKind::Geogrid => add_bars_along(&mesh, &line.name, &line.name)?,
+                    _ => add_beams(&mesh, &line.name, &line.name)?,
+                };
                 if let Some(ring) = &line.ring {
                     rings.entry(ring).or_default().push(&line.name);
                 }
@@ -338,20 +364,17 @@ impl Drawing {
 
         for lines in rings.values() {
             let tags: Vec<String> = lines.iter().map(|l| format!("{l}_ifR")).collect();
-            let parts: Vec<(&str, &str)> = lines
-                .iter()
-                .zip(&tags)
-                .map(|(&line, tag)| (line, tag.as_str()))
-                .collect();
+            let parts: Vec<(&str, &str)> =
+                lines.iter().zip(&tags).map(|(&line, tag)| (line, tag.as_str())).collect();
             mesh = insert_joined_interface(&mesh, &parts, InterfaceSide::Right)?;
         }
 
-        let joints: Vec<(&str, &str)> = self
-            .lines
-            .iter()
-            .filter(|l| l.kind == CadLineKind::Joint)
-            .map(|l| (l.name.as_str(), l.name.as_str()))
-            .collect();
+        let drawn = self.lines.iter().filter(|l| l.kind == CadLineKind::Joint).map(|l| &l.name);
+        let networks = self.networks.iter().map(|n| &n.name);
+        // A small area may have no joints.
+        let networks = networks.filter(|n| mesh.edge_sets.contains_key(*n));
+        let joints: Vec<(&str, &str)> =
+            drawn.chain(networks).map(|n| (n.as_str(), n.as_str())).collect();
         if !joints.is_empty() {
             mesh = insert_joints(&mesh, &joints)?;
         }
@@ -492,7 +515,10 @@ impl LiningSystem {
                 tensile: self.shotcrete_strength[1],
             }),
             // Ribs without inertia or height cannot be checked in bending.
-            steel: [steel.area, steel.inertia, steel.height].iter().all(|&v| v > 0.0).then_some(steel),
+            steel: [steel.area, steel.inertia, steel.height]
+                .iter()
+                .all(|&v| v > 0.0)
+                .then_some(steel),
         };
         let spec = LinerSpec {
             name: self.name.clone(),
@@ -507,6 +533,9 @@ impl LiningSystem {
             initial_capacity_percent: 100.0,
             section: Some(section),
             permeable: false,
+            yields_at: None,
+            offset: 0.0,
+            layer_of: None,
         };
         spec.validate()?;
         Ok(spec)
@@ -613,23 +642,19 @@ mod tests {
     #[test]
     fn ribs_off_the_middle_stiffen_the_lining() {
         let bending = |cover: f64| {
-            let lining = LiningSystem {
-                cover,
-                ..LiningSystem::default()
-            };
+            let lining = LiningSystem { cover, ..LiningSystem::default() };
             lining.to_liner_spec().map(|s| s.e * s.i)
         };
         let l = LiningSystem::default();
         let shotcrete = l.e_shotcrete * l.thickness;
         let steel = l.e_steel * l.rib_area / l.rib_spacing;
-        let centered = l.e_shotcrete * l.thickness.powi(3) / 12.0
-            + l.e_steel * l.rib_inertia / l.rib_spacing;
+        let centered =
+            l.e_shotcrete * l.thickness.powi(3) / 12.0 + l.e_steel * l.rib_inertia / l.rib_spacing;
         let middle = 0.5 * (l.thickness - l.rib_height);
         assert!((bending(middle).unwrap() / centered - 1.0).abs() < 1e-12);
         // Two bars 0.04 m apart act about their common centroid.
         let to_steel = 0.04 * shotcrete / (shotcrete + steel);
-        let expected =
-            centered + steel * to_steel.powi(2) + shotcrete * (0.04 - to_steel).powi(2);
+        let expected = centered + steel * to_steel.powi(2) + shotcrete * (0.04 - to_steel).powi(2);
         assert!((bending(middle - 0.04).unwrap() / expected - 1.0).abs() < 1e-12);
         assert!(bending(0.12).is_err(), "ribs would stick out");
     }

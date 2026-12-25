@@ -44,11 +44,7 @@ impl BoundarySegment {
     /// Span of one end point.
     pub fn end_span(&self, end: usize) -> EdgeSpan {
         let at = [self.span.from, self.span.to][end];
-        EdgeSpan {
-            edge: self.span.edge.clone(),
-            from: at,
-            to: at,
-        }
+        EdgeSpan { edge: self.span.edge.clone(), from: at, to: at }
     }
 }
 
@@ -125,10 +121,7 @@ fn span_node(edges: &BTreeMap<String, Segments>, mesh: &Mesh, span: &EdgeSpan) -
     let p = point_at(edges.get(&span.edge)?, span.from);
     let off = |n: usize| (mesh.coords[n][0] - p[0]).hypot(mesh.coords[n][1] - p[1]);
     let nodes = mesh.node_sets.get(&span.edge)?;
-    nodes
-        .iter()
-        .copied()
-        .min_by(|&a, &b| off(a).total_cmp(&off(b)))
+    nodes.iter().copied().min_by(|&a, &b| off(a).total_cmp(&off(b)))
 }
 
 fn key(edge: &[usize]) -> (usize, usize) {
@@ -189,11 +182,7 @@ impl Drawing {
                 let half = 0.5 * length(&(ends[0], ends[1])) / line.iter().map(length).sum::<f64>();
                 let at = fraction_at(line, mid);
                 out.push(BoundarySegment {
-                    span: EdgeSpan {
-                        edge: name.to_string(),
-                        from: at - half,
-                        to: at + half,
-                    },
+                    span: EdgeSpan { edge: name.to_string(), from: at - half, to: at + half },
                     ends,
                     junctions: [w[0], w[1]],
                 });
@@ -211,10 +200,7 @@ impl Drawing {
     /// Store picked pieces under a new name, which the next mesh has as edge and node set.
     pub fn add_boundary_group(&mut self, prefix: &str, spans: Vec<EdgeSpan>) -> String {
         let name = self.unused_name(&format!("{prefix}_{}", self.boundary_groups.len() + 1));
-        self.boundary_groups.push(BoundaryGroup {
-            name: name.clone(),
-            spans,
-        });
+        self.boundary_groups.push(BoundaryGroup { name: name.clone(), spans });
         name
     }
 
@@ -255,7 +241,8 @@ impl Drawing {
 
         let mut kept: Vec<Fixity> = Vec::new();
         for mut fixity in std::mem::take(&mut model.fixities) {
-            let rest: Vec<EdgeSpan> = if let Some(set) = model.mesh.edge_sets.get(&fixity.node_set) {
+            let rest: Vec<EdgeSpan> = if let Some(set) = model.mesh.edge_sets.get(&fixity.node_set)
+            {
                 let covered: HashSet<(usize, usize)> = set.iter().map(|e| key(e)).collect();
                 if covered.is_disjoint(&taken) {
                     kept.push(fixity);
@@ -283,7 +270,13 @@ impl Drawing {
                 }
             };
             if !rest.is_empty() {
+                let before = std::mem::take(&mut fixity.node_set);
                 fixity.node_set = self.add_boundary_group("restraint", rest);
+                for stage in &mut model.stages {
+                    if stage.released.contains(&before) {
+                        stage.released.push(fixity.node_set.clone());
+                    }
+                }
                 kept.push(fixity);
             }
         }
@@ -300,12 +293,7 @@ impl Drawing {
 /// Names of all node and edge sets a model refers to.
 fn referenced_sets(model: &Model) -> HashSet<&str> {
     fn of_water<'a>(water: &'a WaterCondition, out: &mut HashSet<&'a str>) {
-        if let WaterCondition::Seepage {
-            head_bcs,
-            flux_bcs,
-            seepage_faces,
-        } = water
-        {
+        if let WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } = water {
             out.extend(head_bcs.iter().map(|h| h.node_set.as_str()));
             out.extend(flux_bcs.iter().map(|f| f.edge_set.as_str()));
             out.extend(seepage_faces.iter().map(String::as_str));
@@ -323,6 +311,9 @@ fn referenced_sets(model: &Model) -> HashSet<&str> {
         }));
         out.extend(stage.drains.iter().map(|d| d.node_set.as_str()));
         out.extend(stage.sealed.iter().map(String::as_str));
+        out.extend(stage.fixities.iter().map(|f| f.node_set.as_str()));
+        out.extend(stage.springs.iter().map(|s| s.place.set()));
+        out.extend(stage.dynamics.iter().flat_map(|d| d.open_edges()).map(String::as_str));
         of_water(&stage.water, &mut out);
     }
     out
@@ -381,6 +372,7 @@ mod tests {
             edge_set: name.clone(),
             qn: 50.0,
             qt: 0.0,
+            ..EdgeLoad::default()
         })];
         let m = remesh(&d, &m);
         assert_eq!(set_range(&m, &name, 0), (8.0, 20.0));
@@ -406,7 +398,7 @@ mod tests {
 
         // Free the left side above the bench, then fix the same piece fully.
         let upper = segment(&d, [0.0, 8.0]).span;
-        d.restrain(&mut m, &[upper.clone()], false, false).unwrap();
+        d.restrain(&mut m, std::slice::from_ref(&upper), false, false).unwrap();
         let mut m = remesh(&d, &m);
         assert_eq!(held(&m, [0.0, 10.0]), (false, false));
         assert_eq!(held(&m, [0.0, 3.0]), (true, false));
@@ -426,7 +418,7 @@ mod tests {
         let end = if top.ends[0][0] == 8.0 { 0 } else { 1 };
         let corner = top.end_span(end);
         assert_eq!(d.point_of(&corner), Some([8.0, 10.0]));
-        d.restrain(&mut m, &[corner.clone()], false, true).unwrap();
+        d.restrain(&mut m, std::slice::from_ref(&corner), false, true).unwrap();
         let mut m = remesh(&d, &m);
         assert_eq!(held(&m, [8.0, 10.0]), (false, true));
         assert_eq!(held(&m, [9.0, 10.0]), (false, false));
@@ -439,7 +431,8 @@ mod tests {
     #[test]
     fn freeing_everything_stays_free_after_meshing() {
         let (mut d, mut m) = block();
-        let all: Vec<EdgeSpan> = d.boundary_segments().unwrap().into_iter().map(|s| s.span).collect();
+        let all: Vec<EdgeSpan> =
+            d.boundary_segments().unwrap().into_iter().map(|s| s.span).collect();
         d.restrain(&mut m, &all, false, false).unwrap();
         assert!(remesh(&d, &m).fixities.is_empty());
     }
@@ -456,7 +449,8 @@ mod tests {
             let name = d.add_boundary_group("load", vec![s.span.clone()]);
             let mesh = d.to_mesh(ElemType::T3).unwrap();
             let picked = &mesh.edge_sets[&name];
-            let sum: f64 = picked.iter().map(|e| length(&(mesh.coords[e[0]], mesh.coords[e[1]]))).sum();
+            let sum: f64 =
+                picked.iter().map(|e| length(&(mesh.coords[e[0]], mesh.coords[e[1]]))).sum();
             assert!((sum - length(&(s.ends[0], s.ends[1]))).abs() < 1e-9);
         }
     }

@@ -24,6 +24,10 @@ pub struct DofMap {
     /// Per mesh block, which interface elements transmit traction (empty for other blocks). An
     /// element of an active interface does not if the ground behind one of its faces is excavated.
     pub live_interfaces: Vec<Vec<bool>>,
+    /// False for hanging nodes whose ground is excavated. Bolt elements there do nothing.
+    pub grounded: Vec<bool>,
+    /// Slip unknowns of bolts that lie only in excavated ground.
+    pub idle_slip: Vec<usize>,
 }
 
 /// Undirected key of the edge between two nodes.
@@ -61,7 +65,8 @@ fn find_live_interfaces(
     root: &[usize],
 ) -> Vec<Vec<bool>> {
     let mut live: Vec<Vec<bool>> = vec![Vec::new(); mesh.blocks.len()];
-    let is_active = |tag: &Option<String>| tag.as_ref().is_some_and(|t| active_structures.contains(t));
+    let is_active =
+        |tag: &Option<String>| tag.as_ref().is_some_and(|t| active_structures.contains(t));
     if !mesh.blocks.iter().any(|b| b.is_interface()) {
         return live;
     }
@@ -102,21 +107,14 @@ fn find_live_interfaces(
             continue;
         }
         for (elem, el) in b.conn.chunks(b.nen()).enumerate() {
-            let faces: Vec<Vec<usize>> = el
-                .chunks(b.nen() / 2)
-                .map(|f| f.iter().map(|&n| root[n]).collect())
-                .collect();
+            let faces: Vec<Vec<usize>> =
+                el.chunks(b.nen() / 2).map(|f| f.iter().map(|&n| root[n]).collect()).collect();
             let edges = [0, 1].map(|f| edge_key(faces[f][0], faces[f][1]));
             let loose = (0..2)
                 .filter(|&f| !ground.contains(&edges[f]) && !beam_along(&beams, &faces[f]))
                 .map(|f| edges[f])
                 .collect();
-            candidates.push(Candidate {
-                block: bi,
-                elem,
-                loose,
-                edges,
-            });
+            candidates.push(Candidate { block: bi, elem, loose, edges });
         }
     }
     loop {
@@ -196,6 +194,17 @@ impl DofMap {
         }
 
         let root: Vec<usize> = (0..nn).map(|i| find(&mut parent, i)).collect();
+        let mut grounded = vec![true; nn];
+        if !mesh.hanging.is_empty() {
+            let active = |b: &&tensolyth_model::ElementBlock| {
+                b.region.is_some_and(|r| active_regions.contains(&r))
+            };
+            let blocks = mesh.blocks.iter().filter(|b| b.is_continuum()).filter(active);
+            let ground: HashSet<usize> = blocks.flat_map(|b| &b.conn).map(|&n| root[n]).collect();
+            for h in &mesh.hanging {
+                grounded[h.node] = h.hosts.iter().all(|(n, _)| ground.contains(&root[*n]));
+            }
+        }
         let live_interfaces = find_live_interfaces(mesh, active_regions, active_structures, &root);
         for (b, live) in mesh.blocks.iter().zip(&live_interfaces) {
             for (el, _) in b.conn.chunks(b.nen()).zip(live).filter(|(_, &l)| l) {
@@ -263,7 +272,24 @@ impl DofMap {
             }
         }
 
+        let mut idle_slip = Vec::new();
+        if grounded.contains(&false) {
+            let mut held: HashSet<usize> = HashSet::new();
+            for b in &mesh.blocks {
+                if !matches!(b.etype, ElemType::Bond4 | ElemType::Tendon3) {
+                    continue;
+                }
+                // Two nodes in the ground come before those on the bar.
+                let live = b.conn.chunks(b.nen()).filter(|el| el[..2].iter().all(|&n| grounded[n]));
+                held.extend(live.flat_map(|el| &el[2..]));
+            }
+            let idle = (0..nn).filter(|n| slip_dof[*n] != usize::MAX && !held.contains(n));
+            idle_slip = idle.map(|n| slip_dof[n]).collect();
+        }
+
         Self {
+            grounded,
+            idle_slip,
             nn,
             ndof,
             u_dof,

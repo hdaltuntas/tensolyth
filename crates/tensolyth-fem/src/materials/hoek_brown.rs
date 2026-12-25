@@ -7,8 +7,8 @@
 
 use super::{
     equivalent_plastic_strain_principal, isotropic_elastic_d, isotropic_principal_d, mat4_vec,
-    principal_tangent_from_active, reconstruct_from_principal, solve_small, spectral_decompose,
-    mean_and_deviators, strength_ratio, ConstitutiveModel, MaterialOutput, MAX_STRENGTH_FACTOR,
+    mean_and_deviators, principal_tangent_from_active, reconstruct_from_principal, solve_small,
+    spectral_decompose, strength_ratio, ConstitutiveModel, MaterialOutput, MAX_STRENGTH_FACTOR,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 
@@ -128,12 +128,7 @@ impl HoekBrown {
     }
 
     fn return_principal(&self, s_tr: [f64; 3]) -> Result<([f64; 3], [[f64; 3]; 3], PlasticFlag)> {
-        let scale = s_tr[0]
-            .abs()
-            .max(s_tr[1].abs())
-            .max(s_tr[2].abs())
-            .max(self.sigci)
-            .max(1.0);
+        let scale = s_tr[0].abs().max(s_tr[1].abs()).max(s_tr[2].abs()).max(self.sigci).max(1.0);
         let ftol = 1e-8 * scale;
 
         if s_tr[0] <= self.s_apex + ftol && self.f_hb(s_tr[0], s_tr[2]) <= ftol {
@@ -157,11 +152,7 @@ impl HoekBrown {
         // 1. Smooth main surface return: s(lam) = s_tr - lam * db0, solve f(s1(lam), s3(lam)) = 0.
         if let Some(lam) = self.solve_1d_return(s_tr[0], s_tr[2], db0[0], db0[2], ftol) {
             if lam >= -1e-10 * scale / self.g.max(1e-300) {
-                let s = [
-                    s_tr[0] - lam * db0[0],
-                    s_tr[1] - lam * db0[1],
-                    s_tr[2] - lam * db0[2],
-                ];
+                let s = [s_tr[0] - lam * db0[0], s_tr[1] - lam * db0[1], s_tr[2] - lam * db0[2]];
                 if s[0] <= self.s_apex + ftol
                     && s[0] + ftol >= s[1]
                     && s[1] + ftol >= s[2]
@@ -214,11 +205,7 @@ impl HoekBrown {
         // 4. Tensile apex cone check: verify returning to `s_apex` requires tensile plastic flow
         // (`ds = s_tr - s_apex` has positive volumetric expansion or `s_tr[0] > s_apex`).
         // Never allow a deep compressive trial state to snap spuriously to isotropic tension!
-        let ds_ap = [
-            s_tr[0] - self.s_apex,
-            s_tr[1] - self.s_apex,
-            s_tr[2] - self.s_apex,
-        ];
+        let ds_ap = [s_tr[0] - self.s_apex, s_tr[1] - self.s_apex, s_tr[2] - self.s_apex];
         let ep_ap = [
             self.dp_inv[0][0] * ds_ap[0]
                 + self.dp_inv[0][1] * ds_ap[1]
@@ -271,16 +258,8 @@ impl HoekBrown {
     ) -> Option<([f64; 3], f64, f64)> {
         // Parametrize la = 0.5 * (lam + delta), lb = 0.5 * (lam - delta).
         // Sum vector d_sum = 0.5 * (dba + dbb), diff vector d_dif = 0.5 * (dba - dbb).
-        let d_sum = [
-            0.5 * (dba[0] + dbb[0]),
-            0.5 * (dba[1] + dbb[1]),
-            0.5 * (dba[2] + dbb[2]),
-        ];
-        let d_dif = [
-            0.5 * (dba[0] - dbb[0]),
-            0.5 * (dba[1] - dbb[1]),
-            0.5 * (dba[2] - dbb[2]),
-        ];
+        let d_sum = [0.5 * (dba[0] + dbb[0]), 0.5 * (dba[1] + dbb[1]), 0.5 * (dba[2] + dbb[2])];
+        let d_dif = [0.5 * (dba[0] - dbb[0]), 0.5 * (dba[1] - dbb[1]), 0.5 * (dba[2] - dbb[2])];
         // Notice: by symmetry of `b0` and `b2` (left edge: d_sum[0] == d_sum[1]) or `b0` and `b1`
         // (right edge: d_sum[1] == d_sum[2]), `delta` is determined CONSTANTLY from `s_tr` alone!
         let delta = if left_edge {
@@ -300,29 +279,19 @@ impl HoekBrown {
             (s_tr[1] - s_tr[2]) / denom
         };
 
-        let s_base = [
-            s_tr[0] - delta * d_dif[0],
-            s_tr[1] - delta * d_dif[1],
-            s_tr[2] - delta * d_dif[2],
-        ];
+        let s_base =
+            [s_tr[0] - delta * d_dif[0], s_tr[1] - delta * d_dif[1], s_tr[2] - delta * d_dif[2]];
         let lam = self.solve_1d_return(s_base[0], s_base[2], d_sum[0], d_sum[2], ftol)?;
         let la = 0.5 * (lam + delta);
         let lb = 0.5 * (lam - delta);
-        let s = [
-            s_base[0] - lam * d_sum[0],
-            s_base[1] - lam * d_sum[1],
-            s_base[2] - lam * d_sum[2],
-        ];
+        let s =
+            [s_base[0] - lam * d_sum[0], s_base[1] - lam * d_sum[1], s_base[2] - lam * d_sum[2]];
         Some((s, la, lb))
     }
 
     /// Solve `f(s1 - lam*d1, s3 - lam*d3) = 0` for `lam >= 0` with guarded Newton + bisection.
     fn solve_1d_return(&self, s1_tr: f64, s3_tr: f64, d1: f64, d3: f64, ftol: f64) -> Option<f64> {
-        let lam_min = if d1 > 0.0 {
-            ((s1_tr - self.s_apex) / d1).max(0.0)
-        } else {
-            0.0
-        };
+        let lam_min = if d1 > 0.0 { ((s1_tr - self.s_apex) / d1).max(0.0) } else { 0.0 };
         let f_at = |lam: f64| self.f_hb(s1_tr - lam * d1, s3_tr - lam * d3);
         let f_lo = f_at(lam_min);
         if f_lo <= 0.0 {
@@ -353,16 +322,8 @@ impl HoekBrown {
                 hi = lam;
             }
             let df_dlam = -self.df_dsmax(s1) * d1 + d3;
-            let cand = if df_dlam.abs() > 1e-30 {
-                lam - fv / df_dlam
-            } else {
-                0.5 * (lo + hi)
-            };
-            lam = if cand > lo && cand < hi {
-                cand
-            } else {
-                0.5 * (lo + hi)
-            };
+            let cand = if df_dlam.abs() > 1e-30 { lam - fv / df_dlam } else { 0.5 * (lo + hi) };
+            lam = if cand > lo && cand < hi { cand } else { 0.5 * (lo + hi) };
         }
         Some(0.5 * (lo + hi))
     }
@@ -377,11 +338,7 @@ impl HoekBrown {
         ftol: f64,
         scale: f64,
     ) -> Option<([f64; 3], f64, f64)> {
-        let mut l0 = if dba[0] > 0.0 {
-            ((s_tr[0] - self.s_apex) / dba[0]).max(0.0)
-        } else {
-            0.0
-        };
+        let mut l0 = if dba[0] > 0.0 { ((s_tr[0] - self.s_apex) / dba[0]).max(0.0) } else { 0.0 };
         let mut l1 = 0.0;
         let s_max_lim = self.s_apex - 1e-12 * scale;
 
@@ -484,12 +441,7 @@ impl ConstitutiveModel for HoekBrown {
         let (s_new, cp, flag) = self.return_principal(s_tr)?;
         let q0 = q_old.first().copied().unwrap_or(0.0);
         if flag == PlasticFlag::Elastic {
-            return Ok(MaterialOutput {
-                sig: sig_tr,
-                q: vec![q0],
-                dep: self.d,
-                flag,
-            });
+            return Ok(MaterialOutput { sig: sig_tr, q: vec![q0], dep: self.d, flag });
         }
         let ds = [s_tr[0] - s_new[0], s_tr[1] - s_new[1], s_tr[2] - s_new[2]];
         let ep_p = [
@@ -499,11 +451,6 @@ impl ConstitutiveModel for HoekBrown {
         ];
         let dq = equivalent_plastic_strain_principal(&ep_p);
         let (sig, dep) = reconstruct_from_principal(&s_tr, &s_new, &cp, &perm, c, s, self.g);
-        Ok(MaterialOutput {
-            sig,
-            q: vec![q0 + dq],
-            dep,
-            flag,
-        })
+        Ok(MaterialOutput { sig, q: vec![q0 + dq], dep, flag })
     }
 }

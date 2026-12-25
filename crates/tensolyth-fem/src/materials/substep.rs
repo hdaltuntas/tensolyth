@@ -120,20 +120,10 @@ pub fn integrate_substep<M: SmoothYieldModel>(
             break;
         }
         dt = dt.min(1.0 - t);
-        let de = [
-            rem_deps[0] * dt,
-            rem_deps[1] * dt,
-            rem_deps[2] * dt,
-            rem_deps[3] * dt,
-        ];
+        let de = [rem_deps[0] * dt, rem_deps[1] * dt, rem_deps[2] * dt, rem_deps[3] * dt];
 
         let (ds1, dq1, p1) = plastic_step(model, &sig, q, &de);
-        let s_mid = [
-            sig[0] + ds1[0],
-            sig[1] + ds1[1],
-            sig[2] + ds1[2],
-            sig[3] + ds1[3],
-        ];
+        let s_mid = [sig[0] + ds1[0], sig[1] + ds1[1], sig[2] + ds1[2], sig[3] + ds1[3]];
         let q_mid = q + dq1;
         let (ds2, dq2, p2) = plastic_step(model, &s_mid, q_mid, &de);
 
@@ -184,11 +174,7 @@ pub fn integrate_substep<M: SmoothYieldModel>(
             }
 
             t += dt;
-            let fac = if r > 1e-16 {
-                (0.9 * (stol / r).sqrt()).clamp(0.5, 2.0)
-            } else {
-                2.0
-            };
+            let fac = if r > 1e-16 { (0.9 * (stol / r).sqrt()).clamp(0.5, 2.0) } else { 2.0 };
             dt *= fac;
         } else {
             let fac = (0.9 * (stol / r).sqrt()).clamp(0.1, 0.5);
@@ -215,10 +201,6 @@ pub fn integrate_substep<M: SmoothYieldModel>(
         }
     }
 
-    let flag = if ever_plastic {
-        PlasticFlag::Shear
-    } else {
-        PlasticFlag::Elastic
-    };
+    let flag = if ever_plastic { PlasticFlag::Shear } else { PlasticFlag::Elastic };
     Ok((sig, q, dep, flag))
 }

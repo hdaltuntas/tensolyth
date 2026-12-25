@@ -58,7 +58,8 @@ fn uniform_flow_is_exact_through_any_line() {
 fn discharge_is_the_same_on_both_sides_of_a_cutoff_wall() {
     let model = seeping(ElementShape::T6, [14.0, 12.0], true);
     let res = run_model(&model).unwrap();
-    let through = |x: f64, top: f64| discharge(&model, 0, &res.stages[0], [[x, 0.0], [x, top]]).unwrap();
+    let through =
+        |x: f64, top: f64| discharge(&model, 0, &res.stages[0], [[x, 0.0], [x, top]]).unwrap();
     let (before, near, after) = (through(4.3, 10.0), through(8.8, 10.0), through(16.1, 10.0));
     let under = through(10.0, 4.0);
     println!("{before:.3e} {near:.3e} {under:.3e} {after:.3e}");

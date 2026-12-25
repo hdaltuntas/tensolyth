@@ -12,3 +12,9 @@ tensolyth-model = { workspace = true }
 tensolyth-fem = { workspace = true }
 nalgebra = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+tensolyth-mesh = { workspace = true }
+
+[lints]
+workspace = true

@@ -13,13 +13,8 @@ pub enum SnapKind {
 }
 
 impl SnapKind {
-    pub const ALL: [Self; 5] = [
-        Self::Endpoint,
-        Self::Intersection,
-        Self::Midpoint,
-        Self::Perpendicular,
-        Self::Nearest,
-    ];
+    pub const ALL: [Self; 5] =
+        [Self::Endpoint, Self::Intersection, Self::Midpoint, Self::Perpendicular, Self::Nearest];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -144,10 +139,7 @@ impl Drawing {
             Some((k, c)) if a[k] != c => return None,
             _ => on_grid().unwrap_or(on_edge),
         };
-        Some(SnapPoint {
-            at,
-            kind: SnapKind::Nearest,
-        })
+        Some(SnapPoint { at, kind: SnapKind::Nearest })
     }
 }
 

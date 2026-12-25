@@ -60,11 +60,7 @@ pub fn gravity_equilibrium_budget(
         }
     }
 
-    let kv = model
-        .stages
-        .get(stage_index)
-        .map(|s| s.seismic_kv)
-        .unwrap_or(0.0);
+    let kv = model.stages.get(stage_index).map(|s| s.seismic_kv).unwrap_or(0.0);
     let geoms = build_geoms_for_post(&model.mesh, model.analysis, model.settings.gauss_order);
 
     let mut total_w = 0.0;
@@ -82,15 +78,9 @@ pub fn gravity_equilibrium_budget(
         if let Some(ref geom) = geoms[bi] {
             let pore_b = stage.pore.get(bi);
             for idx in 0..(geom.ne * geom.ngp) {
-                let p = pore_b
-                    .and_then(|pb| pb.get(idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                let gamma = if p > 0.0 && mat.gamma_sat > 0.0 {
-                    mat.gamma_sat
-                } else {
-                    mat.gamma_unsat
-                };
+                let p = pore_b.and_then(|pb| pb.get(idx)).copied().unwrap_or(0.0);
+                let gamma =
+                    if p > 0.0 && mat.gamma_sat > 0.0 { mat.gamma_sat } else { mat.gamma_unsat };
                 total_w += geom.wdet[idx] * gamma * (1.0 - kv);
             }
         }

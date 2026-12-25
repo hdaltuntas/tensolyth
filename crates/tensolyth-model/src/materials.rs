@@ -11,16 +11,12 @@ pub fn hoek_diederichs_ratio(gsi: f64, d: f64) -> f64 {
 /// Drucker-Prager Mohr-Coulomb matching convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum DpMatch {
+    #[default]
     PlaneStrain,
     Outer,
     Inner,
-}
-
-impl Default for DpMatch {
-    fn default() -> Self {
-        Self::PlaneStrain
-    }
 }
 
 /// Strongly typed constitutive parameter set (eliminates float coercion bugs on JSON round-trip).
@@ -90,6 +86,133 @@ pub enum ConstitutiveParams {
         #[serde(default = "default_pref")]
         p_ref: f64,
     },
+    /// Elastic ground with layers, equally stiff in all directions along them.
+    TransverselyIsotropic {
+        /// Along the layers.
+        e: f64,
+        /// Across the layers.
+        e_n: f64,
+        /// Strain along the layers from stress along them.
+        nu: f64,
+        /// Strain along the layers from stress across them.
+        nu_n: f64,
+        /// Shear modulus between the directions along and across the layers.
+        g_n: f64,
+        /// Direction of the layers, counterclockwise from the x axis [deg].
+        angle: f64,
+    },
+    /// Hardening Soil (Schanz et al. 1999). Stiffnesses are for the minor compressive stress
+    /// `p_ref`, except `eoed`, which is for the major one.
+    HardeningSoil {
+        /// Secant stiffness at half the strength in a triaxial test.
+        e50: f64,
+        /// Tangent stiffness in an oedometer.
+        eoed: f64,
+        /// Stiffness when unloaded and loaded again.
+        eur: f64,
+        nu_ur: f64,
+        /// Power of the stress dependence.
+        m: f64,
+        #[serde(default = "default_pref")]
+        p_ref: f64,
+        c: f64,
+        phi: f64,
+        #[serde(default)]
+        psi: f64,
+        /// Strength over the asymptote of the hyperbola.
+        #[serde(default = "default_rf")]
+        rf: f64,
+        /// Lateral pressure ratio in first loading, `1 - sin(phi)` if `None`.
+        #[serde(default)]
+        k0_nc: Option<f64>,
+        #[serde(default = "default_one")]
+        ocr: f64,
+        #[serde(default)]
+        sig_t: f64,
+        #[serde(default)]
+        small_strain: Option<SmallStrain>,
+    },
+    /// Soft Soil, or Soft Soil Creep with `mu_star`.
+    SoftSoil {
+        /// Volume strain for each e-fold of the stress in first loading.
+        lam_star: f64,
+        /// The same in unloading.
+        kappa_star: f64,
+        nu_ur: f64,
+        c: f64,
+        phi: f64,
+        #[serde(default)]
+        psi: f64,
+        #[serde(default)]
+        k0_nc: Option<f64>,
+        #[serde(default = "default_one")]
+        ocr: f64,
+        #[serde(default)]
+        sig_t: f64,
+        /// Volume strain for each e-fold of the time.
+        #[serde(default)]
+        mu_star: Option<f64>,
+    },
+}
+
+/// Stiffness at very small strains (Hardin-Drnevich curve of Santos and Correia).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SmallStrain {
+    /// Shear modulus at `p_ref` [kPa].
+    pub g0: f64,
+    /// Shear strain at which the secant modulus has fallen to 72 % of `g0`.
+    pub gamma_07: f64,
+}
+
+/// Strength left after yielding. It falls from the peak in proportion to the plastic strain and
+/// reaches this at `strain`, or at once if that is zero.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Residual {
+    #[serde(flatten)]
+    pub strength: ResidualStrength,
+    /// Equivalent plastic strain at which the residual strength is reached.
+    #[serde(default)]
+    pub strain: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "law", rename_all = "snake_case")]
+pub enum ResidualStrength {
+    MohrCoulomb {
+        c: f64,
+        phi: f64,
+        #[serde(default)]
+        psi: f64,
+        #[serde(default)]
+        sig_t: f64,
+    },
+    /// Hoek-Brown with a lower GSI (Cai et al. 2007).
+    HoekBrown { gsi: f64 },
+}
+
+/// Parallel joints too close to draw one by one (ubiquitous joints).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct JointSet {
+    /// Direction of the joints, counterclockwise from the x axis [deg].
+    pub angle: f64,
+    pub c: f64,
+    pub phi: f64,
+    #[serde(default)]
+    pub psi: f64,
+    #[serde(default)]
+    pub sig_t: f64,
+}
+
+fn default_rf() -> f64 {
+    0.9
+}
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+/// `phi` with its tangent divided by `f` [deg].
+fn reduced_angle(phi: f64, f: f64) -> f64 {
+    (phi.to_radians().tan() / f).atan().to_degrees()
 }
 
 fn default_one() -> f64 {
@@ -138,6 +261,16 @@ pub struct MaterialSpec {
     /// Strength from suction above the water table.
     #[serde(default)]
     pub suction: Suction,
+    /// Strength after yielding, for Mohr-Coulomb and Hoek-Brown.
+    #[serde(default)]
+    pub residual: Option<Residual>,
+    /// Joint sets that weaken ground of constant stiffness.
+    #[serde(default)]
+    pub joint_sets: Vec<JointSet>,
+    /// Factor by which a strength reduction divides the strength of laws whose stiffness also
+    /// depends on it, which has to stay the same.
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub reduction: f64,
 }
 
 /// How suction above the water table adds to the effective stress, as a share `chi` of it.
@@ -188,6 +321,9 @@ impl MaterialSpec {
             porosity: default_porosity(),
             residual_saturation: default_residual_saturation(),
             suction: Suction::Ignored,
+            residual: None,
+            joint_sets: Vec::new(),
+            reduction: 1.0,
         }
     }
 
@@ -223,15 +359,15 @@ impl MaterialSpec {
             porosity: default_porosity(),
             residual_saturation: default_residual_saturation(),
             suction: Suction::Ignored,
+            residual: None,
+            joint_sets: Vec::new(),
+            reduction: 1.0,
         }
     }
 
     pub fn with_rankine_apex(mut self, enabled: bool) -> Self {
-        if let ConstitutiveParams::MohrCoulomb {
-            ref mut rankine_at_apex,
-            ref mut sig_t,
-            ..
-        } = self.params
+        if let ConstitutiveParams::MohrCoulomb { ref mut rankine_at_apex, ref mut sig_t, .. } =
+            self.params
         {
             *rankine_at_apex = enabled;
             if enabled {
@@ -242,11 +378,8 @@ impl MaterialSpec {
     }
 
     pub fn with_sig_t(mut self, st: f64) -> Self {
-        if let ConstitutiveParams::MohrCoulomb {
-            ref mut sig_t,
-            ref mut rankine_at_apex,
-            ..
-        } = self.params
+        if let ConstitutiveParams::MohrCoulomb { ref mut sig_t, ref mut rankine_at_apex, .. } =
+            self.params
         {
             *sig_t = Some(st);
             *rankine_at_apex = false;
@@ -266,15 +399,7 @@ impl MaterialSpec {
     ) -> Self {
         Self {
             name: name.into(),
-            params: ConstitutiveParams::DruckerPrager {
-                e,
-                nu,
-                c,
-                phi,
-                psi,
-                match_mode,
-                h: 0.0,
-            },
+            params: ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, match_mode, h: 0.0 },
             gamma_unsat: gamma,
             gamma_sat: gamma,
             drainage: Drainage::Drained,
@@ -287,10 +412,20 @@ impl MaterialSpec {
             porosity: default_porosity(),
             residual_saturation: default_residual_saturation(),
             suction: Suction::Ignored,
+            residual: None,
+            joint_sets: Vec::new(),
+            reduction: 1.0,
         }
     }
 
-    pub fn von_mises(name: impl Into<String>, e: f64, nu: f64, sy: f64, h: f64, gamma: f64) -> Self {
+    pub fn von_mises(
+        name: impl Into<String>,
+        e: f64,
+        nu: f64,
+        sy: f64,
+        h: f64,
+        gamma: f64,
+    ) -> Self {
         Self {
             name: name.into(),
             params: ConstitutiveParams::VonMises { e, nu, sy, h },
@@ -306,6 +441,9 @@ impl MaterialSpec {
             porosity: default_porosity(),
             residual_saturation: default_residual_saturation(),
             suction: Suction::Ignored,
+            residual: None,
+            joint_sets: Vec::new(),
+            reduction: 1.0,
         }
     }
 
@@ -323,15 +461,7 @@ impl MaterialSpec {
     ) -> Self {
         Self {
             name: name.into(),
-            params: ConstitutiveParams::HoekBrown {
-                e,
-                nu,
-                sigci,
-                gsi,
-                mi,
-                d,
-                psi,
-            },
+            params: ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi },
             gamma_unsat: gamma,
             gamma_sat: gamma,
             drainage: Drainage::Drained,
@@ -344,6 +474,9 @@ impl MaterialSpec {
             porosity: default_porosity(),
             residual_saturation: default_residual_saturation(),
             suction: Suction::Ignored,
+            residual: None,
+            joint_sets: Vec::new(),
+            reduction: 1.0,
         }
     }
 
@@ -384,7 +517,63 @@ impl MaterialSpec {
             porosity: default_porosity(),
             residual_saturation: default_residual_saturation(),
             suction: Suction::Ignored,
+            residual: None,
+            joint_sets: Vec::new(),
+            reduction: 1.0,
         }
+    }
+
+    /// The same material with another law.
+    pub fn with_params(mut self, params: ConstitutiveParams) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Hardening Soil with the usual ratios `eoed = e50` and `eur = 3 e50`.
+    pub fn hardening_soil(name: impl Into<String>, e50: f64, c: f64, phi: f64, gamma: f64) -> Self {
+        Self::elastic(name, e50, 0.2, gamma).with_params(ConstitutiveParams::HardeningSoil {
+            e50,
+            eoed: e50,
+            eur: 3.0 * e50,
+            nu_ur: 0.2,
+            m: 0.5,
+            p_ref: default_pref(),
+            c,
+            phi,
+            psi: 0.0,
+            rf: default_rf(),
+            k0_nc: None,
+            ocr: 1.0,
+            sig_t: 0.0,
+            small_strain: None,
+        })
+    }
+
+    pub fn soft_soil(
+        name: impl Into<String>,
+        lam_star: f64,
+        kappa_star: f64,
+        c: f64,
+        phi: f64,
+        gamma: f64,
+    ) -> Self {
+        Self::elastic(name, 1.0, 0.15, gamma).with_params(ConstitutiveParams::SoftSoil {
+            lam_star,
+            kappa_star,
+            nu_ur: 0.15,
+            c,
+            phi,
+            psi: 0.0,
+            k0_nc: None,
+            ocr: 1.0,
+            sig_t: 0.0,
+            mu_star: None,
+        })
+    }
+
+    /// Whether the ground goes on deforming under constant stress.
+    pub fn creeps(&self) -> bool {
+        matches!(self.params, ConstitutiveParams::SoftSoil { mu_star: Some(_), .. })
     }
 
     pub fn with_gamma_sat(mut self, gamma_sat: f64) -> Self {
@@ -412,7 +601,9 @@ impl MaterialSpec {
     pub fn friction_angle(&self) -> Option<f64> {
         match self.params {
             ConstitutiveParams::MohrCoulomb { phi, .. }
-            | ConstitutiveParams::DruckerPrager { phi, .. } => Some(phi),
+            | ConstitutiveParams::DruckerPrager { phi, .. }
+            | ConstitutiveParams::HardeningSoil { phi, .. }
+            | ConstitutiveParams::SoftSoil { phi, .. } => Some(phi),
             _ => None,
         }
     }
@@ -437,38 +628,62 @@ impl MaterialSpec {
             )));
         }
         match self.params {
-            ConstitutiveParams::HoekBrown {
-                e,
-                nu,
-                sigci,
-                gsi,
-                mi,
-                d,
-                psi,
-            } => {
+            ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi } => {
                 let e_new = e * hoek_diederichs_ratio(gsi, d_new) / hoek_diederichs_ratio(gsi, d);
                 let mut copy = self.clone();
                 copy.name = new_name.unwrap_or_else(|| format!("{}_D{d_new}", self.name));
-                copy.params = ConstitutiveParams::HoekBrown {
-                    e: e_new,
-                    nu,
-                    sigci,
-                    gsi,
-                    mi,
-                    d: d_new,
-                    psi,
-                };
+                copy.params =
+                    ConstitutiveParams::HoekBrown { e: e_new, nu, sigci, gsi, mi, d: d_new, psi };
                 Ok(copy)
             }
-            _ => Err(TensoLythError::Model(
-                "disturbance is only defined for Hoek-Brown rock".into(),
-            )),
+            _ => {
+                Err(TensoLythError::Model("disturbance is only defined for Hoek-Brown rock".into()))
+            }
         }
+    }
+
+    /// The same ground with its stiffness reduced to a share of it.
+    pub fn with_stiffness_share(&self, share: f64) -> Self {
+        let mut copy = self.clone();
+        match &mut copy.params {
+            ConstitutiveParams::Elastic { e, .. }
+            | ConstitutiveParams::MohrCoulomb { e, .. }
+            | ConstitutiveParams::DruckerPrager { e, .. }
+            | ConstitutiveParams::VonMises { e, .. }
+            | ConstitutiveParams::HoekBrown { e, .. } => *e *= share,
+            ConstitutiveParams::TransverselyIsotropic { e, e_n, g_n, .. } => {
+                *e *= share;
+                *e_n *= share;
+                *g_n *= share;
+            }
+            ConstitutiveParams::HardeningSoil { e50, eoed, eur, small_strain, .. } => {
+                *e50 *= share;
+                *eoed *= share;
+                *eur *= share;
+                if let Some(small) = small_strain {
+                    small.g0 *= share;
+                }
+            }
+            ConstitutiveParams::SoftSoil { lam_star, kappa_star, .. } => {
+                *lam_star /= share;
+                *kappa_star /= share;
+            }
+            ConstitutiveParams::ModifiedCamClay { lam, kappa, .. } => {
+                *lam /= share;
+                *kappa /= share;
+            }
+        }
+        copy
     }
 
     /// True if this material has plastic strength parameters that can be reduced in SRF.
     pub fn is_plastic(&self) -> bool {
-        !matches!(self.params, ConstitutiveParams::Elastic { .. })
+        !self.joint_sets.is_empty()
+            || !matches!(
+                self.params,
+                ConstitutiveParams::Elastic { .. }
+                    | ConstitutiveParams::TransverselyIsotropic { .. }
+            )
     }
 
     /// Return material with strength reduced by factor `f > 0` for SRF.
@@ -480,17 +695,35 @@ impl MaterialSpec {
         // Lock unfactored initial K0 so InitialStressMode::K0Field never mutates across SRF trials.
         copy.k0 = Some(self.effective_k0());
         copy.name = format!("{}@F={f:.6}", self.name);
-        match &mut copy.params {
-            ConstitutiveParams::Elastic { .. } => {
-                copy.name = self.name.clone();
+        if let Some(residual) = &mut copy.residual {
+            match &mut residual.strength {
+                ResidualStrength::MohrCoulomb { c, phi, psi, sig_t } => {
+                    *c /= f;
+                    *phi = reduced_angle(*phi, f);
+                    *psi = psi.min(*phi);
+                    *sig_t /= f;
+                }
+                // It shares `sigci` and `mi` with the peak.
+                ResidualStrength::HoekBrown { .. } => {}
             }
-            ConstitutiveParams::MohrCoulomb {
-                c,
-                phi,
-                psi,
-                sig_t,
-                ..
-            } => {
+        }
+        for set in &mut copy.joint_sets {
+            set.c /= f;
+            set.phi = reduced_angle(set.phi, f);
+            set.psi = set.psi.min(set.phi);
+            set.sig_t /= f;
+        }
+        match &mut copy.params {
+            ConstitutiveParams::Elastic { .. }
+            | ConstitutiveParams::TransverselyIsotropic { .. } => {
+                if copy.joint_sets.is_empty() {
+                    copy.name = self.name.clone();
+                }
+            }
+            ConstitutiveParams::HardeningSoil { .. } | ConstitutiveParams::SoftSoil { .. } => {
+                copy.reduction *= f;
+            }
+            ConstitutiveParams::MohrCoulomb { c, phi, psi, sig_t, .. } => {
                 *c /= f;
                 let phi_f = (phi.to_radians().tan() / f).atan().to_degrees();
                 *phi = phi_f;
@@ -508,9 +741,7 @@ impl MaterialSpec {
             ConstitutiveParams::VonMises { sy, .. } => {
                 *sy /= f;
             }
-            ConstitutiveParams::HoekBrown {
-                sigci, mi, psi, ..
-            } => {
+            ConstitutiveParams::HoekBrown { sigci, mi, psi, .. } => {
                 // Scale BOTH sigci and mi (=> mb) by 1/F so (s1' - s3') = sigci*(mb*s3'/sigci + s)^a
                 // reduces shear capacity by exact 1/F across all confining pressures (rather than sqrt(F)).
                 *sigci /= f;
@@ -545,6 +776,20 @@ impl MaterialSpec {
                 let sin_phi = (3.0 * m) / (6.0 + m);
                 (1.0 - sin_phi).clamp(0.1, 1.0)
             }
+            ConstitutiveParams::HardeningSoil { phi, k0_nc, ocr, nu_ur: nu, .. }
+            | ConstitutiveParams::SoftSoil { phi, k0_nc, ocr, nu_ur: nu, .. } => {
+                // The ground has been unloaded from `ocr` times its stress.
+                let first = k0_nc.unwrap_or(1.0 - phi.to_radians().sin());
+                (first * ocr - nu / (1.0 - nu) * (ocr - 1.0)).clamp(0.1, 3.0)
+            }
+            ConstitutiveParams::TransverselyIsotropic { e, e_n, nu, nu_n, angle, .. } => {
+                // Level layers without sideways strain; steep ones as if equally stiff.
+                if angle.to_radians().sin().abs() < 0.5 {
+                    nu_n * e / (e_n * (1.0 - nu))
+                } else {
+                    nu / (1.0 - nu)
+                }
+            }
             ConstitutiveParams::Elastic { nu, .. }
             | ConstitutiveParams::VonMises { nu, .. }
             | ConstitutiveParams::HoekBrown { nu, .. } => nu / (1.0 - nu),
@@ -558,15 +803,19 @@ impl MaterialSpec {
             | ConstitutiveParams::DruckerPrager { e, nu, .. }
             | ConstitutiveParams::VonMises { e, nu, .. }
             | ConstitutiveParams::HoekBrown { e, nu, .. } => Some((e, nu)),
+            ConstitutiveParams::TransverselyIsotropic { e, e_n, nu, .. } => Some((e.min(e_n), nu)),
+            ConstitutiveParams::HardeningSoil { e50, nu_ur, .. } => Some((e50, nu_ur)),
+            ConstitutiveParams::SoftSoil { kappa_star, nu_ur, .. } => {
+                let bulk = default_pref() / kappa_star;
+                Some((3.0 * bulk * (1.0 - 2.0 * nu_ur), nu_ur))
+            }
             ConstitutiveParams::ModifiedCamClay { .. } => None,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
-            return Err(TensoLythError::Model(
-                "material name must not be empty".into(),
-            ));
+            return Err(TensoLythError::Model("material name must not be empty".into()));
         }
         if !self.gamma_unsat.is_finite()
             || self.gamma_unsat < 0.0
@@ -618,7 +867,8 @@ impl MaterialSpec {
         }
         if let Suction::Angle { phi_b, .. } = self.suction {
             // Strength reduction lowers the friction, so `phi_b` may exceed it a little there.
-            if !(0.0..90.0).contains(&phi_b) || !self.friction_angle().is_some_and(|phi| phi > 0.0) {
+            if !(0.0..90.0).contains(&phi_b) || !self.friction_angle().is_some_and(|phi| phi > 0.0)
+            {
                 return Err(TensoLythError::Model(format!(
                     "material '{}': phi_b needs a law with a friction angle",
                     self.name
@@ -629,15 +879,7 @@ impl MaterialSpec {
             ConstitutiveParams::Elastic { e, nu } => {
                 check_e_nu(&self.name, e, nu)?;
             }
-            ConstitutiveParams::MohrCoulomb {
-                e,
-                nu,
-                c,
-                phi,
-                psi,
-                sig_t,
-                rankine_at_apex,
-            } => {
+            ConstitutiveParams::MohrCoulomb { e, nu, c, phi, psi, sig_t, rankine_at_apex } => {
                 check_e_nu(&self.name, e, nu)?;
                 if !c.is_finite() || c < 0.0 || !(0.0 <= psi && psi <= phi && phi < 90.0) {
                     return Err(TensoLythError::Model(format!(
@@ -667,15 +909,7 @@ impl MaterialSpec {
                     ));
                 }
             }
-            ConstitutiveParams::DruckerPrager {
-                e,
-                nu,
-                c,
-                phi,
-                psi,
-                h,
-                ..
-            } => {
+            ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, h, .. } => {
                 check_e_nu(&self.name, e, nu)?;
                 if !c.is_finite()
                     || c < 0.0
@@ -704,15 +938,7 @@ impl MaterialSpec {
                     )));
                 }
             }
-            ConstitutiveParams::HoekBrown {
-                e,
-                nu,
-                sigci,
-                gsi,
-                mi,
-                d,
-                psi,
-            } => {
+            ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi } => {
                 check_e_nu(&self.name, e, nu)?;
                 if !sigci.is_finite()
                     || sigci <= 0.0
@@ -720,7 +946,7 @@ impl MaterialSpec {
                     || !mi.is_finite()
                     || mi <= 0.0
                     || !(0.0..=1.0).contains(&d)
-                    || !(0.0 <= psi && psi < 90.0)
+                    || !(0.0..90.0).contains(&psi)
                 {
                     return Err(TensoLythError::Model(format!(
                         "material '{}': invalid Hoek-Brown parameters",
@@ -733,16 +959,7 @@ impl MaterialSpec {
                     ));
                 }
             }
-            ConstitutiveParams::ModifiedCamClay {
-                nu,
-                m,
-                lam,
-                kappa,
-                e0,
-                ocr,
-                p_min,
-                p_ref,
-            } => {
+            ConstitutiveParams::ModifiedCamClay { nu, m, lam, kappa, e0, ocr, p_min, p_ref } => {
                 if !(-1.0 < nu && nu < 0.5)
                     || !m.is_finite()
                     || m <= 0.0
@@ -770,6 +987,116 @@ impl MaterialSpec {
                     )));
                 }
             }
+            ConstitutiveParams::TransverselyIsotropic { e, e_n, nu, nu_n, g_n, angle } => {
+                check_e_nu(&self.name, e, nu)?;
+                let stiff = [e_n, g_n].iter().all(|v| v.is_finite() && *v > 0.0);
+                if !stiff || !angle.is_finite() || !(1.0 - nu - 2.0 * nu_n * nu_n * e / e_n > 0.0) {
+                    return self.invalid("layers need E, G > 0 and 1 - nu > 2 nu_n^2 E / E_n");
+                }
+            }
+            ConstitutiveParams::HardeningSoil {
+                e50,
+                eoed,
+                eur,
+                nu_ur,
+                m,
+                p_ref,
+                rf,
+                small_strain,
+                ..
+            } => {
+                self.check_soil()?;
+                if ![e50, eoed, p_ref].iter().all(|v| v.is_finite() && *v > 0.0)
+                    || !(0.0 < rf && rf < 1.0)
+                    || !(eur.is_finite() && eur * (2.0 - rf) > 2.0 * e50)
+                    || !(0.0..=1.0).contains(&m)
+                {
+                    return self.invalid(
+                        "needs E50, Eoed > 0, Eur > 2 E50 / (2 - Rf), m in [0, 1], Rf in (0, 1)",
+                    );
+                }
+                if let Some(SmallStrain { g0, gamma_07 }) = small_strain {
+                    let g_ur = eur / (2.0 * (1.0 + nu_ur));
+                    if !(g0.is_finite() && g0 > g_ur) || !(0.0 < gamma_07 && gamma_07 < 0.1) {
+                        return self.invalid("needs G0 > Gur and gamma_07 in (0, 0.1)");
+                    }
+                }
+            }
+            ConstitutiveParams::SoftSoil { lam_star, kappa_star, mu_star, .. } => {
+                self.check_soil()?;
+                if !(0.0 < kappa_star && kappa_star < lam_star && lam_star < 1.0) {
+                    return self.invalid("needs 0 < kappa* < lambda* < 1");
+                }
+                if mu_star.is_some_and(|mu| !(0.0 < mu && mu < lam_star - kappa_star)) {
+                    return self.invalid("needs 0 < mu* < lambda* - kappa*");
+                }
+            }
+        }
+        if let Some(Residual { strength, strain }) = self.residual {
+            let fits = match (strength, &self.params) {
+                (
+                    ResidualStrength::MohrCoulomb { c, phi, psi, sig_t },
+                    &ConstitutiveParams::MohrCoulomb { c: c0, phi: phi0, .. },
+                ) => {
+                    let ordered = 0.0 <= psi && psi <= phi && phi <= phi0;
+                    (0.0..=c0).contains(&c) && ordered && sig_t.is_finite() && sig_t >= 0.0
+                }
+                (
+                    ResidualStrength::HoekBrown { gsi },
+                    &ConstitutiveParams::HoekBrown { gsi: gsi0, .. },
+                ) => 0.0 < gsi && gsi <= gsi0,
+                _ => false,
+            };
+            if !fits || !(strain.is_finite() && strain >= 0.0) {
+                return self.invalid(
+                    "the residual strength must be of the same law and not above the peak",
+                );
+            }
+        }
+        for set in &self.joint_sets {
+            let finite = [set.angle, set.c, set.sig_t].iter().all(|v| v.is_finite());
+            let ordered = 0.0 <= set.psi && set.psi <= set.phi && set.phi < 90.0;
+            if !finite || !ordered || set.c < 0.0 || set.sig_t < 0.0 {
+                return self.invalid("joint sets need c, sig_t >= 0 and 0 <= psi <= phi < 90");
+            }
+        }
+        let varies = matches!(
+            self.params,
+            ConstitutiveParams::ModifiedCamClay { .. }
+                | ConstitutiveParams::HardeningSoil { .. }
+                | ConstitutiveParams::SoftSoil { .. }
+        );
+        if varies && !self.joint_sets.is_empty() {
+            return self.invalid("joint sets need a law with constant stiffness");
+        }
+        if !(self.reduction.is_finite() && self.reduction > 0.0) {
+            return self.invalid("the strength reduction must be positive");
+        }
+        Ok(())
+    }
+
+    fn invalid(&self, what: &str) -> Result<()> {
+        Err(TensoLythError::Model(format!("material '{}': {what}", self.name)))
+    }
+
+    /// Values that Hardening Soil and Soft Soil have in common.
+    fn check_soil(&self) -> Result<()> {
+        let (ConstitutiveParams::HardeningSoil { c, phi, psi, nu_ur, k0_nc, ocr, sig_t, .. }
+        | ConstitutiveParams::SoftSoil { c, phi, psi, nu_ur, k0_nc, ocr, sig_t, .. }) = self.params
+        else {
+            return Ok(());
+        };
+        if !(c.is_finite() && c >= 0.0) || !(0.0 <= psi && psi <= phi && 0.0 < phi && phi < 60.0) {
+            return self.invalid("needs c >= 0, 0 < phi < 60, and 0 <= psi <= phi");
+        }
+        if !(0.0..0.5).contains(&nu_ur) || !(sig_t.is_finite() && sig_t >= 0.0) {
+            return self.invalid("needs nu_ur in [0, 0.5) and sig_t >= 0");
+        }
+        if !(ocr.is_finite() && ocr >= 1.0) || k0_nc.is_some_and(|k| !(0.0 < k && k < 1.0)) {
+            return self.invalid("needs OCR >= 1 and K0nc in (0, 1)");
+        }
+        if matches!(self.drainage, Drainage::UndrainedB | Drainage::UndrainedC) {
+            return self.invalid("only drained and undrained A work with this law");
         }
         Ok(())
     }
@@ -782,9 +1109,7 @@ fn check_e_nu(name: &str, e: f64, nu: f64) -> Result<()> {
         )));
     }
     if !nu.is_finite() || !(-1.0 < nu && nu < 0.5) {
-        return Err(TensoLythError::Model(format!(
-            "material '{name}': nu must be in (-1, 0.5)"
-        )));
+        return Err(TensoLythError::Model(format!("material '{name}': nu must be in (-1, 0.5)")));
     }
     Ok(())
 }
@@ -806,13 +1131,38 @@ pub struct LinerSpec {
     pub shotcrete_ei: f64,
     #[serde(default = "default_100")]
     pub initial_capacity_percent: f64,
-    /// What the section is made of, for checking its strength. The solver does not use it.
+    /// What the section is made of, for checking its strength. The solver uses it only for
+    /// `LinerStrength::Section`.
     #[serde(default)]
     pub section: Option<LinerSection>,
     /// Lets water through, unlike a wall or a sealed lining.
     #[serde(default)]
     pub permeable: bool,
+    /// Forces that the section can take before it yields. `None` stays elastic.
+    #[serde(default)]
+    pub yields_at: Option<LinerStrength>,
+    /// Distance of the middle of the section from the drawn line, to the left of its direction [m].
+    #[serde(default)]
+    pub offset: f64,
+    /// Lining that this one is a layer of. It follows the same line and has its own stages.
+    #[serde(default)]
+    pub layer_of: Option<String>,
 }
+
+/// Fully plastic strength of a liner per metre out of plane.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinerStrength {
+    /// From the concrete and steel of `LinerSpec::section`, or of a plain section without it.
+    Section,
+    /// Compression and tension without moment [kN/m], and the moment without axial force [kNm/m].
+    /// The moment falls linearly towards both.
+    Given { compression: f64, tension: f64, moment: f64 },
+}
+
+/// Moment and axial force that a section carries at most: `a_n * n + a_m * m <= limit` for each
+/// `[a_n, a_m, limit]`, with tension and the moment that pulls on the left side positive.
+pub type YieldSides = Vec<[f64; 3]>;
 
 /// Concrete and steel of a liner, each optional. They share the forces by stiffness.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -888,9 +1238,8 @@ impl LinerSection {
 
     /// Axial and bending stiffness per metre of tunnel or wall.
     pub fn stiffness(&self) -> [f64; 2] {
-        let concrete = self.concrete.as_ref().map_or([0.0; 2], |c| {
-            [c.e * c.thickness, c.e * c.inertia()]
-        });
+        let concrete =
+            self.concrete.as_ref().map_or([0.0; 2], |c| [c.e * c.thickness, c.e * c.inertia()]);
         let Some(s) = &self.steel else { return concrete };
         let steel = [s.area, s.inertia].map(|v| s.e * v / s.spacing);
         let ea = concrete[0] + steel[0];
@@ -898,10 +1247,52 @@ impl LinerSection {
         [ea, concrete[1] + steel[1] + apart]
     }
 
+    /// Corners `[n, m]`, counterclockwise, of the forces per metre that the section carries when all
+    /// of it yields, in tension on one side of a line and in compression on the other. The steel
+    /// counts as two flanges with its area and plastic moment.
+    fn plastic_corners(&self, cured: f64) -> Vec<[f64; 2]> {
+        const STRIPS: usize = 24;
+        // Position to the left, tension, and compression that a part of the section carries.
+        let mut parts: Vec<[f64; 3]> = Vec::new();
+        if let Some(c) = &self.concrete {
+            let strip = c.thickness / STRIPS as f64;
+            for i in 0..STRIPS {
+                let y = -0.5 * c.thickness + (i as f64 + 0.5) * strip;
+                parts.push([y, c.tensile * cured * strip, c.compressive * cured * cured * strip]);
+            }
+        }
+        if let Some(s) = &self.steel {
+            // Flanges as far apart as they are in a section of the same inertia.
+            let arm = (s.inertia / s.area).sqrt().min(0.5 * s.height);
+            let force = 0.5 * s.area * s.yield_strength / s.spacing;
+            parts.extend([-arm, arm].map(|y| [s.offset + y, force, force]));
+        }
+        parts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        // Axial forces act in the elastic centre, where the liner has its axis.
+        let steel = self.steel.as_ref().map_or([0.0; 2], |s| [s.e * s.area / s.spacing, s.offset]);
+        let concrete = self.concrete.as_ref().map_or(0.0, |c| c.e * c.thickness);
+        let axis = steel[0] * steel[1] / (steel[0] + concrete).max(1e-30);
+        let forces = |stretched: &dyn Fn(usize) -> bool| {
+            parts.iter().enumerate().fold([0.0; 2], |[n, m], (i, [y, tension, compression])| {
+                let f = if stretched(i) { *tension } else { -compression };
+                [n + f, m + f * (y - axis)]
+            })
+        };
+        let count = parts.len();
+        // From all in tension over the left side in tension to all in compression, and back.
+        let there = (0..count).map(|k| forces(&|i| i >= k));
+        let back = (0..count).map(|k| forces(&|i| i < k));
+        let mut corners: Vec<[f64; 2]> = there.collect();
+        corners.extend(back);
+        corners
+    }
+
     pub fn validate(&self) -> Result<()> {
         let positive = |v: &[f64]| v.iter().all(|v| v.is_finite() && *v > 0.0);
         let concrete = self.concrete.as_ref().is_none_or(|c| {
-            positive(&[c.thickness, c.e, c.compressive]) && c.tensile.is_finite() && c.tensile >= 0.0
+            positive(&[c.thickness, c.e, c.compressive])
+                && c.tensile.is_finite()
+                && c.tensile >= 0.0
         });
         let steel = self.steel.as_ref().is_none_or(|s| {
             positive(&[s.e, s.area, s.inertia, s.height, s.yield_strength, s.spacing])
@@ -958,7 +1349,59 @@ impl LinerSpec {
                 self.name
             )));
         }
+        if let Some(LinerStrength::Given { compression, tension, moment }) = self.yields_at {
+            if ![compression, tension, moment].iter().all(|v| v.is_finite() && *v > 0.0) {
+                return Err(TensoLythError::Model(format!(
+                    "liner '{}': the strengths must be positive",
+                    self.name
+                )));
+            }
+        }
+        if !self.offset.is_finite() || self.layer_of.as_ref() == Some(&self.name) {
+            return Err(TensoLythError::Model(format!(
+                "liner '{}': invalid offset or layer",
+                self.name
+            )));
+        }
         self.section.as_ref().map_or(Ok(()), LinerSection::validate)
+    }
+
+    /// Sides of the region of axial forces and moments that the section can take. `cured` is the
+    /// share of the final stiffness that shotcrete has reached; its strengths follow from the usual
+    /// relations E ~ sqrt(fc) and ft ~ sqrt(fc). Empty if the liner stays elastic.
+    pub fn yield_sides(&self, cured: f64) -> YieldSides {
+        let corners: Vec<[f64; 2]> = match self.yields_at {
+            None => return Vec::new(),
+            Some(LinerStrength::Given { compression, tension, moment }) => {
+                let k = cured * cured;
+                vec![
+                    [tension * k, 0.0],
+                    [0.0, moment * k],
+                    [-compression * k, 0.0],
+                    [0.0, -moment * k],
+                ]
+            }
+            Some(LinerStrength::Section) => {
+                let plain;
+                let section = match &self.section {
+                    Some(section) => section,
+                    None => {
+                        plain = LinerSection::plain(self);
+                        &plain
+                    }
+                };
+                section.plastic_corners(cured)
+            }
+        };
+        let next = corners.iter().cycle().skip(1);
+        let sides = corners.iter().zip(next).filter_map(|(a, b)| {
+            let (dn, dm) = (b[0] - a[0], b[1] - a[1]);
+            let length = dn.hypot(dm);
+            // Corners go around counterclockwise in the plane of axial force and moment.
+            let (a_n, a_m) = (dm / length, -dn / length);
+            (length > 1e-9).then_some([a_n, a_m, a_n * a[0] + a_m * a[1]])
+        });
+        sides.collect()
     }
 
     /// Let the whole section stiffen like shotcrete, or none of it.
@@ -973,9 +1416,7 @@ impl LinerSpec {
 
     pub fn at_shotcrete_capacity(&self, percent: f64) -> Result<Self> {
         if !percent.is_finite() || !(0.0 < percent && percent <= 100.0) {
-            return Err(TensoLythError::Model(
-                "shotcrete percentage must be in (0, 100]".into(),
-            ));
+            return Err(TensoLythError::Model("shotcrete percentage must be in (0, 100]".into()));
         }
         let factor = percent / 100.0;
         let ea = self.e * self.a - (1.0 - factor) * self.shotcrete_ea;
@@ -993,7 +1434,7 @@ impl LinerSpec {
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
             section: self.section.clone(),
-            permeable: self.permeable,
+            ..self.clone()
         })
     }
 }
@@ -1001,15 +1442,14 @@ impl LinerSpec {
 /// Contact law type for interface elements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum InterfaceLaw {
+    #[default]
     Goodman,
     UnilateralNormal,
-}
-
-impl Default for InterfaceLaw {
-    fn default() -> Self {
-        Self::Goodman
-    }
+    /// Rough rock joint (Barton and Bandis): `phi` is the residual friction, and `jrc` and `jcs`
+    /// add to it at low normal stress.
+    BartonBandis,
 }
 
 /// Zero-thickness Goodman or unilateral normal contact interface specification.
@@ -1034,9 +1474,79 @@ pub struct InterfaceSpec {
     /// Holds water back even without a wall along it, like a joint filled with clay.
     #[serde(default)]
     pub impermeable: bool,
+    /// Joint roughness coefficient, for `BartonBandis`.
+    #[serde(default)]
+    pub jrc: f64,
+    /// Compressive strength of the joint walls [kPa], for `BartonBandis`.
+    #[serde(default)]
+    pub jcs: f64,
+    /// Factor by which a strength reduction divides the strength of `BartonBandis`.
+    #[serde(default = "default_one", skip_serializing_if = "is_one")]
+    pub reduction: f64,
 }
 
+/// Largest friction angle of rough joints [deg], as Barton suggests for low normal stress.
+const STEEPEST_JOINT: f64 = 70.0;
+
 impl InterfaceSpec {
+    /// Rough rock joint with the residual friction `phi_r`.
+    pub fn barton_bandis(
+        name: impl Into<String>,
+        kn: f64,
+        ks: f64,
+        jrc: f64,
+        jcs: f64,
+        phi_r: f64,
+    ) -> Self {
+        Self {
+            ks,
+            phi: phi_r,
+            law: InterfaceLaw::BartonBandis,
+            jrc,
+            jcs,
+            ..Self::unilateral_normal(name, kn, 0.0)
+        }
+    }
+
+    /// Shear strength of a `BartonBandis` joint at the normal pressure `n`, and its slope.
+    pub fn barton_strength(&self, n: f64) -> (f64, f64) {
+        if n <= 0.0 {
+            return (0.0, STEEPEST_JOINT.to_radians().tan() / self.reduction);
+        }
+        let rough = self.jrc * (self.jcs / n).log10();
+        let (angle, falls) = if rough <= 0.0 {
+            (self.phi, false)
+        } else if self.phi + rough >= STEEPEST_JOINT {
+            (STEEPEST_JOINT, false)
+        } else {
+            (self.phi + rough, true)
+        };
+        let tan = angle.to_radians().tan();
+        // The angle changes by `-jrc / ln(10)` degrees for each e-fold of the pressure.
+        let bend = if falls {
+            (1.0 + tan * tan) * (self.jrc / std::f64::consts::LN_10).to_radians()
+        } else {
+            0.0
+        };
+        (n * tan / self.reduction, (tan - bend) / self.reduction)
+    }
+
+    /// Tangent of the dilation angle of a `BartonBandis` joint at the normal pressure `n`, half the
+    /// share of the roughness in the friction angle, and its slope.
+    pub fn barton_dilation(&self, n: f64) -> (f64, f64) {
+        let most = STEEPEST_JOINT - self.phi;
+        let rough = if n > 0.0 { self.jrc * (self.jcs / n).log10() } else { most };
+        if rough <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let tan = (0.5 * rough.min(most)).to_radians().tan();
+        if rough >= most {
+            return (tan, 0.0);
+        }
+        let turn = -(0.5 * self.jrc / std::f64::consts::LN_10).to_radians() / n;
+        (tan, (1.0 + tan * tan) * turn)
+    }
+
     pub fn unilateral_normal(name: impl Into<String>, kn: f64, initial_gap: f64) -> Self {
         Self {
             name: name.into(),
@@ -1049,6 +1559,9 @@ impl InterfaceSpec {
             law: InterfaceLaw::UnilateralNormal,
             initial_gap,
             impermeable: false,
+            jrc: 0.0,
+            jcs: 0.0,
+            reduction: 1.0,
         }
     }
 
@@ -1081,10 +1594,10 @@ impl InterfaceSpec {
         let g = ei / (2.0 * (1.0 + nu));
         let eoed = ei * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
         let (soil_c, soil_phi, soil_sigt) = match soil.params {
-            ConstitutiveParams::MohrCoulomb {
-                c, phi, sig_t, ..
-            } => (c, phi, sig_t.unwrap_or(0.0)),
+            ConstitutiveParams::MohrCoulomb { c, phi, sig_t, .. } => (c, phi, sig_t.unwrap_or(0.0)),
             ConstitutiveParams::DruckerPrager { c, phi, .. } => (c, phi, 0.0),
+            ConstitutiveParams::HardeningSoil { c, phi, sig_t, .. }
+            | ConstitutiveParams::SoftSoil { c, phi, sig_t, .. } => (c, phi, sig_t),
             _ => (0.0, 0.0, 0.0),
         };
         let phi = (r * soil_phi.to_radians().tan()).atan().to_degrees();
@@ -1099,6 +1612,9 @@ impl InterfaceSpec {
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
             impermeable: false,
+            jrc: 0.0,
+            jcs: 0.0,
+            reduction: 1.0,
         })
     }
 
@@ -1107,6 +1623,10 @@ impl InterfaceSpec {
             return self.clone();
         }
         let mut copy = self.clone();
+        if self.law == InterfaceLaw::BartonBandis {
+            copy.reduction *= f;
+            return copy;
+        }
         copy.c /= f;
         copy.sig_t /= f;
         let phi_f = (self.phi.to_radians().tan() / f).atan().to_degrees();
@@ -1130,10 +1650,26 @@ impl InterfaceSpec {
                 self.name
             )));
         }
-        if self.law == InterfaceLaw::Goodman && self.initial_gap != 0.0 {
+        if self.law != InterfaceLaw::UnilateralNormal && self.initial_gap != 0.0 {
             return Err(TensoLythError::Model(
-                "Goodman interfaces do not accept initial_gap".into(),
+                "only unilateral normal contacts accept initial_gap".into(),
             ));
+        }
+        if self.law == InterfaceLaw::BartonBandis {
+            let sound = (0.0..=20.0).contains(&self.jrc)
+                && self.jcs.is_finite()
+                && self.jcs > 0.0
+                && 0.0 < self.phi
+                && self.phi < STEEPEST_JOINT
+                && self.ks > 0.0
+                && self.reduction > 0.0;
+            if !sound || [self.c, self.psi, self.sig_t] != [0.0; 3] {
+                return Err(TensoLythError::Model(format!(
+                    "interface '{}': Barton-Bandis needs JRC in [0, 20], JCS > 0, ks > 0, a residual \
+                     friction in (0, 70), and no c, psi, or sig_t",
+                    self.name
+                )));
+            }
         }
         if self.law == InterfaceLaw::UnilateralNormal
             && (self.ks != 0.0
@@ -1167,15 +1703,31 @@ pub struct BondSlipSpec {
     pub name: String,
     pub stiffness: f64,
     pub strength: f64,
+    /// Friction angle between the bolt or grout and the rock [deg], which adds to the strength with
+    /// the pressure of the ground on `perimeter`: friction bolts and cable bolts.
+    #[serde(default)]
+    pub friction: f64,
+    /// [m]
+    #[serde(default)]
+    pub perimeter: f64,
 }
 
 impl BondSlipSpec {
+    /// Strength per length under the pressure `confinement` of the ground [kN/m].
+    pub fn strength_under(&self, confinement: f64) -> f64 {
+        self.strength + self.friction.to_radians().tan() * self.perimeter * confinement.max(0.0)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
             || !self.stiffness.is_finite()
             || self.stiffness <= 0.0
             || !self.strength.is_finite()
-            || self.strength <= 0.0
+            || self.strength < 0.0
+            || !(0.0..90.0).contains(&self.friction)
+            || !self.perimeter.is_finite()
+            || self.perimeter < 0.0
+            || self.strength + self.friction * self.perimeter <= 0.0
         {
             return Err(TensoLythError::Model(format!(
                 "bond-slip '{}': invalid name, stiffness, or strength",
@@ -1198,6 +1750,9 @@ pub struct BoltSpec {
     pub spacing_out_of_plane: f64,
     #[serde(default)]
     pub bond: Option<BondSlipSpec>,
+    /// Goes slack instead of taking compression, like cables, geotextiles, and geogrids.
+    #[serde(default)]
+    pub tension_only: bool,
 }
 
 impl BoltSpec {

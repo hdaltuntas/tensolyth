@@ -19,6 +19,15 @@ edition = "2021"
 authors = ["Hasan Deniz Altuntaş"]
 license = "MIT"
 
+[workspace.lints.clippy]
+# Indices in matrix code stand for degrees of freedom and stress components.
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+# `!(x > 0.0)` also turns down NaN, which `x <= 0.0` lets through.
+neg_cmp_op_on_partial_ord = "allow"
+field_reassign_with_default = "allow"
+
 [workspace.dependencies]
 tensolyth-core = { path = "crates/tensolyth-core" }
 tensolyth-model = { path = "crates/tensolyth-model" }
@@ -33,7 +42,7 @@ nalgebra = "0.33.3"
 faer = { version = "0.24.4", default-features = false, features = ["std", "rayon", "sparse-linalg"] }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 thiserror = "2.0.21"
 clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"

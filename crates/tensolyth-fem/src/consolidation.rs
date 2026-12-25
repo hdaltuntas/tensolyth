@@ -67,9 +67,7 @@ pub fn run_consolidation(input: &ConsolidationInput, times: &[f64]) -> Result<Co
         return Err(TensoLythError::Model("Cv must be positive".into()));
     }
     if !input.delta_sigma.is_finite() || input.delta_sigma <= 0.0 {
-        return Err(TensoLythError::Model(
-            "delta_sigma must be positive".into(),
-        ));
+        return Err(TensoLythError::Model("delta_sigma must be positive".into()));
     }
 
     let s_ult = if let Some(mv) = input.mv {
@@ -79,15 +77,11 @@ pub fn run_consolidation(input: &ConsolidationInput, times: &[f64]) -> Result<Co
         mv * input.delta_sigma * input.thickness
     } else if let (Some(cc), Some(e0), Some(s0)) = (input.cc, input.e0, input.sigma0) {
         if cc <= 0.0 || e0 <= 0.0 || s0 <= 0.0 {
-            return Err(TensoLythError::Model(
-                "Cc, e0, sigma0 must be positive".into(),
-            ));
+            return Err(TensoLythError::Model("Cc, e0, sigma0 must be positive".into()));
         }
         (cc / (1.0 + e0)) * input.thickness * ((s0 + input.delta_sigma) / s0).log10()
     } else {
-        return Err(TensoLythError::Model(
-            "provide either mv or (cc, e0, sigma0)".into(),
-        ));
+        return Err(TensoLythError::Model("provide either mv or (cc, e0, sigma0)".into()));
     };
 
     let hdr = match input.drainage {

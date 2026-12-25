@@ -59,10 +59,8 @@ fn velocity(model: &Model, head: &[f64], el: &Seeping, (xi, eta): (f64, f64)) ->
     if det.abs() < 1e-24 {
         return [0.0; 2];
     }
-    let gradient = [
-        (j[1][1] * h_xi - j[0][1] * h_eta) / det,
-        (j[0][0] * h_eta - j[1][0] * h_xi) / det,
-    ];
+    let gradient =
+        [(j[1][1] * h_xi - j[0][1] * h_eta) / det, (j[0][0] * h_eta - j[1][0] * h_xi) / det];
     let [alpha, shape, least] = el.material.vg;
     let kr = van_genuchten_kr(h - y, alpha, shape, least);
     let [kxx, kxy, kyy] = el.material.permeability();
@@ -84,10 +82,7 @@ pub fn flow_vectors(model: &Model, stage: usize, result: &StageResult) -> Vec<Fl
     let at_center = |el: &Seeping| {
         let nc = corner_count(el.etype);
         let center = if nc == 4 { (0.0, 0.0) } else { (1.0 / 3.0, 1.0 / 3.0) };
-        FlowVector {
-            corners: el.nodes[..nc].to_vec(),
-            q: velocity(model, head, el, center),
-        }
+        FlowVector { corners: el.nodes[..nc].to_vec(), q: velocity(model, head, el, center) }
     };
     seeping(model, stage, result, head).iter().map(at_center).collect()
 }

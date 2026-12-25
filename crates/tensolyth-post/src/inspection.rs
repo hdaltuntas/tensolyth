@@ -137,8 +137,7 @@ pub(crate) fn local_coords(
                 return None;
             }
             let xi = ((pt[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (pt[1] - p0[1])) / det;
-            let eta =
-                ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det;
+            let eta = ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det;
             if xi >= -1e-6 && eta >= -1e-6 && xi + eta <= 1.0 + 1e-6 {
                 return Some((xi, eta));
             }

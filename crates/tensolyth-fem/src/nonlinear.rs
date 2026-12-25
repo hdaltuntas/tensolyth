@@ -44,11 +44,17 @@ pub struct TimeSteps {
 /// in ever so small steps, each of which converges.
 const MOST_PARTS: usize = 100;
 
+/// Iterations of a load step in a strength reduction that may pass without any way to a smaller
+/// residual. Its last trials are beyond failure, where searching on only takes time. Elsewhere the
+/// search goes on, since about one wall in fifty close to failure ended too early with this limit.
+pub const MOST_LOST_IN_TRIALS: usize = 1;
+
 /// Solve a nonlinear incremental stage from `lam = 0` to `lam = 1` with adaptive step cutting.
 ///
 /// Target external force at load factor `lam` is `f_base + lam * (f_target - f_base)`.
 /// Prescribed Dirichlet DOFs ramp linearly from `u_base[d]` to `u_base[d] + du_prescribed[d]`.
-/// `eval` and `commit` get the load factor as well.
+/// `eval` and `commit` get the load factor as well. A load step is given up once more than
+/// `most_lost` iterations found no way to a smaller residual.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_nonlinear<F, C, P>(
     ndof: usize,
@@ -60,6 +66,7 @@ pub fn solve_nonlinear<F, C, P>(
     is_linear: bool,
     cancel: Option<&AtomicBool>,
     time: Option<&TimeSteps>,
+    most_lost: usize,
     mut eval: F,
     mut commit: C,
     mut on_progress: P,
@@ -73,11 +80,7 @@ where
         return Ok((
             Vec::new(),
             Vec::new(),
-            NonlinearStats {
-                steps: 0,
-                total_iters: 0,
-                final_rel_force: 0.0,
-            },
+            NonlinearStats { steps: 0, total_iters: 0, final_rel_force: 0.0 },
         ));
     }
 
@@ -107,11 +110,8 @@ where
             df_free_norm2 += df_stage[d] * df_stage[d];
         }
     }
-    let has_external_load = df_free_norm2 > 0.0
-        || f_target
-            .iter()
-            .enumerate()
-            .any(|(d, &v)| !is_fixed[d] && v != 0.0);
+    let has_external_load =
+        df_free_norm2 > 0.0 || f_target.iter().enumerate().any(|(d, &v)| !is_fixed[d] && v != 0.0);
     let mut f_scale = df_free_norm2
         .sqrt()
         .max(
@@ -159,6 +159,8 @@ where
     let mut total_iters = 0usize;
     let mut final_rel = 0.0_f64;
     let mut cached_lu: Option<SparseLU> = None;
+    // Whether the step before did not converge.
+    let mut failed = false;
 
     while lam < 1.0 - 1e-12 {
         if let Some(flag) = cancel {
@@ -199,6 +201,8 @@ where
         let mut step_iters = 0usize;
         let mut prev_r_norm = f64::INFINITY;
         let mut g0: Option<f64> = None;
+        // Iterations of this step that found no way to a smaller residual.
+        let mut lost = 0;
         let mut need_refactor =
             cached_lu.is_none() || settings.method == NonlinearMethod::NewtonRaphson;
 
@@ -230,12 +234,7 @@ where
             // Under pure displacement control (zero external free-DOF loads), scale residual
             // against internal/reaction force magnitude rather than a hardcoded 1.0 kN constant.
             if !has_external_load {
-                let fint_norm = ev
-                    .f_int
-                    .iter()
-                    .map(|v| v * v)
-                    .sum::<f64>()
-                    .sqrt();
+                let fint_norm = ev.f_int.iter().map(|v| v * v).sum::<f64>().sqrt();
                 if fint_norm.is_finite() && fint_norm > 0.0 {
                     f_scale = fint_norm;
                 }
@@ -345,6 +344,33 @@ where
                 }
             }
 
+            // Where little more than friction holds a piece of ground, full Newton steps overshoot
+            // however small the load step is. After a failure, only steps that do not make the
+            // residual much worse are taken.
+            if failed && !settings.line_search && iter > 0 {
+                let from = u_try.clone();
+                let mut found = false;
+                for _ in 0..6 {
+                    for (fi, &d) in free_dofs.iter().enumerate() {
+                        u_try[d] = from[d] + alpha * ddu[fi];
+                    }
+                    let residual = eval(&u_try, lam_try, false).map(|ev| {
+                        let off = |&d: &usize| (f_ext_try[d] - ev.f_int[d]).powi(2);
+                        free_dofs.iter().map(off).sum::<f64>().sqrt()
+                    });
+                    if residual.is_ok_and(|r| r <= 1.05 * r_norm) {
+                        found = true;
+                        break;
+                    }
+                    alpha *= 0.5;
+                }
+                u_try = from;
+                lost += usize::from(!found);
+                if lost > most_lost {
+                    break;
+                }
+            }
+
             for (fi, &d) in free_dofs.iter().enumerate() {
                 u_try[d] += alpha * ddu[fi];
             }
@@ -382,6 +408,7 @@ where
             u_comm = u_try;
             lam = lam_try;
             steps += 1;
+            failed = false;
             if !is_linear && step_iters <= settings.fast_iter {
                 let most = if time.is_some() { 1.0 } else { settings.dlam_max };
                 dlam = (dlam * 1.5).min(most);
@@ -389,6 +416,7 @@ where
         } else {
             // Cut load step and retry from last committed state.
             cached_lu = None;
+            failed = true;
             // The first time steps are short, so there the limit goes by their size.
             let (tried, least) = match time {
                 Some(t) => (dlam_try, settings.dlam_min * t.ends[0].min(1.0)),
@@ -412,13 +440,5 @@ where
         }
     }
 
-    Ok((
-        u_comm,
-        reactions,
-        NonlinearStats {
-            steps,
-            total_iters,
-            final_rel_force: final_rel,
-        },
-    ))
+    Ok((u_comm, reactions, NonlinearStats { steps, total_iters, final_rel_force: final_rel }))
 }

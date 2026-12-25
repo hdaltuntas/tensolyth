@@ -59,10 +59,7 @@ fn water_flows_through_a_joint_but_not_through_a_wall() {
         d.add_line("line", vec![[5.0, 10.0], [5.0, 3.0]], kind);
         let base = tensolyth_examples::surcharge_elastic().unwrap();
         let mut model = transfer_model(&base, d.to_mesh(ElemType::T6).unwrap());
-        let head = |set: &str, head: f64| HeadBC {
-            node_set: set.into(),
-            head,
-        };
+        let head = |set: &str, head: f64| HeadBC { node_set: set.into(), head };
         let heads = vec![head("left", 12.0), head("right", 10.0)];
         let on_line = model.interfaces.keys().chain(model.liners.keys());
         model.stages = vec![Stage {

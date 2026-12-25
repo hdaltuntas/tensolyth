@@ -4,16 +4,18 @@
 //! |---|---|---|
 //! | `EXTERNAL`, `MATERIAL`, `EXCAVATION` | region | split line |
 //! | `VOID` | void | split line |
-//! | `LINER`, `PILE`, `JOINT` | closed line | line |
+//! | `LINER`, `PILE`, `JOINT`, `GEOGRID` | closed line | line |
 //! | `LINER_IF_{ring}` | liner with an unbroken interface on its right side | same |
 //! | `BOLT_{tag}`, `BOND_{tag}` | - | bolt from head to anchor; `BOND` is grouted over its length |
+//! | `XBOLT_{tag}`, `XBOND_{tag}` | - | the same for bolts that cross the mesh |
+//! | `NETWORK_{name}` | its sides are joints of a network | same |
 //! | `WATER` | - | piezometric line |
 //! | any other | region | constraint line |
 //!
 //! A bolt with a third point between its ends is a tieback that is grouted from there on.
 
 use crate::geom::{dist, extent, is_simple_polygon};
-use crate::{BoltKind, CadLineKind, Drawing};
+use crate::{BoltKind, CadLineKind, Drawing, JointNetwork, NetworkKind};
 use dxf::entities::{Entity, EntityType, LwPolyline, Spline};
 use dxf::enums::{AcadVersion, Units};
 use std::collections::BTreeMap;
@@ -44,7 +46,11 @@ enum LayerKind {
     Liner(Option<String>),
     Pile,
     Joint,
-    Bolt(BoltKind, String),
+    /// Name of a joint network.
+    Network(String),
+    /// Kind, tag, and whether it crosses the mesh.
+    Bolt(BoltKind, String, bool),
+    Geogrid,
     Water,
     Other,
 }
@@ -81,10 +87,18 @@ fn layer_kind(layer: &str) -> LayerKind {
         LayerKind::Pile
     } else if is("JOINT").is_some() {
         LayerKind::Joint
+    } else if let Some(name) = is("NETWORK") {
+        LayerKind::Network(name.to_string())
     } else if let Some(tag) = is("BOLT") {
-        LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string())
+        LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string(), false)
     } else if let Some(tag) = is("BOND") {
-        LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string())
+        LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string(), false)
+    } else if let Some(tag) = is("XBOLT") {
+        LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string(), true)
+    } else if let Some(tag) = is("XBOND") {
+        LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string(), true)
+    } else if is("GEOGRID").is_some() {
+        LayerKind::Geogrid
     } else if is("WATER").is_some() {
         LayerKind::Water
     } else {
@@ -160,9 +174,11 @@ fn spline_points(s: &Spline) -> Option<Vec<[f64; 2]>> {
     for span in (degree..n).filter(|&i| knots[i + 1] > knots[i]) {
         let (lo, hi) = (knots[span], knots[span + 1]);
         let first = usize::from(!fine.is_empty());
-        fine.extend((first..=PER_SPAN).map(|i| {
-            spline_point(s, degree, span, lo + (hi - lo) * i as f64 / PER_SPAN as f64)
-        }));
+        fine.extend(
+            (first..=PER_SPAN).map(|i| {
+                spline_point(s, degree, span, lo + (hi - lo) * i as f64 / PER_SPAN as f64)
+            }),
+        );
     }
     Some(thinned(&fine))
 }
@@ -172,7 +188,8 @@ fn thinned(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out: Vec<[f64; 2]> = points.first().copied().into_iter().collect();
     let mut turned = 0.0;
     for w in points.windows(3) {
-        let (a, b) = ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [w[2][0] - w[1][0], w[2][1] - w[1][1]]);
+        let (a, b) =
+            ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [w[2][0] - w[1][0], w[2][1] - w[1][1]]);
         turned += (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs();
         if turned >= MAX_TURN {
             out.push(w[1]);
@@ -206,8 +223,7 @@ fn entity_shape(entity: &EntityType) -> Option<Shape> {
         }
         EntityType::Polyline(p) if !p.is_3d_polygon_mesh() && !p.is_polyface_mesh() => {
             let drawn = p.vertices().filter(|v| !v.is_spline_frame_control_point());
-            let vertices: Vec<_> =
-                drawn.map(|v| ([v.location.x, v.location.y], v.bulge)).collect();
+            let vertices: Vec<_> = drawn.map(|v| ([v.location.x, v.location.y], v.bulge)).collect();
             (mirrored(bulged_points(&vertices, p.is_closed()), p.normal.z), false)
         }
         EntityType::Arc(a) => {
@@ -250,9 +266,9 @@ fn join_pieces(mut pieces: Vec<Vec<[f64; 2]>>, tol: f64) -> Vec<Vec<[f64; 2]>> {
                 if dist(first, last) <= tol || !meets_one(last) {
                     break;
                 }
-                let next = pieces.iter().position(|q| {
-                    dist(q[0], last) <= tol || dist(q[q.len() - 1], last) <= tol
-                });
+                let next = pieces
+                    .iter()
+                    .position(|q| dist(q[0], last) <= tol || dist(q[q.len() - 1], last) <= tol);
                 let Some(i) = next else { break };
                 let mut piece = pieces.remove(i);
                 if dist(piece[0], last) > tol {
@@ -272,10 +288,7 @@ fn join_pieces(mut pieces: Vec<Vec<[f64; 2]>>, tol: f64) -> Vec<Vec<[f64; 2]>> {
 pub fn import_dxf(path: &Path, scale: f64) -> Result<DxfImport> {
     let file = dxf::Drawing::load_file(path)
         .map_err(|e| TensoLythError::Cad(format!("DXF load failed: {e}")))?;
-    let mut out = DxfImport {
-        drawing: Drawing::new(1.0),
-        ..Default::default()
-    };
+    let mut out = DxfImport { drawing: Drawing::new(1.0), ..Default::default() };
     let units = file.header.default_drawing_units;
     if !matches!(units, Units::Unitless | Units::Meters) && scale == 1.0 {
         out.notes.push(format!("the file is in {units:?}, but coordinates were read as metres"));
@@ -312,17 +325,25 @@ pub fn import_dxf(path: &Path, scale: f64) -> Result<DxfImport> {
 
 impl DxfImport {
     fn add_layer(&mut self, kind: &LayerKind, shapes: Vec<Shape>, tol: f64) {
-        if let LayerKind::Bolt(bolt, tag) = kind {
+        if let LayerKind::Bolt(bolt, tag, across) = kind {
             for s in shapes {
-                self.add_bolt(*bolt, tag, &s.points);
+                self.add_bolt(*bolt, tag, *across, &s.points);
+            }
+            return;
+        }
+        if let LayerKind::Network(name) = kind {
+            let sides = |s: &Shape| s.points.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>();
+            let kind = NetworkKind::Drawn { joints: shapes.iter().flat_map(sides).collect() };
+            let name = if name.is_empty() { "network" } else { name };
+            if let Err(e) = self.drawing.add_network(JointNetwork::new(name, kind)) {
+                self.notes.push(e.to_string());
             }
             return;
         }
         let is_outline =
             matches!(kind, LayerKind::External | LayerKind::Excavation | LayerKind::Void);
-        let (pieces, whole): (Vec<Shape>, Vec<Shape>) = shapes
-            .into_iter()
-            .partition(|s| s.piece || is_outline || *kind == LayerKind::Water);
+        let (pieces, whole): (Vec<Shape>, Vec<Shape>) =
+            shapes.into_iter().partition(|s| s.piece || is_outline || *kind == LayerKind::Water);
         let joined = join_pieces(pieces.into_iter().map(|s| s.points).collect(), tol);
         for mut points in whole.into_iter().map(|s| s.points).chain(joined) {
             points.dedup_by(|b, a| dist(*a, *b) <= tol);
@@ -363,6 +384,7 @@ impl DxfImport {
             LayerKind::Liner(_) => ("liner", CadLineKind::Liner),
             LayerKind::Pile => ("pile", CadLineKind::Pile),
             LayerKind::Joint => ("joint", CadLineKind::Joint),
+            LayerKind::Geogrid => ("geogrid", CadLineKind::Geogrid),
             LayerKind::Other => ("dxf_line", CadLineKind::Constraint),
             LayerKind::Water => {
                 if self.water.is_empty() && !closed {
@@ -385,7 +407,7 @@ impl DxfImport {
         }
     }
 
-    fn add_bolt(&mut self, kind: BoltKind, tag: &str, points: &[[f64; 2]]) {
+    fn add_bolt(&mut self, kind: BoltKind, tag: &str, across: bool, points: &[[f64; 2]]) {
         let (kind, bonded) = match points {
             [_, _] => (kind, 0.0),
             [_, start, anchor] => (BoltKind::Tieback, dist(*start, *anchor)),
@@ -396,8 +418,15 @@ impl DxfImport {
         };
         let axis = (points[0], points[points.len() - 1]);
         let tag = if tag.is_empty() { "bolt" } else { tag };
-        if let Err(e) = self.drawing.add_bolts(tag, kind, bonded, &[axis]) {
-            self.notes.push(e.to_string());
+        match self.drawing.add_bolts(tag, kind, bonded, &[axis]) {
+            Ok(_) => self
+                .drawing
+                .bolts
+                .iter_mut()
+                .next_back()
+                .into_iter()
+                .for_each(|b| b.across = across),
+            Err(e) => self.notes.push(e.to_string()),
         }
     }
 }
@@ -418,11 +447,7 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
         let mut line = LwPolyline::default();
         line.vertices = points
             .iter()
-            .map(|p| dxf::LwPolylineVertex {
-                x: p[0],
-                y: p[1],
-                ..Default::default()
-            })
+            .map(|p| dxf::LwPolylineVertex { x: p[0], y: p[1], ..Default::default() })
             .collect();
         line.set_is_closed(closed);
         let mut entity = Entity::new(EntityType::LwPolyline(line));
@@ -460,26 +485,32 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
             (CadLineKind::Liner, None) => "LINER".into(),
             (CadLineKind::Pile, _) => "PILE".into(),
             (CadLineKind::Joint, _) => "JOINT".into(),
+            (CadLineKind::Geogrid, _) => "GEOGRID".into(),
         };
         add(layer, &l.vertices, false);
     }
+    for n in &drawing.networks {
+        for joint in drawing.network_joints(n)? {
+            add(format!("NETWORK_{}", n.name), &joint, false);
+        }
+    }
     for b in &drawing.bolts {
+        let x = if b.across { "X" } else { "" };
         match (b.kind, b.bonded_part()) {
             (BoltKind::Tieback, Some([start, anchor])) => {
-                add(format!("BOLT_{}", b.tag()), &[b.head, start, anchor], false);
+                add(format!("{x}BOLT_{}", b.tag()), &[b.head, start, anchor], false);
             }
             (BoltKind::FullyBonded, _) => {
-                add(format!("BOND_{}", b.tag()), &[b.head, b.anchor], false);
+                add(format!("{x}BOND_{}", b.tag()), &[b.head, b.anchor], false);
             }
-            _ => add(format!("BOLT_{}", b.tag()), &[b.head, b.anchor], false),
+            _ => add(format!("{x}BOLT_{}", b.tag()), &[b.head, b.anchor], false),
         }
     }
     let water = model.and_then(|(m, stage)| m.stages.get(stage)).map(|s| &s.water);
     if let Some(WaterCondition::PiezoLine { polyline }) = water {
         add("WATER".into(), polyline, false);
     }
-    out.save_file(path)
-        .map_err(|e| TensoLythError::Cad(format!("DXF save failed: {e}")))
+    out.save_file(path).map_err(|e| TensoLythError::Cad(format!("DXF save failed: {e}")))
 }
 
 #[cfg(test)]
@@ -545,14 +576,24 @@ mod tests {
         d.add_line("hint", vec![[35.0, 12.0], [38.0, 12.0]], CadLineKind::Constraint);
         d.add_line("lining", vec![[22.0, 4.0], [24.0, 4.0]], CadLineKind::Liner);
         d.lines[4].ring = Some("tünel".into());
+        d.add_line("grid", vec![[32.0, 18.0], [38.0, 18.0]], CadLineKind::Geogrid);
         let rows = [([8.0, 18.0], [16.0, 15.0]), ([8.0, 16.0], [16.0, 13.0])];
         d.add_bolts("row", BoltKind::Tieback, 4.0, &rows).unwrap();
         d.add_bolts("nail", BoltKind::FullyBonded, 0.0, &[([30.0, 20.0], [31.0, 15.0])]).unwrap();
         d.add_bolts("end", BoltKind::EndAnchored, 0.0, &[([34.0, 20.0], [35.0, 15.0])]).unwrap();
 
+        d.bolts.last_mut().unwrap().across = true;
+
+        let beds =
+            NetworkKind::Parallel { angle: 0.0, spacing: 1.0, length: 0.0, persistence: 1.0 };
+        let mut cracks = JointNetwork::new("cracks", beds);
+        cracks.area = vec![[26.0, 1.0], [29.0, 1.0], [29.0, 7.0], [26.0, 7.0]];
+        d.add_network(cracks).unwrap();
+
         let mut model = tensolyth_examples::surcharge_elastic().unwrap();
         model.mesh = d.to_mesh(ElemType::T3).unwrap();
-        let mut active = model.mesh.regions().into_iter().collect::<std::collections::BTreeSet<_>>();
+        let mut active =
+            model.mesh.regions().into_iter().collect::<std::collections::BTreeSet<_>>();
         active.remove(&2);
         model.stages[0].active_regions = Some(active);
         let water = vec![[0.0, 12.0], [40.0, 14.0]];
@@ -564,7 +605,8 @@ mod tests {
         assert_eq!(back.notes, Vec::<String>::new());
         assert_eq!(back.water, water);
         let e = back.drawing;
-        let layers: Vec<&str> = e.regions.iter().map(|r| r.name.split('_').next().unwrap()).collect();
+        let layers: Vec<&str> =
+            e.regions.iter().map(|r| r.name.split('_').next().unwrap()).collect();
         assert_eq!(layers, ["external", "excavation", "material", "void"]);
         for (a, b) in d.regions.iter().zip(&e.regions) {
             // Coordinates are written with twelve decimals.
@@ -582,10 +624,13 @@ mod tests {
             assert!(e.lines.iter().any(|b| same(&b)), "{}", a.name);
         }
         let bolts = |d: &Drawing| -> Vec<_> {
-            let of = |b: &crate::CadBolt| (b.tag().to_string(), b.kind, b.head, b.anchor);
+            let of = |b: &crate::CadBolt| (b.tag().to_string(), b.kind, b.head, b.anchor, b.across);
             d.bolts.iter().map(of).collect()
         };
         assert_eq!(bolts(&e), bolts(&d));
+        let joints = |d: &Drawing| d.network_joints(&d.networks[0]).unwrap();
+        assert_eq!((e.networks.len(), e.networks[0].name.as_str()), (1, "cracks"));
+        assert_eq!(joints(&e).len(), joints(&d).len());
         assert!(e.bolts[..2].iter().all(|b| (b.bonded_length - 4.0).abs() < 1e-9));
         assert!(e.to_mesh(ElemType::T3).is_ok());
     }

@@ -11,7 +11,7 @@ TensoLyth supports 2D **Plane Strain** and **Axisymmetric** (`x = r`, `y = z`, i
 
 ## 2. Constitutive Models (`materials/*`)
 
-All active continuum constitutive models implement `ConstitutiveModel: Send + Sync` and return **analytical consistent elasto-plastic tangent matrices** (`D_ep`), including the exact coaxial principal-axis spin modulus `G_spin` in principal-space models:
+All active continuum constitutive models implement `ConstitutiveModel: Send + Sync` and return consistent elasto-plastic tangent matrices (`D_ep`). Laws 1-5 have **analytical consistent elasto-plastic tangent matrices** (`D_ep`), including the exact coaxial principal-axis spin modulus `G_spin` in principal-space models:
 
 1. **Linear Elastic (`elastic.rs`):** Isotropic Hookean elasticity (`E, nu`).
 2. **Mohr-Coulomb (`mohr_coulomb.rs`):** Exact multi-surface active-set return mapping in sorted principal stress space (`s1 >= s2 >= s3`), handling single shear/tension planes, two-surface shear-shear and shear-tension edges, and three-surface corners/apices, including those where the tension cutoff meets the shear planes (optional Rankine apex `c * cot(phi)` or explicit tension cutoff `sig_t`, stabilized by `apex_stiffness_ratio`).
@@ -22,6 +22,15 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
 5. **Modified Cam-Clay (`mcc.rs`):**
    - Borja & Lee (1990) implicit logarithmic pressure-dependent elasticity (`K(p) = ((1 + e0)/kappa) * (p + p_min)`) coupled with a local damped 3x3 Newton solver in `(p, pc, dlam)`.
    - Includes the exact Borja-Lee hypoelastic derivative `dg_tr / d(dv) = beta * g_tr` in both elastic and elasto-plastic consistent tangents and projects tensile shallow-crust states cleanly onto the zero-confinement origin (`PlasticFlag::Apex`).
+6. **Hardening Soil (`hardening_soil.rs`):**
+   - Hyperbolic shear hardening from `E50`, an elliptic cap for compression from `Eoed` and `K0nc`, and unloading with `Eur`. All stiffnesses follow the smaller compression with the exponent `m`, starting from `p_ref`. Dilation follows Rowe, without contraction below the critical state angle.
+   - `SmallStrain` adds the stiffness `G0` at small strains, falling with the shear strain since the last turn of the loading (`gamma_07`).
+   - The cap uses the von Mises stress instead of the skewed one of the original paper, which is the same on the oedometer path. `Eur` must exceed `2 E50 / (2 - Rf)`.
+7. **Soft Soil & Soft Soil Creep (`soft_soil.rs`):** Volume follows the logarithm of the stress with `lambda*` in first loading and `kappa*` otherwise. With `mu*` the clay creeps instead of yielding in compression, so first loading needs time: only stages with a duration (`Stage::time`) creep.
+8. **Peak & Residual Strength (`softening.rs`):** `MaterialSpec::residual` lets Mohr-Coulomb and Hoek-Brown rock fall to a residual strength at a given plastic strain, or at once if that is 0 (brittle). There is no internal length, so failing bands are one element wide and results depend on the mesh.
+9. **Layered & Jointed Rock (`elastic.rs`, `jointed.rs`):** `TransverselyIsotropic` has other stiffnesses along and across its layers. `MaterialSpec::joint_sets` adds close parallel joints with their own strength (ubiquitous joints) to any law of constant stiffness.
+
+Laws 6-9 return to all of their yield surfaces together (`surfaces.rs`) and use tangents found by differences. Their state starts from the initial stresses and `OCR`. With gravity loading the ground is loaded for the first time, so there `OCR` has no effect; use the K0 field for overconsolidated ground.
 
 ## 3. Drainage & Groundwater Coupling (`pore.rs`, `seepage.rs`, `coupled.rs`)
 
@@ -60,19 +69,42 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
   - `InterfaceLaw::Goodman`: Projects initial effective tractions strictly from active continuum elements on either face at installation, tracks persistent plastic uplift and shear slip `[gn_p, gs_p]`, couples joint pore water pressure (`sig_n_tot = sig_n' - p_j`), and uses the exact dilatant return mapping:
     $$\sigma'_n = \sigma'_{n,\text{tr}} - \Delta\lambda \, k_n \tan\psi, \qquad \mathbf{K}_{\text{loc}} = \frac{k_n k_s}{k_s + k_n \tan\phi \tan\psi} \begin{bmatrix} 1 & -s \tan\psi \\ -s \tan\phi & \tan\phi \tan\psi \end{bmatrix}$$
   - Near separation, `Goodman` shear strength is also limited to `1.5 * (sig_t - sig_n')` (`SEPARATION_SLOPE`, or `2 tan(phi)` if steeper), so it fades to zero instead of dropping there. A sudden drop leaves load levels without equilibrium when the joint has cohesion.
+  - `InterfaceLaw::BartonBandis`: Rough rock joint with the peak friction `phi_r + JRC log10(JCS / sig_n')`, at most 70 degrees, and half of the roughness angle as dilation. It has no tensile strength. SRF divides the resulting shear strength by the factor.
   - `InterfaceLaw::UnilateralNormal`: Frictionless gap-based unilateral penalty contact.
 
-## 5. Parallel Sparse Solver, Incremental Nonlinear Driver, & SRF
+- **Yielding liners (`LinerSpec::yields_at`):** The axial force and the moment stay inside a convex region (`yield_sides`), either from the concrete and steel of the section or from given limits. Shotcrete strengths grow with its stiffness. `offset` moves the section off the drawn line, and `layer_of` puts another lining on the same line with stages of its own.
+- **Friction, cable, and geogrid elements:** `BondSlipSpec::friction` adds the ground pressure on `perimeter` to the bond strength (Swellex, Split Set, cable bolts). The pressure is that of the last load step. `BoltSpec::tension_only` lets cables and geogrids go slack.
+- **Bolts across the mesh (`ties.rs`):** The nodes of such a bolt follow the ground element they lie in (`HangingNode`), so the mesh needs no lines along it.
+
+## 5. Supports, Loads & Field Stress
+
+- **Supports:** `Stage::fixities` adds supports in a stage at the present position of the nodes, and `Stage::released` turns off those of the model. A `Roller` holds one oblique direction or the one across the surface.
+- **Springs (`springs.rs`):** At nodes, or as a Winkler bed along edges, optionally only in compression. They are free of force where they are installed.
+- **Loads:** `EdgeLoad::q` acts along x and y, and `LoadProfile` varies a load over x or the height.
+- **Pore pressures by material (`pore_rules.rs`):** An own piezometric line with `Hu`, a share `Ru` of the weight above, or values at points. Water in front of free surfaces and in interfaces still follows the water of the stage.
+- **Field stress:** `PrincipalField` gives principal stresses with their direction. `K0Field` takes another ratio out of plane (`k0_z`) and pressures that do not depend on depth (`locked`).
+- **Tunnel cores:** `core_support` keeps a share of the pressure of excavated regions, and `core_softening` leaves a share of the stiffness and stress before excavation.
+
+## 6. Dynamic Stages (`dynamic.rs`)
+
+`Stage::dynamics` adds inertia, Rayleigh damping, and time integration by the HHT method (Newmark for a factor of 0). Loads of the stage grow over its duration.
+
+- **Base:** Rigid, with displacements relative to it, or compliant, where waves leave through the base and the record is that of rock outcrop.
+- **Sides:** `viscous` edges absorb waves (Lysmer and Kuhlemeyer). `free_field` edges, which must be vertical, move with a column of ground that shakes as if there were no model.
+- **Limits:** Plane strain only, and not in strength reductions. Watch points record the motion of the nearest node.
+
+## 7. Parallel Sparse Solver, Incremental Nonlinear Driver, & SRF
 
 - **Ruiz-Equilibrated `faer` Sparse LU (`linsolve.rs`):**
   - Applies 3 sweeps of two-sided Ruiz infinity-norm equilibration ($\tilde{A} = D_r A D_c$) so mixed rock/penalty stiffnesses ($10^{11}$) and rotational/slip DOFs ($10^1$) remain well-conditioned.
   - Factorizes $\tilde{A}$ with `faer` COLAMD + supernodal/simplicial parallel sparse LU, caching `SymbolicLu<usize>` in `SymbolicCache` across Newton and Picard iterations whenever the sparsity pattern is unchanged.
   - Verifies numerical nonsingularity via a 3-step Hager-Higham 1-norm inverse condition estimator (`rcond_1 >= 1e-12`), returning `TensoLythError::SingularSystem` on singular or near-singular tangents.
 - **Incremental Staged Nonlinear Driver (`nonlinear.rs`, `static_solver.rs`):**
+  - After a load step fails, the next try shortens Newton steps that would raise the residual. Full steps can overshoot where friction alone holds a piece of ground, however small the load step is. In the trials of a strength reduction, the try ends at the second iteration that finds no smaller residual (`MOST_LOST_IN_TRIALS`).
   - Supports `NewtonRaphson`, `ModifiedNewton`, `Hybrid`, and `InitialStiffness` with adaptive step cutting/growth, dual relative force & current-step energy tolerances, displacement-control reaction force scaling, and post-correction residual verification.
   - Commits continuum, bolt, bond-slip, and interface plastic state variables incrementally at every accepted load substep `lam_k` and evaluates continuum blocks in parallel across CPU cores via `rayon`.
 - **Strength Reduction Factor (`srf.rs`):**
-  - Brackets and bisects the critical safety factor across all plastic materials (`MohrCoulomb`, `DruckerPrager`, `VonMises`, `HoekBrown` scaling both `sigci` and `mi` by `1/F`, and `ModifiedCamClay`) and `Goodman` interfaces while locking unfactored initial $K_0$ and caching stage seepage solutions.
+  - Brackets and bisects the critical safety factor across all plastic materials (`MohrCoulomb`, `DruckerPrager`, `VonMises`, `HoekBrown` scaling both `sigci` and `mi` by `1/F`, `ModifiedCamClay`, and the advanced laws with their residual and joint strengths) and `Goodman` and `BartonBandis` interfaces while locking unfactored initial $K_0$ and caching stage seepage solutions.
   - `SrfOptions` limits the factors to `f_min`-`f_max`, keeps the strength of `excluded_materials` and `excluded_interfaces`, and reduces only elements centered in `search_area` if there is one.
   - `SrfResult::critical` holds the whole last stage at the accepted factor. Its displacements and strains count from the undeformed ground, not from the last reset: gravity acts on the reduced strength, so most of the mechanism forms before the first reset.
 - **Strains:** `StageResult::strain` holds `[exx, eyy, ezz, gxy]` at the Gauss points since the last displacement reset, or since the ground was placed if that came later. The `gamma_max` contour is the largest engineering shear strain in the plane.

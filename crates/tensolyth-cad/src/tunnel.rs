@@ -80,11 +80,10 @@ impl TunnelSection {
                 ));
             }
             let xb = (self.radius - self.wall_radius)
-                + (self.wall_radius * self.wall_radius - self.wall_height * self.wall_height).sqrt();
+                + (self.wall_radius * self.wall_radius - self.wall_height * self.wall_height)
+                    .sqrt();
             if xb <= 1e-9 {
-                return Err(TensoLythError::Cad(
-                    "TunnelSection: side walls meet or cross".into(),
-                ));
+                return Err(TensoLythError::Cad("TunnelSection: side walls meet or cross".into()));
             }
         }
         Ok(())
@@ -162,19 +161,15 @@ impl TunnelSection {
     pub fn excavation_parts(&self) -> Result<Vec<TunnelPart>> {
         let mut outline = self.outline()?;
         let height_range = |pts: &[[f64; 2]]| {
-            pts.iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-                    (lo.min(p[1]), hi.max(p[1]))
-                })
+            pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[1]), hi.max(p[1]))
+            })
         };
         let (floor, crown) = height_range(&outline);
         let (names, levels): (&[&'static str], Vec<f64>) = match self.parts {
             1 => (&[""], vec![]),
             2 => (&["heading", "bench"], vec![self.heading_level]),
-            _ => (
-                &["heading", "bench", "invert"],
-                vec![self.heading_level, self.invert_level],
-            ),
+            _ => (&["heading", "bench", "invert"], vec![self.heading_level, self.invert_level]),
         };
         // Floors between crown and invert, each part at least a sliver high.
         let mut limits = vec![crown];

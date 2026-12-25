@@ -147,11 +147,8 @@ pub fn solve_seepage(
     flux_bcs: &[FluxBC],
     seepage_faces: &[String],
 ) -> Result<SeepageResult> {
-    let all_structures: BTreeSet<String> = mesh
-        .blocks
-        .iter()
-        .filter_map(|b| b.tag.clone())
-        .collect();
+    let all_structures: BTreeSet<String> =
+        mesh.blocks.iter().filter_map(|b| b.tag.clone()).collect();
     solve_seepage_staged(
         mesh,
         geoms,
@@ -254,11 +251,7 @@ pub fn solve_seepage_staged(
                         xg += n[a] * c[0];
                     }
                     let jac = tx.hypot(ty);
-                    let r_fac = if analysis == Analysis::Axisymmetric {
-                        xg.max(0.0)
-                    } else {
-                        1.0
-                    };
+                    let r_fac = if analysis == Analysis::Axisymmetric { xg.max(0.0) } else { 1.0 };
                     let wt = w * jac * r_fac * fbc.q;
                     for a in 0..nn_e {
                         let d = nodes.dof[edge[a]];
@@ -271,7 +264,8 @@ pub fn solve_seepage_staged(
         }
     }
 
-    let picard = Picard { blocks, nodes: &nodes, limits: &limits, fixed: &fixed_head, q_ext: &q_ext };
+    let picard =
+        Picard { blocks, nodes: &nodes, limits: &limits, fixed: &fixed_head, q_ext: &q_ext };
     let mut cache = SymbolicCache::new();
     let (h, iterations) = match stage.transient {
         None => {
@@ -289,7 +283,11 @@ pub fn solve_seepage_staged(
                 .map(|d| {
                     // New ground comes moist, without water that could flow out of it.
                     let head = time.start[nodes.owner[d]];
-                    if head.is_finite() { head } else { elevation(d) - 1.0 }
+                    if head.is_finite() {
+                        head
+                    } else {
+                        elevation(d) - 1.0
+                    }
                 })
                 .collect();
             for i in 0..nn {
@@ -372,7 +370,8 @@ impl Picard<'_> {
                     for g in 0..geom.ngp {
                         let idx = e * geom.ngp + g;
                         let n_val = &geom.n_gp[g];
-                        let at = |h: &[f64]| (0..geom.nen).map(|a| n_val[a] * h[dofs[a]]).sum::<f64>();
+                        let at =
+                            |h: &[f64]| (0..geom.nen).map(|a| n_val[a] * h[dofs[a]]).sum::<f64>();
                         let yg = geom.gp_xy[idx][1];
                         let psi = at(&h) - yg;
                         let kr = van_genuchten_kr(psi, alpha, n_vg, kr_min);
@@ -389,8 +388,8 @@ impl Picard<'_> {
                             let slope = drainable * saturation_slope(psi, alpha, n_vg);
                             per_head = (slope + elastic) / dt;
                             let gained = drainable * (filled(psi) - filled(psi_old));
-                            stored = (slope * psi + elastic * psi_old - gained) / dt
-                                + per_head * yg;
+                            stored =
+                                (slope * psi + elastic * psi_old - gained) / dt + per_head * yg;
                         }
                         for a in 0..geom.nen {
                             rhs_all[dofs[a]] += n_val[a] * stored * wd;

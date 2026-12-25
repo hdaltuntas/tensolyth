@@ -1,6 +1,7 @@
 //! Stage, initial-stress, and solver-settings definitions (L1).
 
-use crate::boundary::{Displacement, HeadBC, StageLoad, WaterCondition};
+use crate::boundary::{Displacement, Fixity, HeadBC, PoreRule, Spring, StageLoad, WaterCondition};
+use crate::motion::Dynamics;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::{Result, Stress4, TensoLythError};
@@ -47,6 +48,26 @@ pub struct Stage {
     /// Node sets of free surfaces through which excess pore pressure does not leave.
     #[serde(default)]
     pub sealed: Vec<String>,
+    /// Supports of this stage next to those of the model. They hold the nodes where they are.
+    #[serde(default)]
+    pub fixities: Vec<Fixity>,
+    /// Node sets whose supports of the model are off in this stage.
+    #[serde(default)]
+    pub released: Vec<String>,
+    #[serde(default)]
+    pub springs: Vec<Spring>,
+    /// Pore pressures by material.
+    #[serde(default)]
+    pub pore_rules: BTreeMap<String, PoreRule>,
+    /// Pressure that excavated regions still exert on the ground around them, as a share of that
+    /// before their excavation [%]. Regions not listed exert none.
+    #[serde(default)]
+    pub core_support: BTreeMap<i32, f64>,
+    /// Stiffness and stress left in regions that are softened before their excavation [%].
+    #[serde(default)]
+    pub core_softening: BTreeMap<i32, f64>,
+    #[serde(default)]
+    pub dynamics: Option<Dynamics>,
 }
 
 /// Duration of a stage.
@@ -103,6 +124,13 @@ impl Stage {
             time: None,
             drains: Vec::new(),
             sealed: Vec::new(),
+            fixities: Vec::new(),
+            released: Vec::new(),
+            springs: Vec::new(),
+            pore_rules: BTreeMap::new(),
+            core_support: BTreeMap::new(),
+            core_softening: BTreeMap::new(),
+            dynamics: None,
         }
     }
 
@@ -115,6 +143,7 @@ impl Stage {
             reset_displacements: false,
             drained: false,
             time: None,
+            dynamics: None,
             ..self.clone()
         }
     }
@@ -145,7 +174,8 @@ impl Stage {
             }
         }
         if let Some(time) = &self.time {
-            let fail = |what: &str| Err(TensoLythError::Model(format!("stage '{}': {what}", self.name)));
+            let fail =
+                |what: &str| Err(TensoLythError::Model(format!("stage '{}': {what}", self.name)));
             if !time.duration.is_finite() || time.duration <= 0.0 {
                 return fail("the duration must be positive");
             }
@@ -153,14 +183,40 @@ impl Stage {
                 return fail("the number of time steps must be from 1 to 10000");
             }
             if self.drained {
-                return fail("a drained stage has no excess pore pressure left to dissipate over time");
+                return fail(
+                    "a drained stage has no excess pore pressure left to dissipate over time",
+                );
             }
             if time.transient_seepage && !matches!(self.water, WaterCondition::Seepage { .. }) {
                 return fail("transient seepage needs seepage conditions");
             }
         }
+        let shares = self.core_support.values().map(|v| (v, 0.0));
+        let mut shares = shares.chain(self.core_softening.values().map(|v| (v, 0.1)));
+        if shares.any(|(v, least)| !(least..=100.0).contains(v)) {
+            return Err(TensoLythError::Model(format!(
+                "stage '{}': the core support must be from 0 to 100 % and the remaining stiffness of \
+                 a softened core from 0.1 to 100 %",
+                self.name
+            )));
+        }
+        if let Some(dynamics) = &self.dynamics {
+            dynamics.validate()?;
+            if self.time.is_some() {
+                return Err(TensoLythError::Model(format!(
+                    "stage '{}': a dynamic stage has its own duration, so it cannot consolidate",
+                    self.name
+                )));
+            }
+        }
+        self.fixities.iter().try_for_each(Fixity::validate)?;
+        self.springs.iter().try_for_each(Spring::validate)?;
+        self.pore_rules.values().try_for_each(PoreRule::validate)?;
         if self.drains.iter().any(|d| !d.head.is_finite()) {
-            return Err(TensoLythError::Model(format!("stage '{}': drain heads must be finite", self.name)));
+            return Err(TensoLythError::Model(format!(
+                "stage '{}': drain heads must be finite",
+                self.name
+            )));
         }
         self.water.validate()
     }
@@ -168,16 +224,36 @@ impl Stage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum InitialStressMode {
+    #[default]
     Gravity,
     K0Field,
     Field,
     None,
 }
 
-impl Default for InitialStressMode {
-    fn default() -> Self {
-        Self::Gravity
+/// Stress of a rock mass by its principal values, compression positive [kPa].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PrincipalField {
+    pub s1: f64,
+    pub s3: f64,
+    /// Out of plane.
+    pub sz: f64,
+    /// Direction of `s1`, counterclockwise from the x axis [deg].
+    pub angle: f64,
+}
+
+impl PrincipalField {
+    /// Tension-positive components.
+    pub fn components(&self) -> Stress4 {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        [
+            -(self.s1 * cos * cos + self.s3 * sin * sin),
+            -(self.s1 * sin * sin + self.s3 * cos * cos),
+            -self.sz,
+            -(self.s1 - self.s3) * sin * cos,
+        ]
     }
 }
 
@@ -191,6 +267,18 @@ pub struct InitialStress {
     pub surface_y: Option<f64>,
     #[serde(default)]
     pub field: Option<Stress4>,
+    /// For `Field`, instead of `field`.
+    #[serde(default)]
+    pub principal: Option<PrincipalField>,
+    /// Out-of-plane ratio for `K0Field`, if it differs from the one in the plane.
+    #[serde(default)]
+    pub k0_z: Option<f64>,
+    /// Horizontal pressure in and out of the plane that `K0Field` adds at any depth, such as that
+    /// of tectonics [kPa].
+    #[serde(default)]
+    pub locked: [f64; 2],
+    #[serde(default)]
+    pub pore_rules: BTreeMap<String, PoreRule>,
     #[serde(default)]
     pub gravity: bool,
     #[serde(default)]
@@ -208,6 +296,10 @@ impl Default for InitialStress {
             k0: None,
             surface_y: None,
             field: None,
+            principal: None,
+            k0_z: None,
+            locked: [0.0; 2],
+            pore_rules: BTreeMap::new(),
             gravity: false,
             active_regions: None,
             active_structures: None,
@@ -218,64 +310,60 @@ impl Default for InitialStress {
 
 impl InitialStress {
     pub fn none() -> Self {
-        Self {
-            mode: InitialStressMode::None,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::None, ..Self::default() }
     }
 
     pub fn gravity() -> Self {
-        Self {
-            mode: InitialStressMode::Gravity,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::Gravity, ..Self::default() }
     }
 
     pub fn k0_field(k0: Option<f64>, surface_y: Option<f64>) -> Self {
-        Self {
-            mode: InitialStressMode::K0Field,
-            k0,
-            surface_y,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::K0Field, k0, surface_y, ..Self::default() }
     }
 
     pub fn constant_field(stress: Stress4, gravity: bool) -> Self {
-        Self {
-            mode: InitialStressMode::Field,
-            field: Some(stress),
-            gravity,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::Field, field: Some(stress), gravity, ..Self::default() }
+    }
+
+    /// Stress of the `Field` mode, tension positive.
+    pub fn field_stress(&self) -> Option<Stress4> {
+        self.principal.map(|p| p.components()).or(self.field)
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.mode == InitialStressMode::Field && self.field.is_none() {
+        self.pore_rules.values().try_for_each(PoreRule::validate)?;
+        let principal = self.principal.map_or([0.0; 4], |p| [p.s1, p.s3, p.sz, p.angle]);
+        if !principal.iter().chain(&self.locked).all(|v| v.is_finite())
+            || principal[0] < principal[1]
+        {
+            return Err(TensoLythError::Model(
+                "initial stress: principal and locked-in stresses must be finite, with s1 >= s3"
+                    .into(),
+            ));
+        }
+        if self.mode == InitialStressMode::Field && self.field_stress().is_none() {
             return Err(TensoLythError::Model(
                 "initial stress mode 'field' requires a stress vector".into(),
             ));
         }
         if let Some(f) = self.field {
             if !f.iter().all(|v| v.is_finite()) {
-                return Err(TensoLythError::Model(
-                    "initial stress field must be finite".into(),
-                ));
+                return Err(TensoLythError::Model("initial stress field must be finite".into()));
             }
         }
-        if let Some(k0) = self.k0 {
+        for k0 in [self.k0, self.k0_z].into_iter().flatten() {
             if !k0.is_finite() || k0 < 0.0 {
-                return Err(TensoLythError::Model(
-                    "initial K0 must be finite and >= 0".into(),
-                ));
+                return Err(TensoLythError::Model("initial K0 must be finite and >= 0".into()));
             }
         }
         self.water.validate()
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum NonlinearMethod {
     #[serde(rename = "NR")]
+    #[default]
     NewtonRaphson,
     #[serde(rename = "mNR")]
     ModifiedNewton,
@@ -285,25 +373,15 @@ pub enum NonlinearMethod {
     InitialStiffness,
 }
 
-impl Default for NonlinearMethod {
-    fn default() -> Self {
-        Self::NewtonRaphson
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum GaussOrder {
     /// 2 x 2 points in `Q8`, which keeps it from locking when the volume cannot change.
     Reduced,
+    #[default]
     Default,
     High,
-}
-
-impl Default for GaussOrder {
-    fn default() -> Self {
-        Self::Default
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -409,16 +487,12 @@ impl SolverSettings {
         }
         if !self.hybrid_ratio.is_finite() || !(0.0 < self.hybrid_ratio && self.hybrid_ratio <= 1.0)
         {
-            return Err(TensoLythError::Model(
-                "hybrid_ratio must be in (0, 1]".into(),
-            ));
+            return Err(TensoLythError::Model("hybrid_ratio must be in (0, 1]".into()));
         }
         if !self.apex_stiffness_ratio.is_finite()
             || !(0.0..=1.0).contains(&self.apex_stiffness_ratio)
         {
-            return Err(TensoLythError::Model(
-                "apex_stiffness_ratio must be in [0, 1]".into(),
-            ));
+            return Err(TensoLythError::Model("apex_stiffness_ratio must be in [0, 1]".into()));
         }
         Ok(())
     }

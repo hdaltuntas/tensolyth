@@ -42,10 +42,9 @@ impl CapacityWindow {
         locked: bool,
     ) {
         let mut open = self.open;
-        egui::Window::new("Support Capacity (M-N, V-N)")
-            .open(&mut open)
-            .default_width(720.0)
-            .show(ctx, |ui| {
+        egui::Window::new("Support Capacity (M-N, V-N)").open(&mut open).default_width(720.0).show(
+            ctx,
+            |ui| {
                 let Some(model) = model.filter(|m| !m.liners.is_empty()) else {
                     ui.label("The model has no liners.");
                     return;
@@ -53,16 +52,20 @@ impl CapacityWindow {
                 if !model.liners.contains_key(&self.tag) {
                     self.tag = model.liners.keys().next().cloned().unwrap_or_default();
                 }
-                egui::ComboBox::from_label("Liner").selected_text(self.tag.as_str()).show_ui(ui, |ui| {
-                    for tag in model.liners.keys() {
-                        ui.selectable_value(&mut self.tag, tag.clone(), tag);
-                    }
-                });
+                egui::ComboBox::from_label("Liner").selected_text(self.tag.as_str()).show_ui(
+                    ui,
+                    |ui| {
+                        for tag in model.liners.keys() {
+                            ui.selectable_value(&mut self.tag, tag.clone(), tag);
+                        }
+                    },
+                );
                 if let Some(liner) = model.liners.get_mut(&self.tag) {
                     ui.add_enabled_ui(!locked, |ui| edit_section(ui, liner));
                 }
                 self.show_plots(ui, model, stages);
-            });
+            },
+        );
         self.open = open;
     }
 
@@ -86,7 +89,9 @@ impl CapacityWindow {
         }
         let capacity = support_capacity(model, stages, &self.tag, self.part);
         let Some(c) = capacity else {
-            ui.weak("This liner carries nothing in the selected stage. Solve or choose another stage.");
+            ui.weak(
+                "This liner carries nothing in the selected stage. Solve or choose another stage.",
+            );
             return;
         };
         let per = match self.part {
@@ -122,7 +127,10 @@ fn summary(ui: &mut egui::Ui, c: &SupportCapacity) {
         let text = format!("{name}: smallest FS = {least:.2}");
         if beyond > 0 {
             let of = c.points.len();
-            ui.colored_label(FAILED, format!("{text}, {beyond} of {of} points beyond the strength"));
+            ui.colored_label(
+                FAILED,
+                format!("{text}, {beyond} of {of} points beyond the strength"),
+            );
         } else {
             ui.label(text);
         }

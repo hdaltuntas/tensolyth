@@ -2,7 +2,7 @@
 
 ## 1. Built-In Verification & Regression Suite
 
-All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and crate unit-test modules, and execute in about two minutes under `--release`:
+The verification tests live in `crates/tensolyth-fem/tests`, next to unit tests in every crate, and execute in about five minutes under `--release`:
 
 | Category | Verification Case | Reference / Target |
 |---|---|---|
@@ -10,6 +10,7 @@ All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and 
 | **Continuum Patch & SPR** | 1D confined oedometer compression across `T3`, `T6`, `Q4` (B-bar), and `Q8`, plus `GaussOrder::High` SPR stress recovery | Exact analytical settlement $u_y = -q H / E_{\text{oed}}$ and exact $\sigma_{yy} = -q, \sigma_{xx} = -K_0 q$ |
 | **Planar Regions & Meshing** | Crossing, overlapping, nested, and T-junction boundaries; element size and angle limits in every face; region ID stability and assignment inheritance across CAD edits; two-layer compression on a polygon cut by a split line | Exact face areas, element area `<= 0.65 h^2`, and exact settlement $q (H_1/E_{\text{oed},1} + H_2/E_{\text{oed},2})$ |
 | **Constitutive Models** | Mohr-Coulomb stiff rock ($E = 30\text{ GPa}$) + Rankine apex, triaxial compression, Von Mises equivalent plastic strain, Hoek-Brown 1D/edge/apex & $1/F$ SRF scaling, Modified Cam-Clay compression & shallow tensile cutoff | Exact yield-surface satisfaction and analytical apex/triaxial limits |
+| **Advanced Laws** (`tests/material_tests.rs`, `tests/advanced_laws.rs`) | Triaxial and oedometer paths of Hardening Soil and Soft Soil, creep over time, residual strength, layered stiffness, strength of jointed rock by angle, tangents, a slope, a pit, a brittle tunnel, and tunnels in four joint networks | `E50`, `Eoed`, `Eur`, `K0nc`, `lambda*`, `kappa*`, and `mu*` come back from the tests, Jaeger's curve, closed-form closure of a brittle tunnel within 10 %, and the SRF of a block on a Barton-Bandis joint |
 | ** Bearing & Cavity Benchmarks** | Prandtl strip footing ($c = 10\text{ kPa}, \phi = 0$) & Kirsch circular tunnel under isotropic in-situ field stress | Analytical Prandtl $(2 + \pi)c = 51.42\text{ kPa}$ and Kirsch hoop stress $2 p_0$ |
 | **Structural & Tieback Coupling** | Timoshenko cantilever deflection, lined circular tunnel (`40%` relaxation + shotcrete hoop compression), and RS2 B5 staged sheet-pile with `TENDON3 + BOND4` tieback | Exact Przemieniecki bending + shear deflection $P L^3/(3EI) + P L/(G A_s)$ |
 | **Interfaces & Contact** | Double-sided wall interface set preservation, welded buried sheet-pile toe topology, dilatant Goodman shear return & unloading history, and unilateral contact closing/opening | Positive-definite dilatant shear tangent, zero sub-toe continuum tearing, and contact resultant audit |
@@ -17,7 +18,24 @@ All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and 
 | **Groundwater & Undrained** | Dupuit earth-dam steady seepage, active-set seepage face ($h \le y$), staged inactive-interface head continuity, active pit ponded water, `UndrainedA` consolidation, `UndrainedC` total-stress balance, and 1D Terzaghi $U(T_{90}) = 0.90$ | Exact boundary heads, $h \le y$ on exit face, and zero excess pore after drained consolidation |
 | **Consolidation & Transient Flow** (`tests/time_dependent.rs`) | Column drained at one or both ends (`T3`, `T6`, `Q4`, `Q8`), clay on sand, an excavation in clay, undrained strip load on irregular meshes, heads after a sudden change, a draining column, tilted permeability, drains, permeable walls, sealed joints, and suction in a vertical cut | Terzaghi settlement within 1.2 % and pressure within 1.5 % of the load, heads of the diffusion equation within 0.6 % of the drop, and long-term settlement and SRF equal to the drained analysis |
 | **Slope Stability & Persistence** | PLAXIS $\phi$-$c$ / Bishop slope SRF + gravity equilibrium budget + `.tlproj` full `ProjectBundle` (`Drawing` + `Model` + `SolveResult` + `SrfResult`) & VTU round-trip | Equilibrium imbalance `< 1e-3`, validated FoS bracket, and lossless CAD/model reload |
+| **Supports, Loads & Field Stress** (`tests/supports_and_loads.rs`) | Oblique rollers, supports and springs by stage, load profiles, pore pressures by material, tectonic stress, core support and softening | A turned block behaves like a level one, exact spring settlements and resultants, no movement under the initial stress |
+| **Yielding Linings & Reinforcement** (`tests/reinforcement.rs`) | Plastic hinges, M-N interaction, lining layers, bolts across the mesh, friction bolts, geogrids | Plastic collapse load of a propped cantilever, two layers bend like one section, crossing and conforming bolts agree |
+| **Dynamics** (`tests/dynamics.rs`) | Sudden load, wave through a compliant base, free-field sides, Rayleigh damping | Twice the static movement, the wave leaves without coming back, level ground stays level |
 | **Files & Exports** | Binary results, version 1, damaged, and newer `.tlproj` files, VTU/PVD contents, bolt table, SVG/DXF figures, HTML report, and excavation outlines | Results equal bit by bit, and clear errors for damaged or newer files |
+
+### Benchmarks
+
+`tensolyth-cli benchmark` solves the 12 models of `tensolyth-examples` and compares each with a reference. It prints the result, the reference, the difference, and the solving time, and exits with an error if a difference is above its tolerance.
+
+| References | Models |
+|---|---|
+| Closed-form or separately integrated solution | `surcharge_elastic`, `plaxis_dupuit_seepage` (Charny), `unilateral_contact`, `hoek_brown_tunnel`, `cam_clay_triaxial`, `layered_k0` |
+| Bishop's method with a search for the critical circle | `plaxis_bishop_slope`, `seismic_slope` |
+| The same model with elements a quarter as large | `plaxis_01a_footing`, `rs2_intro_tunnel_trench`, `rs2_b5_embedded_tieback`, `lined_tunnel` |
+
+The last group shows that the mesh is fine enough and that results have not changed. It does not compare with PLAXIS or RS2.
+
+The CI workflow runs formatting, clippy, the tests, and the benchmarks on Windows, Ubuntu, and macOS.
 
 ## 2. Roadmap Toward Full Rocscience RS2 Parity
 
@@ -39,5 +57,6 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 
 ### Milestone P3 — Advanced Constitutive Laws, Coupled Biot Consolidation, & Meshing
 - **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage (done):** Monolithic `T6P3` / `Q8P4` and stabilized `T3` / `Q4` consolidation over the duration of a stage, transient unsaturated flow, tilted permeability, suction strength, drains, and permeable or sealed structures.
-- **Advanced Soil, Rock, & Joint Models:** Hardening Soil (`HS` / `HS-Small`), Soft Soil, Peak-to-Residual (strain-softening) Generalized Hoek-Brown & Mohr-Coulomb, Anisotropic / Jointed Rock (ubiquitous joints), Barton-Bandis rock joints, and stochastic Discrete Fracture Network (DFN) joint generators.
-- **Advanced Supports, Loads, & Quad/Mapped Meshing:** Elasto-plastic $M$-$N$ beam hinges, frictional bolts (Swellex/Split Set), tension-only geotextiles, mesh-independent crossing rock bolts, staged restraints & Winkler springs, trapezoidal/depth-varying loads, multi-material piezometric lines ($H_u, R_u$), inclined tectonic field stresses, quad-dominant (`Q4`/`Q8`) unstructured paving, and Laplacian/Winslow mesh smoothing.
+- **Advanced Soil, Rock, & Joint Models (done):** Hardening Soil (`HS` / `HS-Small`), Soft Soil, Peak-to-Residual (strain-softening) Generalized Hoek-Brown & Mohr-Coulomb, Anisotropic / Jointed Rock (ubiquitous joints), Barton-Bandis rock joints, and stochastic Discrete Fracture Network (DFN) joint generators.
+- **Advanced Supports, Loads & Dynamics (done):** Yielding and layered linings, friction and cable bolts, geogrids, bolts across the mesh, staged and oblique supports, springs and Winkler beds, load profiles, pore pressures by material (`Hu`, `Ru`, grids), tectonic stresses, core support and softening, and dynamic stages with absorbing boundaries.
+- **Quad-Dominant & Radial Meshing (done):** Paired quadrilaterals, rings of nodes around openings, mid-side nodes on true arcs, mesh smoothing, and Jacobian checks.

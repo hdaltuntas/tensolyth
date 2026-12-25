@@ -15,14 +15,20 @@
 - **Structural & Constraint Polylines (`CadLine`):**
   - `CadLineKind::Constraint` / `Split`: Region boundary and mesh constraint polylines.
   - `CadLineKind::Liner`: Generates conforming `Beam2` Timoshenko liner elements.
+  - A geogrid is a line of tension-only bars, with or without slip in the ground.
   - `CadLineKind::Pile`: Generates conforming `Beam2` pile/sheet-pile elements flanked by double-sided zero-thickness `Iface6` (`{name}_ifL`, `{name}_ifR`) soil-structure interfaces.
   - `CadLineKind::Joint`: Rock joint, fault, or other contact between ground and ground, tagged with the line name and active in every stage unless switched off. All joints are opened together (`insert_joints`): blocks come apart where joints cross or meet, the ground around a buried tip stays whole, and walls or linings crossed by a joint stay in one piece.
   - A new interface starts with 70 % of the strength of the weakest ground beside it.
+- **Joint Networks (`network.rs`):** `Drawing::networks` holds sets of joints made from a few values: `Parallel` rows with bridges of rock, `CrossJointed` beds, randomly placed `Baecher` joints, `Voronoi` blocks, or a list of `Drawn` joints such as those mapped on a face.
+  - Only the values are stored. The same `seed` gives the same joints on every machine, and they adapt when the drawing changes. `area` limits them to a polygon.
+  - All joints of a network share one interface named after it. They do not divide regions, so the blocks keep the material and stages of their region.
+  - Very short joints and near misses are cleaned up before meshing. `Drawing::grading` does not refine the mesh along networks.
 - **Point Loads (`Drawing::load_points`):** The mesh has a node at each position, and `PointLoad::at` finds it again after remeshing. Meshing fails if an edit leaves a load outside the ground.
 - **Mesh Settings (`meshing.rs`):** `Drawing::element` selects `T3`, `T6`, `Q4`, or `Q8`. `Drawing::grading` sets the size next to excavations, supports, and joints, growing with distance (`DistanceSize`).
 - **Bolts & Anchors (`bolts.rs`):** `CadBolt` has one of three types: `EndAnchored` (`BAR2`), `FullyBonded` (`BOND4` over its whole length, without a face plate), or `Tieback` (`TENDON3` free length and a `BOND4` grouted part of `bonded_length`).
   - Bolts of one `group` share a tag, and with it one `BoltSpec` and one activation. The grouted part of a tieback has its own spec, `{tag}_bond`.
   - Grouted parts are embedded lines: the mesh follows them, but they do not separate regions. They must lie in the ground without crossing a void or a wall with interfaces.
+  - A bolt that crosses the mesh is not followed by it, so it may pass through joints.
 - **Refinement Zones (`RefinementZone`):** Circular local mesh-refinement zones (`center, radius, h_local`).
 - **NATM Tunnel & Composite Lining Designers (`tunnel.rs`, `LiningSystem`):**
   - Parametric circular and multi-arc NATM horseshoe tunnel profiles with radial crown bolt generators.
@@ -43,9 +49,11 @@
     | `LINER_IF_{ring}` | Liner with an interface on its right side | Same |
     | `BOLT_{tag}` | - | End-anchored bolt from head to anchor; with a third point in between, a tieback grouted from there on |
     | `BOND_{tag}` | - | Fully bonded bolt |
+    | `NETWORK_{name}` | Joints of a network, one for each side | Same |
     | `WATER` | - | Piezometric line, set in all stages |
     | Any other | Region | Constraint line |
 
+  - Networks are written joint by joint and come back as `Drawn`, without the values that made them.
   - Importing onto `EXCAVATION` does not excavate anything; that is up to the stages.
 - **Snapping & Editing (`snap.rs`, `edit.rs`):** `Drawing::snap_to_point` and `snap_to_edge` find object snaps, and `Drawing::move_handle` drags a vertex with everything attached to it. It returns an error instead of a drawing in which a polygon crosses itself.
 
@@ -58,7 +66,11 @@
   - Each arrangement edge is subdivided once and inserted into `spade::ConstrainedDelaunayTriangulation`, so regions sharing an edge share its nodes.
   - Applies Ruppert Delaunay refinement (`25 deg` minimum angle bound, except at sharper input corners) to every face, with a vertex budget based on the target element area. Meshing fails with an error if refinement cannot finish. It is followed by multi-pass active-domain centroid refinement driven by any `SizeField` (`ConstantSize`, `DistanceSize` graded fields from polylines/points, or `CompositeSize` with `RefinementZone`s).
   - **Deterministic, Direction-Consistent `edge_sets`:** Every named polygon edge and internal polyline orders its discretized mesh sub-edges monotonically from start to end with sub-edge node orientation aligned along `start -> end`, guaranteeing coherent local axes for `Beam2`, `Bond4`, and `insert_interface`.
-- **Quadrilaterals (`quads.rs`):** `Q4` and `Q8` meshes divide each triangle of a mesh of twice the size into three quadrilaterals.
+- **Smoothing (`smoothing.rs`):** Edges are turned, needless nodes are dropped, and nodes move to the middle of their neighbours where that makes no angle worse. Boundaries stay in place.
+- **Quadrilaterals (`quads.rs`):** `Q4` and `Q8` meshes pair the triangles of a mesh of twice the size, then divide pairs and leftover triangles into smaller quadrilaterals.
+- **Arcs (`arcs.rs`):** Mid-side nodes of `T6` and `Q8` go onto the arc that at least 5 vertices with turns below 35 degrees lie on. `Drawing::straight_arcs` turns this off. Edges next to a point where another line ends on a chord stay straight.
+- **Rings (`radial.rs`):** `Drawing::radial_layers` places rings of nodes around round openings.
+- **Quality:** `Mesh::validate` rejects elements whose Jacobian is not positive at every Gauss point, and `mesh_quality` reports the smallest ratio of Jacobians in an element.
 - **Zero-Thickness Interface Splitting (`insert_interface` in `structures.rs`):**
   - Inserts `IFACE4` (linear) or `IFACE6` (quadratic) blocks on `InterfaceSide::Left` or `InterfaceSide::Right` without clobbering the structural wall `edge_set` or opposite-side `:face1`/`:face2` sets.
   - **Welded Buried Tips:** Degree-1 open-polyline endpoints that are not on the exterior boundary (such as a buried sheet-pile toe, including one resting on a layer or excavation line) remain welded as hinged tips so continuum elements below the pile toe are never torn open.

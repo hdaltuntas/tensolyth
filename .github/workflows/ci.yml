@@ -6,12 +6,32 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
-    runs-on: windows-latest
+  format:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - name: Check workspace
         run: cargo check --workspace --all-targets
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run verification tests
         run: cargo test --workspace --release
+      - name: Run benchmarks
+        run: cargo run --release --bin tensolyth-cli -- benchmark

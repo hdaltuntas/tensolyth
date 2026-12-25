@@ -18,15 +18,8 @@ fn confined_compression_is_exact_with_every_element_type() {
         let name = model.region_material[&1].clone();
         model.materials.insert(name.clone(), MaterialSpec::elastic(&name, e, nu, 0.0));
         model.initial = InitialStress::none();
-        let top = EdgeLoad {
-            edge_set: "top".into(),
-            qn: load,
-            qt: 0.0,
-        };
-        model.stages = vec![Stage {
-            loads: vec![StageLoad::Edge(top)],
-            ..Stage::new("load")
-        }];
+        let top = EdgeLoad { edge_set: "top".into(), qn: load, qt: 0.0, ..EdgeLoad::default() };
+        model.stages = vec![Stage { loads: vec![StageLoad::Edge(top)], ..Stage::new("load") }];
         let res = run_model(&model).unwrap();
         for &n in &model.mesh.node_sets["top"] {
             let settlement = res.stages[0].u[n][1];

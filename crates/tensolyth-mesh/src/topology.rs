@@ -32,22 +32,12 @@ pub fn boundary_edges(mesh: &Mesh) -> Vec<Vec<usize>> {
                 _ => continue,
             };
             for edge in edges {
-                let key = if edge[0] < edge[1] {
-                    (edge[0], edge[1])
-                } else {
-                    (edge[1], edge[0])
-                };
-                counts
-                    .entry(key)
-                    .and_modify(|entry| entry.1 += 1)
-                    .or_insert((edge, 1));
+                let key = if edge[0] < edge[1] { (edge[0], edge[1]) } else { (edge[1], edge[0]) };
+                counts.entry(key).and_modify(|entry| entry.1 += 1).or_insert((edge, 1));
             }
         }
     }
-    counts
-        .into_values()
-        .filter_map(|(edge, c)| if c == 1 { Some(edge) } else { None })
-        .collect()
+    counts.into_values().filter_map(|(edge, c)| if c == 1 { Some(edge) } else { None }).collect()
 }
 
 /// Extract exterior boundary nodes of continuum blocks.

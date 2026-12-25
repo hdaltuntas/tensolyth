@@ -6,8 +6,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (25 Aralık 2026)
 
-- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2'nin tamamı (P2.1–P2.5), P3.1. **Sıradaki iş: P3.2** (ileri zemin, kaya ve eklem bünye modelleri, eklem ağları).
-- **Doğrulama:** `cargo check` uyarısız, 200 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1, P2 ve P3'ün tamamı (P3.1–P3.5). Bu listede açık iş kalmadı.
+- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 291 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştıracak şekilde yazıldı; Ubuntu ve macOS'ta henüz hiç çalışmadı.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -26,7 +26,18 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Süreli aşamalarda yükler süre boyunca eşit artar; ani yük için önüne süresiz bir aşama koyun. Arayüzlerin kendi aşırı boşluk suyu basıncı yoktur, normal gerilmelerinin içindedir.
 - Zamana bağlı sızmada su yükleri deformasyondan etkilenmez; deformasyon da aşama sonundaki su yüklerini görür. Drenajlı malzemelerle kullanın: drenajsız malzemede aşırı basınç gecikmeyi zaten içerdiğinden gecikme iki kez sayılır; orada kararlı sızma seçin.
 - `T3` ağları drenajsız aşamalarda `mixed_undrained` açılmadan olması gerekenin çok altında oturma verir. Ayar kapalı gelir.
-- Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
+- Dayanım kaybında (`residual`) iç uzunluk ölçeği yoktur: göçme bandı bir eleman genişliğindedir, sonuç ağ boyutuna bağlıdır. Ağı değiştirip karşılaştırın.
+- Soft Soil sünmesi yalnızca süreli aşamalarda ilerler. `mu*` açıkken ilk yükleme de zaman ister; süresiz aşamada oturma eksik kalır.
+- `Hardening Soil` ve `Soft Soil` drenajlı veya drenajsız A ile çalışır. Yerçekimi yüklemesinde `OCR` etkisizdir; aşırı konsolide zeminde K0 alanı kullanın. Bu modellerde SRF belirgin biçimde yavaştır.
+- Yayılı eklem takımları (`joint_sets`) gerilmeye bağlı rijitlikli modellerle (`MCC`, `Hardening Soil`, `Soft Soil`) kullanılamaz.
+- Eklem ağlarının çevresinde ağ kendiliğinden sıklaşmaz. Aralığı eleman boyutundan küçük ağlar çözümü çok yavaşlatır.
+- DXF'e yazılan eklem ağı çizgi listesi olarak döner; aralık, açı gibi üretim ayarları taşınmaz.
+- Dinamik aşamalar yalnızca düzlem birim deformasyonda çalışır ve SRF'de kullanılamaz. Yükler süre boyunca eşit artar. Serbest alan kenarları düşey olmalıdır. İzleme noktası en yakın düğümün hareketini verir.
+- Sürtünmeli bulonların aderans sınırı bir yük adımı geriden gelir: zemin basıncı önceki adımdan alınır.
+- Ağı kesen bulonlar (`Crosses the mesh`) ağda çizgi oluşturmaz; eklemlerin içinden geçebilir. Çizgisinden kaydırılmış kaplama katmanları ince ağ ister.
+- Yaylar yalnızca en az 5 köşeli ve köşe başına 35 dereceden az dönen çizgilerde tanınır. Başka bir çizginin kirişte bittiği noktanın yanındaki kenarlar düz kalır.
+- Ağ yumuşatma açı korumalı Laplacian'dır; Winslow yöntemi ve ilerleyen cephe (paving) kullanılmıyor, dörtgenler üçgen eşleştirmeyle üretilir.
+- Dört benchmark'ın (`plaxis_01a_footing`, `rs2_intro_tunnel_trench`, `rs2_b5_embedded_tieback`, `lined_tunnel`) referansı PLAXIS veya RS2 değil, aynı modelin dört kat ince ağlı çözümüdür. Ağ hatasını ve regresyonu yakalar, model hatasını yakalamaz.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
 
@@ -49,11 +60,11 @@ Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 | Katman | Crate | Sorumluluk Alanı |
 |---|---|---|
 | **L0** | `crates/tensolyth-core` | Birimler (`GAMMA_W`), temel enum'lar (`Analysis`, `Drainage`, `ElemType`, `PlasticFlag`), `TensoLythError` |
-| **L1** | `crates/tensolyth-model` | `Mesh`, `ElementBlock`, `MaterialSpec`, `LinerSpec`, `BoltSpec`, `BondSlipSpec`, `InterfaceSpec`, `Stage`, `WaterCondition`, `InitialStress`, `Model::validate()` |
-| **L2** | `crates/tensolyth-mesh` | Yapısal ve yapısal olmayan (`spade` CDT) ağ üretimi, kesişim bölme, `DistanceSize`, `add_beams`, `add_bar`, `add_embedded_bonded_bar`, `add_unbonded_tendon`, `insert_interface`, `mesh_quality`, düzlemsel çizge ve yüz çıkarımı (`planar.rs`), kaya eklemleri (`joints.rs`), üçgenden dörtgene dönüşüm (`quads.rs`) |
-| **L3** | `crates/tensolyth-fem` | Eleman kinematiği (`T3`, `T6`, B-bar `Q4`, `Q8`), elasto-plastik bünye modelleri, `faer` + Ruiz ölçeklemeli paralel seyrek LU (`linsolve.rs`), `rayon` paralel Gauss integrasyonu, aşamalı sızma (`seepage.rs`), statik/SRF çözücü |
+| **L1** | `crates/tensolyth-model` | `Mesh`, `ElementBlock`, `MaterialSpec`, `LinerSpec`, `BoltSpec`, `BondSlipSpec`, `InterfaceSpec`, `Stage`, `WaterCondition`, `InitialStress`, yaylar ve yük profilleri (`boundary.rs`), dinamik (`motion.rs`), şekil fonksiyonları (`shapes.rs`), `Model::validate()` |
+| **L2** | `crates/tensolyth-mesh` | Yapısal ve yapısal olmayan (`spade` CDT) ağ üretimi, kesişim bölme, `DistanceSize`, `add_beams`, `add_bar`, `add_embedded_bonded_bar`, `add_unbonded_tendon`, `insert_interface`, `mesh_quality`, düzlemsel çizge ve yüz çıkarımı (`planar.rs`), kaya eklemleri (`joints.rs`), dörtgen ağırlıklı ağ (`quads.rs`), gerçek yaylar (`arcs.rs`), radyal halkalar (`radial.rs`), ağ yumuşatma (`smoothing.rs`), ağı kesen bulonlar (`crossing.rs`) |
+| **L3** | `crates/tensolyth-fem` | Eleman kinematiği (`T3`, `T6`, B-bar `Q4`, `Q8`), elasto-plastik bünye modelleri (ortak yüzey dönüşü `surfaces.rs`), `faer` + Ruiz ölçeklemeli paralel seyrek LU (`linsolve.rs`), `rayon` paralel Gauss integrasyonu, aşamalı sızma (`seepage.rs`), statik/SRF çözücü, dinamik (`dynamic.rs`), yaylar (`springs.rs`), eğik mesnet ve ağı kesen bulon bağları (`ties.rs`), malzeme bazlı su basıncı (`pore_rules.rs`) |
 | **L4** | `crates/tensolyth-post` | Zienkiewicz-Zhu `spr_stress`, asal gerilmeler, `line_profile`, `gravity_equilibrium_budget`, `compute_contact_resultants`, `beam_force_profile` |
-| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), nesne yakalama (`snap.rs`), seçme/sürükleme/silme (`edit.rs`), katmanlı DXF içe/dışa aktarım (`dxf_exchange.rs`) |
+| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), eklem ağları (`network.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), nesne yakalama (`snap.rs`), seçme/sürükleme/silme (`edit.rs`), katmanlı DXF içe/dışa aktarım (`dxf_exchange.rs`) |
 | **L5b** | `crates/tensolyth-io` | `.tlproj` ZIP paketi (`ProjectBundle`: `manifest.json`, `drawing.json`, `model.json`, `results.json`, `srf.json`), VTU, CSV ve HTML rapor çıktıları |
 | **L6** | `crates/tensolyth-examples` | Analitik ve geoteknik doğrulama modelleri (Prandtl, Kirsch, Dupuit, Bishop şevi, RS2 B5 ankrajlı palplanş, NATM tünel) |
 | **L6** | `crates/tensolyth-cli` | Başsız (headless) toplu çözüm, SRF ve benchmark komut satırı aracı (`tensolyth-cli`) |
@@ -65,19 +76,23 @@ Detaylı teknik belgeler `docs/` dizinindedir (`docs/README.md`, `docs/architect
 
 ## 2. Derleme, Test ve Doğrulama Komutları
 
-Her özellik veya hata düzeltmesinden sonra aşağıdaki üç kontrol **sıfır uyarı ve %100 başarı** ile geçmelidir:
+Her özellik veya hata düzeltmesinden sonra aşağıdaki kontroller **sıfır uyarı ve %100 başarı** ile geçmelidir:
 
 ```powershell
 # 1. Tüm hedeflerde hızlı tip ve uyarı kontrolü
 cargo check --workspace --all-targets
 
-# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~2 dk sürer)
+# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~5 dk sürer)
 cargo test --workspace --release
 
-# 3. Geoteknik benchmark doğrulaması (8 örnek model)
+# 3. Geoteknik benchmark doğrulaması (12 model, referans değerlerle; ~20 sn)
 cargo run --release --bin tensolyth-cli -- benchmark
 
-# Masaüstü arayüzü başlatmak için
+# 4. Biçim ve clippy (CI bunları hata sayar; clippy izinleri kök Cargo.toml'da)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Masaüstü arayüzü
 cargo run --release --bin tensolyth
 ```
 
@@ -101,6 +116,8 @@ cargo run --release --bin tensolyth
    - `Goodman` kayma dayanımı ayrılmaya yaklaşırken sıfıra sürekli iner (`SEPARATION_SLOPE`). Ani düşüş, kohezyonlu arayüzde dengesi olmayan yük seviyeleri bırakır.
    - Kaya eklemleri zeminin parçasıdır: yeni eklem bütün aşamalarda etkin başlar ve su geçirir. Suyu yalnızca etkin duvar veya kaplama boyunca uzanan arayüz keser.
    - SRF denemelerinde deplasman ve birim deformasyon, sıfırlamalardan öncesini de içerir (`undo_resets`). Yerçekimi azaltılmış dayanımla uygulandığından göçme mekanizmasının çoğu ilk sıfırlamadan önce oluşur.
+   - Bir eklem ağının bütün eklemleri tek arayüz adını paylaşır ve bölge ayırmaz. Çizim yalnızca üretim ayarlarını saklar; aynı `seed` her makinede aynı ağı vermelidir.
+   - Malzeme durumunun ilk değeri `q[0]` her modelde eşdeğer plastik birim deformasyondur. Kalıcı dayanımı ani olan kayada kırılan nokta aynı yük adımında iyileşmez (`Broken`); yoksa Newton iki durum arasında gidip gelir.
    - `NaN` taşıyabilen sonuç alanları JSON'dan `nan_json` ile okunmalıdır; `serde_json` `NaN`'ı `null` yazar ve geri okumaz.
    - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`).
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
@@ -109,6 +126,7 @@ cargo run --release --bin tensolyth
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
    - `rayon` ile paralel hesaplanan eleman kuvvetleri ve rijitlik matrisleri global vektör/`SparseBuilder` içine **deterministik eleman sırasıyla** indirgenmelidir.
    - Aynı aşama ve `DofMap` içindeki Newton iterasyonlarında `SymbolicCache` (`SymbolicLu<usize>`) yeniden kullanılmalı ve Ruiz iki taraflı matris ölçeklemesi korunmalıdır.
+   - Başarısız bir yük adımından sonraki denemede Newton adımı, kalan kuvveti büyütüyorsa kısaltılır (`nonlinear.rs`, `failed`). Kaldırılırsa göçmeye yakın duvar ve tüneller bazı ağlarda çözülmez. Arama yalnızca SRF denemelerinde erken kesilir (`MOST_LOST_IN_TRIALS`); aşama çözümünde de kesmek, yuvarlama farkı kadar oynayan ağlarda takılmaya yol açtı.
 6. **Doğrulama Zorunluluğu:** Çözücüye, ağ üreticiye veya veri aktarımına dokunan her değişiklik mutlaka yeni bir birim veya doğrulama testiyle (`verification.rs` ya da ilgili crate içi `#[cfg(test)]`) desteklenmelidir.
 
 ---
@@ -276,26 +294,26 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - Eğik anizotropik permeabilite tensörü ($K_1, K_2, \theta$), doymamış matrik emme kayma dayanımı katkısı ($\phi^b$ veya Bishop $\chi$), kaplama/arayüzler için geçirgen/geçirimsiz (`impermeable liner`) bayrağı ve dren (`Drain`) sınır şartlarını ekle.
 
 ### P3.2 RS2 İleri Zemin, Kaya ve Eklem Bünye Modelleri + Eklem Ağları (DFN)
-*Hedef dosyalar:* `crates/tensolyth-model/src/materials.rs`, `crates/tensolyth-fem/src/materials/`, `crates/tensolyth-cad/`
+*Dosyalar:* `crates/tensolyth-model/src/materials.rs`; `crates/tensolyth-fem/src/materials/` (`surfaces.rs`, `hardening_soil.rs`, `soft_soil.rs`, `softening.rs`, `jointed.rs`, `elastic.rs`), `structural.rs` (`rough_joint`); `crates/tensolyth-cad/src/network.rs`; `crates/tensolyth-gui/src/law_editor.rs`, `network_window.rs`; testler `crates/tensolyth-fem/tests/material_tests.rs`, `advanced_laws.rs`
 
-- [ ] **İleri Zemin Modelleri:**
+- [x] **İleri Zemin Modelleri:**
   - Derin kazı ve tünel oturma olukları için **Hardening Soil (`HS` ve küçük birim deformasyonlu `HS-Small`)** modeli ($E_{50}^{\text{ref}}, E_{\text{oed}}^{\text{ref}}, E_{\text{ur}}^{\text{ref}}, m, p^{\text{ref}}$).
   - Yumuşak killer için **Soft Soil / Soft Soil Creep** modelleri.
-- [ ] **İleri Kaya ve Anizotropi Modelleri:**
+- [x] **İleri Kaya ve Anizotropi Modelleri:**
   - Gevrek kırılma ve sıkışan kayalar için **Peak-to-Residual (Strain-Softening / Brittle) Genelleştirilmiş Hoek-Brown ve Mohr-Coulomb** modelleri.
   - Tabakalı/şistli kayalar için **Transversely Isotropic (Enine İzotropik) Elastisite** ve **Jointed Rock (Ubiquitous Joints / Yayılı Eklem)** modeli.
-- [ ] **Barton-Bandis Kaya Eklemi ve Stokastik Eklem Ağı (Joint Network / DFN):**
+- [x] **Barton-Bandis Kaya Eklemi ve Stokastik Eklem Ağı (Joint Network / DFN):**
   - `InterfaceSpec` içine gerilmeye bağlı pürüzlülük ve dilatasyon içeren **Barton-Bandis ($JRC, JCS, \phi_r$)** süreksizlik modelini ekle.
   - CAD katmanına paralel, çapraz eklem takımı, Baecher ve Voronoi tabanlı **Joint Network (DFN)** otomatik süreksizlik ağı üreticisi ekle.
 
 ### P3.3 İleri Yapısal Elemanlar, Mesnetler, Yükler ve Arazi Gerilmeleri
-*Hedef dosyalar:* `crates/tensolyth-model/`, `crates/tensolyth-mesh/src/structures.rs`, `crates/tensolyth-fem/src/structural.rs`, `crates/tensolyth-fem/src/static_solver.rs`
+*Dosyalar:* `crates/tensolyth-model/src/boundary.rs`, `motion.rs`, `stages.rs`, `materials.rs`; `crates/tensolyth-fem/src/dynamic.rs`, `springs.rs`, `ties.rs`, `pore_rules.rs`, `overburden.rs`, `structural.rs`; `crates/tensolyth-mesh/src/crossing.rs`; `crates/tensolyth-gui/src/conditions.rs`; testler `crates/tensolyth-fem/tests/supports_and_loads.rs`, `reinforcement.rs`, `dynamics.rs`
 
-- [ ] **Yapısal Eleman Genişletmeleri:**
+- [x] **Yapısal Eleman Genişletmeleri:**
   - `Beam2` kaplamalarda elasto-plastik plastik mafsal ($M$-$N$ etkileşim akma yüzeyi) ve çok katmanlı kompozit kaplama (birincil püskürtme beton + çelik iksa + sonradan kurulan iç kaplama) aşamalandırması.
   - Çevre normal gerilmesine ($\sigma'_n$) bağlı sürtünmeli bulonlar (**Swellex / Split Set**), kablo bulonlar (`Cable Bolt`), yalnızca çekme çalışan **Geotekstil / Geogrid** elemanları.
   - Ağ kenarlarına önceden uyma (`edge_set`) zorunluluğu olmadan sürekli ortam elemanlarını serbestçe kesen **ağdan bağımsız gömülü bulon (mesh-independent crossing rock bolt)** kinematiği.
-- [ ] **Gelişmiş Mesnetler, Dinamik Analiz, Yükler ve Tektonik Arazi Gerilmesi:**
+- [x] **Gelişmiş Mesnetler, Dinamik Analiz, Yükler ve Tektonik Arazi Gerilmesi:**
   - Aşamalı (staged) mesnet ekleme/kaldırma, eğik/yüzeye dik kayıcı mesnetler, düğüm yayları ve **Winkler zemin yayları**.
   - Viskoz sönümleyici sınırlar (Lysmer-Kuhlemeyer), serbest alan (free-field) yan sınırlar ve Newmark / HHT-$\alpha$ zamana bağlı dinamik deprem analizi.
   - Üçgen, yamuk (trapezoidal), derinliğe bağlı ve global $(q_x, q_y)$ yönlü yayılı yükler.
@@ -303,20 +321,20 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - Eğik asal eksenli tektonik arazi gerilmesi ($\sigma_1, \sigma_3, \sigma_z, \theta$, yüzeyde kilitli kalıcı gerilme ve düzlem içi/dışı farklı $K_{0,x} \neq K_{0,z}$) ile kazı bölgesi bazlı çekirdek yumuşatma (**Core Softening / İç Basınç Gevşetmesi**).
 
 ### P3.4 İleri Ağ Üretimi (Quad-Dominant, Radyal Ağ ve Ağ Yumuşatma)
-*Hedef dosyalar:* `crates/tensolyth-mesh/src/mesher.rs`, `crates/tensolyth-mesh/src/quality.rs`
+*Dosyalar:* `crates/tensolyth-mesh/src/mesher.rs`, `quads.rs`, `arcs.rs`, `radial.rs`, `smoothing.rs`, `quality.rs`; `crates/tensolyth-model/src/mesh.rs` (`jacobian_ranges`)
 
-- [ ] **Yapısal Olmayan Dörtgen (`Q4`/`Q8`) ve Radyal Tünel Ağlama:**
-  - (Mevcut: `quads.rs` her üçgeni üç dörtgene bölerek `Q4`/`Q8` ağ üretiyor.) Serbest poligon bölgelerde üçgen birleştirme (Blossom-Quad / advancing-front paving) ile dörtgen ağırlıklı (`Q4` / `Q8`) ağ üretimi ve tünel kesitleri çevresinde radyal/transfinite eşlemeli (mapped) ağlama.
+- [x] **Yapısal Olmayan Dörtgen (`Q4`/`Q8`) ve Radyal Tünel Ağlama:**
+  - Serbest poligon bölgelerde üçgen eşleştirmeyle dörtgen ağırlıklı (`Q4` / `Q8`) ağ üretimi ve yuvarlak kesitlerin çevresinde radyal düğüm halkaları.
   - Eğrisel tünel ve kemer sınırlarında `T6`/`Q8` orta-kenar düğümlerinin gerçek yay geometrisine izdüşümü ve tüm Gauss noktalarında Jacobian determinantı doğrulaması (`Mesh::validate()` ve `mesh_quality()`).
-  - Laplacian / açı-tabanlı / Winslow ağ yumuşatma (mesh smoothing) ve basık eleman (sliver) temizleme geçişi.
+  - Açı korumalı Laplacian ağ yumuşatma, kenar çevirme ve basık eleman (sliver) temizleme geçişi.
 
 ### P3.5 Crate Bazlı Birim Testleri, Örnek Modeller ve CI Sertleştirmesi
-*Hedef dosyalar:* `crates/*/src/**`, `crates/tensolyth-examples/src/lib.rs`, `.github/workflows/ci.yml`
+*Dosyalar:* `crates/tensolyth-examples/src/lib.rs`, `crates/tensolyth-cli/src/benchmark.rs`, `.github/workflows/ci.yml`, `rustfmt.toml`, kök `Cargo.toml` (`workspace.lints`); birim testleri her crate'in kendi modüllerinde
 
-- [ ] **Tüm Crate'lerde Birim Test Kapsamı:**
-  - `tensolyth-mesh`, `tensolyth-cad`, `tensolyth-fem` ve `tensolyth-gui` testli. `tensolyth-core`, `tensolyth-model`, `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerine modül içi birim testleri ekle.
-- [ ] **Örnek Modeller ve Kantitatif Benchmark Kontrolleri:**
+- [x] **Tüm Crate'lerde Birim Test Kapsamı:**
+  - Bütün crate'lerde modül içi birim testleri var; `tensolyth-core`, `tensolyth-model`, `tensolyth-post`, `tensolyth-io` ve `tensolyth-cli` son eklenenler.
+- [x] **Örnek Modeller ve Kantitatif Benchmark Kontrolleri:**
   - `tensolyth-examples/src/lib.rs` içinde `plaxis_dupuit_seepage` örneğine mansap `seepage_faces` tanımını, `rs2_intro_tunnel_trench` örneğine yüzey sürşarj aşamasını ve `rs2_b5_embedded_tieback` palplanş duvarına zemin-duvar `Goodman` arayüzlerini ekle; ayrıca `HoekBrown`, `ModifiedCamClay`, çok katmanlı `K0Field` ve psödo-statik deprem örnekleri oluştur.
   - `tensolyth-cli benchmark` komutuna yalnızca çözümün bitmesini değil, analitik/referans hedef aralıklara uygunluğu (kantitatif tolerans doğrulaması) ve çalışma süresi raporlamasını ekle.
-- [ ] **CI / Kalite Kapıları (`.github/workflows/ci.yml`):**
+- [x] **CI / Kalite Kapıları (`.github/workflows/ci.yml`):**
   - GitHub Actions iş akışına `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` ve Windows yanında Ubuntu/macOS test matrisini ekle.

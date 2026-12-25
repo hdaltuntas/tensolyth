@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    point_in_polygon, CompositeSize, ConstantSize, DistanceSize, Domain, SizeField,
+    arc_centers, point_in_polygon, CompositeSize, ConstantSize, DistanceSize, Domain, SizeField,
 };
 use tensolyth_model::{Mesh, Model, StageLoad};
 
@@ -41,10 +41,7 @@ pub struct MeshGrading {
 
 impl Default for MeshGrading {
     fn default() -> Self {
-        Self {
-            h_near: 0.5,
-            growth: 0.25,
-        }
+        Self { h_near: 0.5, growth: 0.25 }
     }
 }
 
@@ -86,7 +83,8 @@ impl Drawing {
             let best = points.into_iter().min_by(|&a, &b| off(a).total_cmp(&off(b)));
             best.filter(|&q| off(q) <= near)
         };
-        let loops = faces.iter().flat_map(|f| std::iter::once(&f.face.outline).chain(&f.face.holes));
+        let loops =
+            faces.iter().flat_map(|f| std::iter::once(&f.face.outline).chain(&f.face.holes));
         let mut corners = Vec::new();
         let mut on_edges = Vec::new();
         for ring in loops {
@@ -101,9 +99,7 @@ impl Drawing {
             }
         }
         let inside = faces.iter().any(|f| f.face.contains(p));
-        closest(corners)
-            .or_else(|| closest(on_edges))
-            .or_else(|| inside.then_some(p))
+        closest(corners).or_else(|| closest(on_edges)).or_else(|| inside.then_some(p))
     }
 
     /// Forget load points without a load.
@@ -130,7 +126,10 @@ impl Drawing {
             for line in &self.lines {
                 let is_object = matches!(
                     line.kind,
-                    CadLineKind::Liner | CadLineKind::Pile | CadLineKind::Joint
+                    CadLineKind::Liner
+                        | CadLineKind::Pile
+                        | CadLineKind::Joint
+                        | CadLineKind::Geogrid
                 );
                 if is_object {
                     lines.push((&line.vertices, false));
@@ -141,10 +140,18 @@ impl Drawing {
                 base = Box::new(DistanceSize::new(near, h, 1.0 + grading.growth, &lines, vec![])?);
             }
         }
-        Ok(CompositeSize {
-            base,
-            zones: self.refinement_zones.clone(),
-        })
+        Ok(CompositeSize { base, zones: self.refinement_zones.clone() })
+    }
+
+    /// Round openings that get rings of radial elements.
+    pub(crate) fn rings(&self, faces: &[RegionFace]) -> Vec<(usize, usize)> {
+        if self.radial_layers == 0 {
+            return Vec::new();
+        }
+        let is_round =
+            |i: &usize| arc_centers(&self.regions[*i].vertices, true).iter().any(Option::is_some);
+        let round = self.excavation_outlines(faces).into_iter().filter(is_round);
+        round.map(|i| (i, self.radial_layers)).collect()
     }
 
     /// Voids and polygons drawn inside other ones, such as pits and tunnels.
@@ -213,12 +220,50 @@ mod tests {
         let largest = |near: bool| {
             let selected = graded.iter().filter(|(c, _)| {
                 let off = (c[0] - 8.0).abs();
-                if near { off < 0.5 && c[1] > 11.0 } else { off > 20.0 }
+                if near {
+                    off < 0.5 && c[1] > 11.0
+                } else {
+                    off > 20.0
+                }
             });
             selected.map(|(_, area)| *area).fold(0.0, f64::max)
         };
         assert!(largest(true) < 0.4, "{}", largest(true));
         assert!(largest(false) > 1.0);
+    }
+
+    #[test]
+    fn lined_tunnels_get_true_arcs_and_rings() {
+        use crate::{TunnelLayout, TunnelSection};
+        let section = TunnelSection { center: [0.0, 0.0], parts: 3, ..TunnelSection::default() };
+        let layout = TunnelLayout::Excavation { lined: true, interface: true };
+        let build = |layers: usize, straight: bool, shape: ElementShape| {
+            let mut d = Drawing::new(3.0);
+            d.add_rectangle("rock", 1, -30.0, -30.0, 60.0, 60.0);
+            d.add_natm_tunnel(&section, layout).unwrap();
+            d.radial_layers = layers;
+            d.straight_arcs = straight;
+            let mesh = d.to_mesh(shape.into()).unwrap();
+            mesh.validate().unwrap();
+            mesh
+        };
+        // The crown is an arc around the center of the section.
+        let off_arc = |mesh: &Mesh| {
+            let crown = mesh.node_sets.iter().filter(|(k, _)| k.contains("heading_lining"));
+            let nodes = crown.flat_map(|(_, n)| n).map(|&n| mesh.coords[n]);
+            let above = nodes.filter(|p| p[1] > 0.6 * section.radius);
+            above.map(|p| (p[0].hypot(p[1]) - section.radius).abs()).fold(0.0, f64::max)
+        };
+        for shape in [ElementShape::T6, ElementShape::Q8] {
+            let plain = build(0, true, shape);
+            let radial = build(4, false, shape);
+            assert!(off_arc(&plain) > 1e-3, "{}", off_arc(&plain));
+            assert!(off_arc(&radial) < 1e-9, "{}", off_arc(&radial));
+            assert_eq!(plain.regions(), radial.regions());
+            assert_ne!(plain.nn(), radial.nn());
+            let angle = tensolyth_mesh::mesh_quality(&radial).min_angle_deg;
+            assert!(angle > 20.0, "{shape:?}: {angle}");
+        }
     }
 
     #[test]
@@ -229,12 +274,7 @@ mod tests {
         let base = tensolyth_examples::surcharge_elastic().unwrap();
         let mut model = transfer_model(&base, d.to_mesh(ElemType::T6).unwrap());
         let node = crate::nearest_node(&model.mesh, at).unwrap();
-        let load = PointLoad {
-            node,
-            at: Some(at),
-            fx: 0.0,
-            fy: -100.0,
-        };
+        let load = PointLoad { node, at: Some(at), fx: 0.0, fy: -100.0 };
         model.stages[0].loads = vec![StageLoad::Point(load)];
         for size in [3.0, 0.9, 1.7] {
             d.mesh_size = size;

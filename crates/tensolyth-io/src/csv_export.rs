@@ -14,7 +14,18 @@ pub fn export_nodes_csv(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record([
-        "node", "x", "y", "ux", "uy", "sxx", "syy", "szz", "txy", "von_mises", "eps_p", "pore",
+        "node",
+        "x",
+        "y",
+        "ux",
+        "uy",
+        "sxx",
+        "syy",
+        "szz",
+        "txy",
+        "von_mises",
+        "eps_p",
+        "pore",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
 
@@ -43,8 +54,7 @@ pub fn export_nodes_csv(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result
         ])
         .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
     }
-    wtr.flush()
-        .map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
+    wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
 pub fn export_beams_csv(path: &Path, stage: &StageResult) -> Result<()> {
@@ -68,8 +78,7 @@ pub fn export_beams_csv(path: &Path, stage: &StageResult) -> Result<()> {
             .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
         }
     }
-    wtr.flush()
-        .map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
+    wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
 /// Forces along every bolt and anchor, per bolt. Empty cells are values that do not exist.
@@ -77,8 +86,23 @@ pub fn export_bolts_csv(path: &Path, model: &Model, stage: &StageResult) -> Resu
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record([
-        "tag", "bolt", "segment", "s0_m", "s1_m", "x0", "y0", "x1", "y1", "axial_kN",
-        "axial_limit_kN", "bond0_kN_m", "bond1_kN_m", "bond_limit_kN_m", "yields", "slips",
+        "tag",
+        "bolt",
+        "segment",
+        "s0_m",
+        "s1_m",
+        "x0",
+        "y0",
+        "x1",
+        "y1",
+        "axial_kN",
+        "axial_limit_kN",
+        "bond0_kN_m",
+        "bond1_kN_m",
+        "bond0_limit_kN_m",
+        "bond1_limit_kN_m",
+        "yields",
+        "slips",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
     let optional = |v: Option<f64>| v.map(|v| format!("{v:.4}")).unwrap_or_default();
@@ -99,22 +123,31 @@ pub fn export_bolts_csv(path: &Path, model: &Model, stage: &StageResult) -> Resu
                 format!("{:.4}", p.axial_limit),
                 optional(p.bond.map(|q| q[0])),
                 optional(p.bond.map(|q| q[1])),
-                optional(p.bond_limit),
+                optional(p.bond_limit.map(|l| l[0])),
+                optional(p.bond_limit.map(|l| l[1])),
                 p.yields().to_string(),
                 p.slips().to_string(),
             ])
             .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
         }
     }
-    wtr.flush()
-        .map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
+    wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
 pub fn export_contact_points_csv(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result<()> {
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record([
-        "tag", "elem", "point", "x", "y", "pressure_kPa", "shear_kPa", "gap_m", "slip_m", "status",
+        "tag",
+        "elem",
+        "point",
+        "x",
+        "y",
+        "pressure_kPa",
+        "shear_kPa",
+        "gap_m",
+        "slip_m",
+        "status",
         "plastic_slip_m",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
@@ -134,15 +167,21 @@ pub fn export_contact_points_csv(path: &Path, mesh: &Mesh, stage: &StageResult) 
         ])
         .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
     }
-    wtr.flush()
-        .map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
+    wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
 pub fn export_contact_history_csv(path: &Path, mesh: &Mesh, result: &SolveResult) -> Result<()> {
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record([
-        "stage", "stage_name", "tag", "closed", "open", "max_pressure_kPa", "max_gap_m", "Fy_kN_m",
+        "stage",
+        "stage_name",
+        "tag",
+        "closed",
+        "open",
+        "max_pressure_kPa",
+        "max_gap_m",
+        "Fy_kN_m",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
     for h in extract_contact_history(mesh, result) {
@@ -158,8 +197,7 @@ pub fn export_contact_history_csv(path: &Path, mesh: &Mesh, result: &SolveResult
         ])
         .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
     }
-    wtr.flush()
-        .map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
+    wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
 pub fn export_contact_audit_json(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result<()> {
@@ -169,7 +207,11 @@ pub fn export_contact_audit_json(path: &Path, mesh: &Mesh, stage: &StageResult) 
     std::fs::write(path, json).map_err(|e| TensoLythError::Io(format!("write failed: {e}")))
 }
 
-pub fn export_query_profile_csv(path: &Path, profile: &LineProfile, field_label: &str) -> Result<()> {
+pub fn export_query_profile_csv(
+    path: &Path,
+    profile: &LineProfile,
+    field_label: &str,
+) -> Result<()> {
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record(["s_m", "x_m", "y_m", field_label])
@@ -183,6 +225,5 @@ pub fn export_query_profile_csv(path: &Path, profile: &LineProfile, field_label:
         ])
         .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
     }
-    wtr.flush()
-        .map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
+    wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }

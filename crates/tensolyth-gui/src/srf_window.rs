@@ -57,20 +57,17 @@ impl SrfState {
     ) -> bool {
         let mut open = self.open;
         let mut run = false;
-        egui::Window::new("SRF Stability")
-            .open(&mut open)
-            .default_width(460.0)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(!running, |ui| self.show_options(ui, model));
-                let valid = self.options.validate();
-                if let Err(e) = &valid {
-                    ui.colored_label(FAILED, e.to_string());
-                }
-                let ready = !running && model.is_some() && valid.is_ok();
-                run = ui.add_enabled(ready, egui::Button::new("Run SRF")).clicked();
-                ui.separator();
-                self.show_curve(ui, result);
-            });
+        egui::Window::new("SRF Stability").open(&mut open).default_width(460.0).show(ctx, |ui| {
+            ui.add_enabled_ui(!running, |ui| self.show_options(ui, model));
+            let valid = self.options.validate();
+            if let Err(e) = &valid {
+                ui.colored_label(FAILED, e.to_string());
+            }
+            let ready = !running && model.is_some() && valid.is_ok();
+            run = ui.add_enabled(ready, egui::Button::new("Run SRF")).clicked();
+            ui.separator();
+            self.show_curve(ui, result);
+        });
         if self.open && !open {
             self.stop_picking();
         }
@@ -152,7 +149,10 @@ impl SrfState {
         }
         if let Some(r) = result {
             let (lo, hi) = r.bracket;
-            ui.strong(format!("Critical SRF = {:.3} (fails at {hi:.3}, stable at {lo:.3})", r.factor));
+            ui.strong(format!(
+                "Critical SRF = {:.3} (fails at {hi:.3}, stable at {lo:.3})",
+                r.factor
+            ));
         }
         let (stable, failed) = curve(&self.trials);
         Plot::new("srf_curve")
@@ -183,10 +183,7 @@ fn bounds(model: &Model) -> Option<[[f64; 2]; 2]> {
     let mut points = model.mesh.coords.iter().copied();
     let first = points.next()?;
     Some(points.fold([first; 2], |[lo, hi], p| {
-        [
-            [lo[0].min(p[0]), lo[1].min(p[1])],
-            [hi[0].max(p[0]), hi[1].max(p[1])],
-        ]
+        [[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]]
     }))
 }
 
@@ -206,11 +203,8 @@ mod tests {
 
     #[test]
     fn curve_is_sorted_with_failures_on_top() {
-        let trial = |factor, max_disp: f64| SrfTrial {
-            factor,
-            converged: max_disp.is_finite(),
-            max_disp,
-        };
+        let trial =
+            |factor, max_disp: f64| SrfTrial { factor, converged: max_disp.is_finite(), max_disp };
         let trials = [trial(1.0, 0.1), trial(2.0, f64::NAN), trial(1.7, 0.5), trial(1.5, 0.2)];
         let (stable, failed) = curve(&trials);
         assert_eq!(stable, [[1.0, 0.1], [1.5, 0.2], [1.7, 0.5]]);

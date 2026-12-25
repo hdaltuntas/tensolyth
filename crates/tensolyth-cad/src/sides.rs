@@ -10,12 +10,8 @@ use tensolyth_mesh::Domain;
 use tensolyth_model::Mesh;
 
 /// Side names with their outward direction.
-const SIDES: [(&str, [f64; 2]); 4] = [
-    ("bottom", [0.0, -1.0]),
-    ("top", [0.0, 1.0]),
-    ("left", [-1.0, 0.0]),
-    ("right", [1.0, 0.0]),
-];
+const SIDES: [(&str, [f64; 2]); 4] =
+    [("bottom", [0.0, -1.0]), ("top", [0.0, 1.0]), ("left", [-1.0, 0.0]), ("right", [1.0, 0.0])];
 
 fn own_edge_name(region: &str, edge: usize) -> String {
     format!("{region}_edge_{}", edge + 1)
@@ -46,9 +42,7 @@ pub(crate) fn mesh_edge_names(region: &CadRegion) -> Vec<Option<String>> {
 fn x_range<'a>(vertices: impl IntoIterator<Item = &'a [f64; 2]>) -> (f64, f64) {
     vertices
         .into_iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p[0]), hi.max(p[0]))
-        })
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])))
 }
 
 /// Collect the mesh edges on the outside of the model into the side sets.
@@ -181,10 +175,7 @@ mod tests {
             invert_depth: 0.0,
             ..TunnelSection::default()
         };
-        let layout = TunnelLayout::Excavation {
-            lined: true,
-            interface: true,
-        };
+        let layout = TunnelLayout::Excavation { lined: true, interface: true };
         d.add_natm_tunnel(&section, layout).unwrap();
         assert_sides(&mesh(&d), [20.0, 20.0, 10.0, 10.0]);
     }

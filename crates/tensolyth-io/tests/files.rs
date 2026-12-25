@@ -39,7 +39,8 @@ fn solved(build: fn() -> tensolyth_core::Result<Model>) -> (Model, SolveResult) 
 fn bits(s: &StageResult) -> Vec<u64> {
     let pairs = s.u.iter().chain(&s.reactions).flatten();
     let fours = s.stress.iter().chain(&s.strain).flatten().flatten();
-    let ones = [&s.eps_p, &s.pore, &s.excess_pore, &s.strength_factor].into_iter().flatten().flatten();
+    let ones =
+        [&s.eps_p, &s.pore, &s.excess_pore, &s.strength_factor].into_iter().flatten().flatten();
     let nodal = s.rz.iter().chain(s.head.iter().flatten());
     pairs.chain(fours).chain(ones).chain(nodal).map(|v| v.to_bits()).collect()
 }
@@ -101,6 +102,62 @@ fn critical_state_comes_back() {
 }
 
 #[test]
+fn advanced_laws_and_networks_come_back() {
+    use tensolyth_cad::{Drawing, JointNetwork, NetworkKind};
+    use tensolyth_model::*;
+    let dir = TempDir::new("laws");
+    let path = dir.file("a.tlproj");
+    let mut model = tensolyth_examples::surcharge_elastic().unwrap();
+    let mut sand = MaterialSpec::hardening_soil("sand", 3e4, 5.0, 32.0, 19.0);
+    if let ConstitutiveParams::HardeningSoil { small_strain, .. } = &mut sand.params {
+        *small_strain = Some(SmallStrain { g0: 1.2e5, gamma_07: 1.5e-4 });
+    }
+    let mut rock = MaterialSpec::mohr_coulomb("rock", 1e6, 0.2, 200.0, 35.0, 0.0, 25.0);
+    let strength = ResidualStrength::MohrCoulomb { c: 20.0, phi: 30.0, psi: 0.0, sig_t: 0.0 };
+    rock.residual = Some(Residual { strength, strain: 0.02 });
+    rock.joint_sets = vec![JointSet { angle: 60.0, c: 5.0, phi: 25.0, psi: 0.0, sig_t: 0.0 }];
+    let clay = MaterialSpec::soft_soil("clay", 0.1, 0.02, 5.0, 25.0, 16.0);
+    for m in [sand, rock, clay] {
+        model.materials.insert(m.name.clone(), m);
+    }
+    let joint = InterfaceSpec::barton_bandis("cracks", 1e6, 1e5, 8.5, 4e4, 28.0);
+    model.interfaces.insert("cracks".into(), joint);
+
+    let mut drawing = Drawing::new(1.0);
+    drawing.add_rectangle("ground", 1, 0.0, 0.0, 20.0, 10.0);
+    let kinds = [
+        NetworkKind::Voronoi { size: 2.0 },
+        NetworkKind::Drawn { joints: vec![[[1.0, 1.0], [2.0, 3.0]]] },
+    ];
+    for kind in kinds {
+        drawing.add_network(JointNetwork::new("cracks", kind)).unwrap();
+    }
+    let bundle = ProjectBundle {
+        model: Some(model.clone()),
+        drawing: Some(drawing.clone()),
+        ..Default::default()
+    };
+    save_project_bundle(&path, &bundle).unwrap();
+    let back = load_project_bundle(&path).unwrap();
+    assert_eq!(back.drawing.unwrap(), drawing);
+    let read = back.model.unwrap();
+    assert_eq!(read.materials, model.materials);
+    assert_eq!(read.interfaces, model.interfaces);
+
+    let html = html_report(&model, &run_model(&model).unwrap(), None);
+    for part in [
+        "hardening soil",
+        "g0 = 120000",
+        "residual at plastic strain 0.02: c = 20",
+        "joint set: angle = 60",
+        "BartonBandis",
+        "8.5 / 40000",
+    ] {
+        assert!(html.contains(part), "{part} is missing");
+    }
+}
+
+#[test]
 fn older_damaged_and_newer_files() {
     let dir = TempDir::new("old");
     let path = dir.file("a.tlproj");
@@ -108,7 +165,9 @@ fn older_damaged_and_newer_files() {
     save_project(&path, &model, Some(&result)).unwrap();
     let new = members(&path);
     let replaced = |name: &str, bytes: Vec<u8>| {
-        let one = |(n, b): &(String, Vec<u8>)| (n.clone(), if n == name { bytes.clone() } else { b.clone() });
+        let one = |(n, b): &(String, Vec<u8>)| {
+            (n.clone(), if n == name { bytes.clone() } else { b.clone() })
+        };
         new.iter().map(one).collect::<Vec<_>>()
     };
 
@@ -145,7 +204,8 @@ fn array(vtu: &str, name: &str) -> Vec<f64> {
     let start = vtu.find(&format!("Name=\"{name}\"")).unwrap_or_else(|| panic!("no {name}"));
     let text = &vtu[start..];
     let line = &text[..text.find("</DataArray>").unwrap()];
-    let raw = base64::engine::general_purpose::STANDARD.decode(&line[line.find('>').unwrap() + 1..]);
+    let raw =
+        base64::engine::general_purpose::STANDARD.decode(&line[line.find('>').unwrap() + 1..]);
     let raw = raw.unwrap();
     assert_eq!(u64::from_le_bytes(raw[..8].try_into().unwrap()) as usize, raw.len() - 8);
     raw[8..].chunks(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect()
@@ -173,7 +233,10 @@ fn paraview_files_hold_supports_and_all_stages() {
     let supports: usize = model.mesh.structural_blocks().map(|(_, b)| b.ne()).sum();
     assert_eq!(axial.len(), ground + supports);
     assert!(axial[..ground].iter().all(|v| v.is_nan()));
-    assert!(axial[ground..].iter().all(|v| v.is_finite()));
+    // Interfaces are the only supports without an axial force.
+    let blocks = model.mesh.structural_blocks();
+    let has_force = blocks.flat_map(|(_, b)| vec![!b.etype.is_interface(); b.ne()]);
+    assert!(axial[ground..].iter().zip(has_force).all(|(v, force)| v.is_finite() == force));
     let largest = st.bars.values().flatten().fold(0.0_f64, |m, v| m.max(*v));
     assert!(axial.contains(&largest));
     assert_eq!(array(&vtu, "stress").len(), 6 * model.mesh.nn());
@@ -189,7 +252,7 @@ fn bolt_table_has_a_row_for_each_segment() {
     let text = std::fs::read_to_string(dir.file("b.csv")).unwrap();
     let rows: Vec<&str> = text.lines().collect();
     assert_eq!(rows.len(), 1 + last.bars.values().map(Vec::len).sum::<usize>());
-    assert!(rows.iter().all(|r| r.split(',').count() == 16));
+    assert!(rows.iter().all(|r| r.split(',').count() == 17));
 }
 
 #[test]
@@ -228,14 +291,22 @@ fn report_covers_the_analysis() {
     let (model, result) = solved(tensolyth_examples::rs2_b5_embedded_tieback);
     let html = html_report(&model, &result, None);
     for part in [
-        "<h3>Materials</h3>", "<h3>Liners</h3>", "<h3>Bolts and anchors</h3>",
-        "<h3>Construction stages</h3>", "<h3>Convergence and balance</h3>",
-        "<h3>Extremes in the ground</h3>", "<h3>Liner forces</h3>", "<h3>Bolt forces</h3>",
-        "wall: moment", "Contours of the last stage",
+        "<h3>Materials</h3>",
+        "<h3>Liners</h3>",
+        "<h3>Bolts and anchors</h3>",
+        "<h3>Construction stages</h3>",
+        "<h3>Convergence and balance</h3>",
+        "<h3>Extremes in the ground</h3>",
+        "<h3>Liner forces</h3>",
+        "<h3>Bolt forces</h3>",
+        "wall: moment",
+        "Contours of the last stage",
     ] {
         assert!(html.contains(part), "{part} is missing");
     }
-    assert!(!html.contains("Strength reduction") && !html.contains("NaN") && !html.contains(">inf"));
+    assert!(
+        !html.contains("Strength reduction") && !html.contains("NaN") && !html.contains(">inf")
+    );
     assert_eq!(html.matches("<svg").count(), html.matches("</svg>").count());
 
     let slope = tensolyth_examples::plaxis_bishop_slope().unwrap();
@@ -244,6 +315,50 @@ fn report_covers_the_analysis() {
     let html = html_report(&slope, &run_model(&slope).unwrap(), Some(&srf));
     assert!(html.contains(&format!("<strong>{:.3}</strong>", srf.factor)));
     assert!(html.contains("Maximum shear strain at failure") && !html.contains("NaN"));
+}
+
+#[test]
+fn springs_shaking_and_pore_rules_come_back() {
+    use tensolyth_model::*;
+    let dir = TempDir::new("motion");
+    let mut model = tensolyth_examples::surcharge_elastic().unwrap();
+    let soil = model.materials.keys().next().unwrap().clone();
+    let last = model.stages.last_mut().unwrap();
+    last.springs = vec![Spring {
+        name: "bed".into(),
+        place: SpringPlace::Bed("top".into()),
+        stiffness: [500.0, 0.0],
+        compression_only: false,
+    }];
+    last.pore_rules.insert(soil, PoreRule::Overburden { ru: 0.2 });
+    let mut shaking = last.following("shaking");
+    shaking.fixities = vec![Fixity::sliding("left", Roller::Normal)];
+    shaking.dynamics = Some(Dynamics {
+        record: vec![[0.0, 0.0], [0.1, 1.0], [0.2, 0.0]],
+        watch: vec![WatchPoint { name: "crest".into(), at: [0.0, 100.0] }],
+        ..Dynamics::new(0.3, 12)
+    });
+    model.stages.push(shaking);
+    let result = run_model(&model).unwrap();
+
+    let path = dir.file("a.tlproj");
+    save_project(&path, &model, Some(&result)).unwrap();
+    let (again, back) = load_project(&path).unwrap();
+    assert_eq!(again.stages, model.stages);
+    let (a, b) = (result.last().unwrap(), back.unwrap().stages.pop().unwrap());
+    assert_eq!(a.springs, b.springs);
+    let (a, b) = (a.dynamic.as_ref().unwrap(), b.dynamic.unwrap());
+    assert_eq!((&a.points, &a.peak_acceleration), (&b.points, &b.peak_acceleration));
+
+    export_vtu(&dir.file("a.vtu"), &model.mesh, result.last().unwrap()).unwrap();
+    let vtu = std::fs::read_to_string(dir.file("a.vtu")).unwrap();
+    assert_eq!(array(&vtu, "peak_acceleration").len(), model.mesh.nn());
+    let html = html_report(&model, &result, None);
+    for part in ["Ru = 0.2", "<h3>Springs</h3>", "held across its surface", "acceleration of crest"]
+    {
+        assert!(html.contains(part), "{part} is missing");
+    }
+    assert!(!html.contains("NaN"));
 }
 
 #[test]

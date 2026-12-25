@@ -138,16 +138,19 @@ impl Layers {
     pub fn show(&mut self, ui: &mut egui::Ui, seepage: bool) {
         ui.horizontal(|ui| {
             ui.label("Bolts:");
-            egui::ComboBox::from_id_salt("bolt_diagram")
-                .selected_text(self.bolts.label())
-                .show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("bolt_diagram").selected_text(self.bolts.label()).show_ui(
+                ui,
+                |ui| {
                     for d in BoltDiagram::ALL {
                         ui.selectable_value(&mut self.bolts, d, d.label());
                     }
-                });
+                },
+            );
         })
         .response
-        .on_hover_text("Red: the bolt yields. Dashed red: the grout slips. Click a bolt for its chart.");
+        .on_hover_text(
+            "Red: the bolt yields. Dashed red: the grout slips. Click a bolt for its chart.",
+        );
         ui.horizontal(|ui| {
             ui.label("Interfaces:");
             egui::ComboBox::from_id_salt("interface_diagram")
@@ -176,7 +179,8 @@ impl Layers {
                 });
                 ui.horizontal(|ui| {
                     let pick = ui.toggle_value(&mut self.picking_section, "Discharge section");
-                    if pick.on_hover_text("Click both ends of a line through the ground").clicked() {
+                    if pick.on_hover_text("Click both ends of a line through the ground").clicked()
+                    {
                         self.section_start = None;
                     }
                     if self.section.is_some() && ui.button("Remove").clicked() {
@@ -259,12 +263,15 @@ pub fn paint_bolts(
     node_pos: impl Fn(usize) -> Pos2,
 ) {
     let segments = || bolts.iter().flat_map(|b| &b.segments);
-    let piece = |s: &tensolyth_post::BoltSegment, values| Piece { ends: s.nodes.map(&node_pos), values };
+    let piece =
+        |s: &tensolyth_post::BoltSegment, values| Piece { ends: s.nodes.map(&node_pos), values };
     match layers.bolts {
         BoltDiagram::Off => return,
         BoltDiagram::Axial => {
             let pieces: Vec<Piece> = segments().map(|s| piece(s, [s.axial; 2])).collect();
-            paint_pieces(painter, &pieces, layers.size, [BLUE, ORANGE], |v| format!("T = {v:.1} kN"));
+            paint_pieces(painter, &pieces, layers.size, [BLUE, ORANGE], |v| {
+                format!("T = {v:.1} kN")
+            });
         }
         BoltDiagram::Bond => {
             let pieces: Vec<Piece> = segments().filter_map(|s| Some(piece(s, s.bond?))).collect();
@@ -283,7 +290,11 @@ pub fn paint_bolts(
         layers.bolt.as_ref().is_some_and(|(tag, number)| b.tag == *tag && b.number == *number)
     };
     if let Some(b) = bolts.iter().find(chosen) {
-        painter.circle_stroke(node_pos(b.segments[0].nodes[0]), 6.0, Stroke::new(2.0_f32, Color32::WHITE));
+        painter.circle_stroke(
+            node_pos(b.segments[0].nodes[0]),
+            6.0,
+            Stroke::new(2.0_f32, Color32::WHITE),
+        );
     }
 }
 
@@ -447,7 +458,8 @@ fn line(points: impl Iterator<Item = [f64; 2]>, color: Color32, name: &str) -> L
 
 /// Axial force and bond along a chosen bolt.
 pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProfile]) {
-    let same = |b: &&BoltProfile| layers.bolt.as_ref().is_some_and(|c| c.0 == b.tag && c.1 == b.number);
+    let same =
+        |b: &&BoltProfile| layers.bolt.as_ref().is_some_and(|c| c.0 == b.tag && c.1 == b.number);
     let Some(shown) = bolts.iter().find(same).or(bolts.first()) else { return };
     let mut chosen = (shown.tag.clone(), shown.number);
     egui::ComboBox::from_label("Bolt").selected_text(shown.label()).show_ui(ui, |ui| {
@@ -496,10 +508,11 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
     }
     let bond = || grouted.iter().flat_map(|p| p.s.into_iter().zip(p.bond.unwrap_or_default()));
     let largest = bond().map(|(_, q)| q.abs()).fold(0.0, f64::max);
-    let limit = grouted[0].bond_limit;
+    let limits =
+        || grouted.iter().filter_map(|p| Some(p.s.into_iter().zip(p.bond_limit?))).flatten();
+    let used = bond().zip(limits()).map(|((_, q), (_, l))| q.abs() / l).fold(0.0, f64::max);
     let slips = if grouted.iter().any(|p| p.slips()) { ", slips" } else { "" };
-    let of = limit.map(|l| format!(" of {l:.1}")).unwrap_or_default();
-    ui.label(format!("Largest grout bond: {largest:.1}{of} kN/m{slips}"));
+    ui.label(format!("Largest bond: {largest:.1} kN/m. Largest use: {:.0} %{slips}", 100.0 * used));
     Plot::new("bolt_bond")
         .height(150.0)
         .x_axis_label("Distance from head [m]")
@@ -509,9 +522,9 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
         .include_y(0.0)
         .show(ui, |plot| {
             plot.line(line(bond().map(|(s, q)| [s, q.abs()]), AQUA, "Grout bond [kN/m]"));
-            if let Some(l) = limit.filter(|l| largest > 0.5 * l) {
-                let limit = HLine::new(l).color(YIELD).style(LineStyle::dashed_loose());
-                plot.hline(limit.name("Bond strength"));
+            if used > 0.5 {
+                let limit = line(limits().map(|(s, l)| [s, l]), YIELD, "Bond strength");
+                plot.line(limit.style(LineStyle::dashed_loose()));
             }
         });
 }
@@ -530,11 +543,14 @@ pub fn show_interface_chart(ui: &mut egui::Ui, layers: &mut Layers, profiles: &[
             _ => format!("{} #{}", profiles[i].tag, runs(&profiles[..=i])),
         }
     };
-    egui::ComboBox::from_label("Interface").selected_text(label(layers.interface)).show_ui(ui, |ui| {
-        for i in 0..profiles.len() {
-            ui.selectable_value(&mut layers.interface, i, label(i));
-        }
-    });
+    egui::ComboBox::from_label("Interface").selected_text(label(layers.interface)).show_ui(
+        ui,
+        |ui| {
+            for i in 0..profiles.len() {
+                ui.selectable_value(&mut layers.interface, i, label(i));
+            }
+        },
+    );
     let points = &profiles[layers.interface].points;
     let along = |f: fn(&InterfacePoint) -> f64| points.iter().map(move |p| [p.s, f(p)]);
     let plot = |id: &str, y: &str| {

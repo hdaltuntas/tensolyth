@@ -94,10 +94,7 @@ impl TensoLythApp {
         let loaded = if is_project {
             load_project_bundle(path)
         } else {
-            load_model_json(path).map(|m| ProjectBundle {
-                model: Some(m),
-                ..Default::default()
-            })
+            load_model_json(path).map(|m| ProjectBundle { model: Some(m), ..Default::default() })
         };
         let bundle = match loaded {
             Ok(bundle) => bundle,
@@ -119,11 +116,8 @@ impl TensoLythApp {
         self.srf = SrfState::of(self.srf_result.as_ref());
         let stages = self.result.as_ref().map_or(0, |r| r.stages.len());
         self.selected_stage = stages.saturating_sub(1);
-        self.mode = if self.model.is_some() {
-            WorkspaceMode::MeshAndResults
-        } else {
-            WorkspaceMode::Cad
-        };
+        self.mode =
+            if self.model.is_some() { WorkspaceMode::MeshAndResults } else { WorkspaceMode::Cad };
         self.need_fit = true;
         self.restart_history();
         self.mark_saved(is_project.then(|| path.to_path_buf()));
@@ -213,11 +207,9 @@ impl TensoLythApp {
             ui.label("Changes since the last save will be lost otherwise.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                for (label, choice) in [
-                    ("Save", Some(true)),
-                    ("Don't save", Some(false)),
-                    ("Cancel", None),
-                ] {
+                for (label, choice) in
+                    [("Save", Some(true)), ("Don't save", Some(false)), ("Cancel", None)]
+                {
                     if ui.button(label).clicked() {
                         answer = Some(choice);
                     }

@@ -46,10 +46,7 @@ fn test_sparse_lu_nonsymmetric_and_singularity_guard() {
     sb_sing.add(1, 0, 1.0);
     sb_sing.add(1, 1, 2.0 + 1e-15);
     let csc_s = sb_sing.to_csc().unwrap();
-    assert!(matches!(
-        SparseLU::factorize(&csc_s),
-        Err(TensoLythError::SingularSystem(_))
-    ));
+    assert!(matches!(SparseLU::factorize(&csc_s), Err(TensoLythError::SingularSystem(_))));
 }
 
 #[test]
@@ -72,6 +69,7 @@ fn test_elastic_1d_confined_compression_all_elements() {
             edge_set: "top".into(),
             qn: q,
             qt: 0.0,
+            ..EdgeLoad::default()
         }));
         let model = Model {
             analysis: Analysis::PlaneStrain,
@@ -127,9 +125,7 @@ fn test_mohr_coulomb_stiff_rock_and_rankine_apex() {
 fn test_von_mises_equivalent_plastic_strain_contract() {
     // Audit #3: q[0] must be true equivalent plastic strain sqrt(2/3 e_p : e_p), NOT sqrt(3) off.
     let vm = DruckerPrager::von_mises(1e5, 0.3, 100.0, 0.0).unwrap();
-    let out = vm
-        .integrate(&[0.0; 4], &[0.005, -0.005, 0.0, 0.0], &[0.0])
-        .unwrap();
+    let out = vm.integrate(&[0.0; 4], &[0.005, -0.005, 0.0, 0.0], &[0.0]).unwrap();
     assert_eq!(out.flag, PlasticFlag::Shear);
     // Elastic strain at yield under pure shear (exx = -eyy = e): q_vm = 2*sqrt(3)*G*e = sy => e_el = sy / (2*sqrt(3)*G).
     let g = 1e5 / (2.0 * 1.3);
@@ -148,9 +144,8 @@ fn test_von_mises_equivalent_plastic_strain_contract() {
 #[test]
 fn test_hoek_brown_and_mcc_constitutive() {
     let hb = HoekBrown::new(2e6, 0.25, 2e4, 40.0, 10.0, 0.0, 5.0).unwrap();
-    let out = hb
-        .integrate(&[-1000.0, -1000.0, -1000.0, 0.0], &[0.0, -0.01, 0.0, 0.0], &[0.0])
-        .unwrap();
+    let out =
+        hb.integrate(&[-1000.0, -1000.0, -1000.0, 0.0], &[0.0, -0.01, 0.0, 0.0], &[0.0]).unwrap();
     assert!(out.sig.iter().all(|v| v.is_finite()));
     assert!(out.flag != PlasticFlag::Elastic);
 
@@ -177,6 +172,9 @@ fn test_timoshenko_beam_cantilever_deflection() {
         initial_capacity_percent: 100.0,
         section: None,
         permeable: false,
+        yields_at: None,
+        offset: 0.0,
+        layer_of: None,
     };
     let l = 4.0;
     let p_load = -10.0;
@@ -196,9 +194,8 @@ fn test_double_sided_interface_preserves_wall_and_face1_sets() {
     // corrupt the wall edge_set or first interface's `:face1` set.
     let mut mesh = rectangle(4.0, 4.0, 4, 4, ElemType::T3).unwrap();
     // Pick vertical midline x = 2.0 edges as "wall".
-    let mid_nodes: Vec<usize> = (0..mesh.nn())
-        .filter(|&i| (mesh.coords[i][0] - 2.0).abs() < 1e-9)
-        .collect();
+    let mid_nodes: Vec<usize> =
+        (0..mesh.nn()).filter(|&i| (mesh.coords[i][0] - 2.0).abs() < 1e-9).collect();
     let mut wall_edges = Vec::new();
     for w in mid_nodes.windows(2) {
         wall_edges.push(vec![w[0], w[1]]);
@@ -232,13 +229,18 @@ fn test_seepage_dupuit_and_consolidation() {
     let model = tensolyth_examples::plaxis_dupuit_seepage().unwrap();
     let res = run_model(&model).unwrap();
     let head = res.stages[0].head.as_ref().unwrap();
-    // Upstream (x=0) head == 9.0, downstream (x=20) head == 3.0.
+    // Upstream (x=0) head == 9.0, downstream (x=20) head == 3.0 up to the tailwater and never above
+    // the seepage face.
     for (i, c) in model.mesh.coords.iter().enumerate() {
         if (c[0] - 0.0).abs() < 1e-6 {
             assert!((head[i] - 9.0).abs() < 1e-6);
         }
         if (c[0] - 20.0).abs() < 1e-6 {
-            assert!((head[i] - 3.0).abs() < 1e-6);
+            if c[1] <= 3.0 + 1e-9 {
+                assert!((head[i] - 3.0).abs() < 1e-6);
+            } else {
+                assert!(head[i] <= c[1] + 1e-6);
+            }
         }
     }
 
@@ -286,20 +288,9 @@ fn test_examples_equilibrium_srf_and_io_roundtrip() {
         "gravity equilibrium imbalance: {}",
         bud.relative_imbalance
     );
-    let srf = strength_reduction(
-        &slope,
-        &SrfOptions {
-            tol: 0.05,
-            ..SrfOptions::default()
-        },
-        None,
-    )
-    .unwrap();
-    assert!(
-        srf.factor > 1.2 && srf.factor < 3.5,
-        "unexpected slope SRF: {}",
-        srf.factor
-    );
+    let srf = strength_reduction(&slope, &SrfOptions { tol: 0.05, ..SrfOptions::default() }, None)
+        .unwrap();
+    assert!(srf.factor > 1.2 && srf.factor < 3.5, "unexpected slope SRF: {}", srf.factor);
 }
 
 #[test]
@@ -350,7 +341,7 @@ fn test_mixed_mesh_graded_sizing_natm_tunnel_and_b5_tieback() {
 
     let rs2 = tensolyth_examples::rs2_intro_tunnel_trench().unwrap();
     let res_rs2 = run_model(&rs2).unwrap();
-    assert_eq!(res_rs2.stages.len(), 2);
+    assert_eq!(res_rs2.stages.len(), 3);
 }
 
 #[test]
@@ -395,6 +386,7 @@ fn test_unilateral_contact_and_undrained_consolidation() {
         edge_set: "top".into(),
         qn: 100.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     }));
     let mut st2 = Stage::new("consolidated");
     st2.drained = true;
@@ -460,10 +452,7 @@ fn test_p5_triaxial_mc_and_s1_lined_tunnel_and_p3_kirsch() {
     assert_eq!(res_t.stages.len(), 2);
     let liner_forces = &res_t.stages[1].beams["shotcrete"];
     assert!(!liner_forces.is_empty());
-    let avg_n: f64 = liner_forces
-        .iter()
-        .map(|f| 0.5 * (f[0][0] + f[1][0]))
-        .sum::<f64>()
+    let avg_n: f64 = liner_forces.iter().map(|f| 0.5 * (f[0][0] + f[1][0])).sum::<f64>()
         / (liner_forces.len() as f64);
     assert!(avg_n < -100.0, "expected compressive hoop force in tunnel liner, got avg_n={avg_n}");
 }
@@ -491,18 +480,12 @@ fn test_p1_prandtl_footing_and_p3_kirsch_and_seepage_face() {
     );
     let mesh = unstructured_mesh(&dom, 0.85, ElemType::T6).unwrap();
     let mut materials = BTreeMap::new();
-    materials.insert(
-        "clay".into(),
-        MaterialSpec::mohr_coulomb("clay", 1e4, 0.45, 10.0, 0.0, 0.0, 0.0),
-    );
+    materials
+        .insert("clay".into(), MaterialSpec::mohr_coulomb("clay", 1e4, 0.45, 10.0, 0.0, 0.0, 0.0));
     let mut region_material = BTreeMap::new();
     region_material.insert(1, "clay".into());
     let mut st = Stage::new("punch");
-    st.displacements.push(Displacement {
-        node_set: "footing".into(),
-        ux: None,
-        uy: Some(-0.08),
-    });
+    st.displacements.push(Displacement { node_set: "footing".into(), ux: None, uy: Some(-0.08) });
     let model = Model {
         analysis: Analysis::PlaneStrain,
         mesh,
@@ -522,10 +505,8 @@ fn test_p1_prandtl_footing_and_p3_kirsch_and_seepage_face() {
         interfaces: BTreeMap::new(),
     };
     let res = run_model(&model).unwrap();
-    let r_foot: f64 = model.mesh.node_sets["footing"]
-        .iter()
-        .map(|&nid| -res.stages[0].reactions[nid][1])
-        .sum();
+    let r_foot: f64 =
+        model.mesh.node_sets["footing"].iter().map(|&nid| -res.stages[0].reactions[nid][1]).sum();
     // Half-footing width = 1.0 m, so average bearing pressure q_avg = r_foot / 1.0.
     assert!(
         r_foot > 45.0 && r_foot < 65.0,
@@ -540,12 +521,7 @@ fn test_p1_prandtl_footing_and_p3_kirsch_and_seepage_face() {
         1,
         false,
         None,
-        vec![
-            Some("bottom".into()),
-            Some("right".into()),
-            Some("top".into()),
-            Some("left".into()),
-        ],
+        vec![Some("bottom".into()), Some("right".into()), Some("top".into()), Some("left".into())],
     );
     kdom.add_polygon(circle(0.0, 0.0, 2.0, 32), 2, false, Some("hole".into()), Vec::new());
     let kmesh = unstructured_mesh(&kdom, 1.8, ElemType::T6).unwrap();
@@ -594,16 +570,14 @@ fn test_p1_prandtl_footing_and_p3_kirsch_and_seepage_face() {
     let mut smats = BTreeMap::new();
     smats.insert(
         "dam".into(),
-        MaterialSpec::elastic("dam", 2e4, 0.3, 18.0).with_hydraulics([1e-5, 1e-5], [1.0, 2.0, 1e-4]),
+        MaterialSpec::elastic("dam", 2e4, 0.3, 18.0)
+            .with_hydraulics([1e-5, 1e-5], [1.0, 2.0, 1e-4]),
     );
     let mut srm = BTreeMap::new();
     srm.insert(1, "dam".into());
     let mut sst = Stage::new("seep_face");
     sst.water = WaterCondition::seepage(
-        vec![HeadBC {
-            node_set: "left".into(),
-            head: 9.0,
-        }],
+        vec![HeadBC { node_set: "left".into(), head: 9.0 }],
         Vec::new(),
         vec!["right".into()],
     )
@@ -687,12 +661,7 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
         1,
         false,
         None,
-        vec![
-            Some("bottom".into()),
-            Some("right".into()),
-            Some("top".into()),
-            Some("left".into()),
-        ],
+        vec![Some("bottom".into()), Some("right".into()), Some("top".into()), Some("left".into())],
     );
     // Vertical sheet-pile wall from top ground surface (8, 12) down to buried toe (8, 3).
     dom.add_line(vec![[8.0, 12.0], [8.0, 3.0]], "wall");
@@ -704,10 +673,7 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
     for (idx, e) in wall_edges.iter().enumerate() {
         let y0 = mesh.coords[e[0]][1];
         let y1 = mesh.coords[e[1]][1];
-        assert!(
-            y0 > y1,
-            "wall edge {idx} oriented upward: y0={y0}, y1={y1}"
-        );
+        assert!(y0 > y1, "wall edge {idx} oriented upward: y0={y0}, y1={y1}");
         if idx > 0 {
             assert_eq!(
                 wall_edges[idx - 1][1],
@@ -724,23 +690,13 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
     let mesh = insert_interface(&mesh, "wall", "wall_ifR", InterfaceSide::Right).unwrap();
 
     for (tag, is_left) in [("wall_ifL", true), ("wall_ifR", false)] {
-        let blk = mesh
-            .blocks
-            .iter()
-            .find(|b| b.tag.as_deref() == Some(tag))
-            .unwrap();
+        let blk = mesh.blocks.iter().find(|b| b.tag.as_deref() == Some(tag)).unwrap();
         let first_el = blk.elem(0); // top of wall at y = 12
         let last_el = blk.elem(blk.ne() - 1); // buried toe at y = 3
-        let (top_f1, top_f2) = if is_left {
-            (first_el[0], first_el[3])
-        } else {
-            (first_el[1], first_el[4])
-        };
-        let (toe_f1, toe_f2) = if is_left {
-            (last_el[1], last_el[4])
-        } else {
-            (last_el[0], last_el[3])
-        };
+        let (top_f1, top_f2) =
+            if is_left { (first_el[0], first_el[3]) } else { (first_el[1], first_el[4]) };
+        let (toe_f1, toe_f2) =
+            if is_left { (last_el[1], last_el[4]) } else { (last_el[0], last_el[3]) };
         assert_ne!(top_f1, top_f2, "{tag}: top exterior node should split");
         assert_eq!(
             toe_f1, toe_f2,
@@ -777,6 +733,9 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
             initial_capacity_percent: 100.0,
             section: None,
             permeable: false,
+            yields_at: None,
+            offset: 0.0,
+            layer_of: None,
         },
     );
     let mut interfaces = BTreeMap::new();
@@ -792,14 +751,8 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
 
     let seep_bc = WaterCondition::seepage(
         vec![
-            HeadBC {
-                node_set: "left".into(),
-                head: 10.0,
-            },
-            HeadBC {
-                node_set: "right".into(),
-                head: 6.0,
-            },
+            HeadBC { node_set: "left".into(), head: 10.0 },
+            HeadBC { node_set: "right".into(), head: 6.0 },
         ],
         Vec::new(),
         Vec::new(),
@@ -811,8 +764,7 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
 
     let mut st2 = Stage::new("wall_installed");
     st2.water = seep_bc;
-    st2.active_structures =
-        BTreeSet::from(["wall".into(), "wall_ifL".into(), "wall_ifR".into()]);
+    st2.active_structures = BTreeSet::from(["wall".into(), "wall_ifL".into(), "wall_ifR".into()]);
 
     let model = Model {
         analysis: Analysis::PlaneStrain,
@@ -839,26 +791,13 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
 
     // Check head jump between Left soil (`wall_ifL` face2) and Right soil (`wall_ifR` face2)
     // across upper wall face (`y = 12`): ~0 in Stage 1, > 0.5 m in Stage 2!
-    let if_l = model
-        .mesh
-        .blocks
-        .iter()
-        .find(|b| b.tag.as_deref() == Some("wall_ifL"))
-        .unwrap();
-    let if_r = model
-        .mesh
-        .blocks
-        .iter()
-        .find(|b| b.tag.as_deref() == Some("wall_ifR"))
-        .unwrap();
+    let if_l = model.mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("wall_ifL")).unwrap();
+    let if_r = model.mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("wall_ifR")).unwrap();
     let n_soil_left = if_l.elem(0)[3];
     let n_soil_right = if_r.elem(0)[4]; // reversed (b -> a) on Right puts top node at index 4!
     let jump_s1 = (h1[n_soil_left] - h1[n_soil_right]).abs();
     let jump_s2 = (h2[n_soil_left] - h2[n_soil_right]).abs();
-    assert!(
-        jump_s1 < 1e-10,
-        "inactive interface blocked seepage in Stage 1: jump={jump_s1}"
-    );
+    assert!(jump_s1 < 1e-10, "inactive interface blocked seepage in Stage 1: jump={jump_s1}");
     assert!(
         jump_s2 > 0.5,
         "active sheet-pile interface failed to create hydraulic cutoff in Stage 2: jump={jump_s2}"
@@ -871,9 +810,8 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
     use tensolyth_model::{Displacement, InterfaceLaw, InterfaceSpec};
 
     let mut mesh = rectangle(4.0, 4.0, 4, 4, ElemType::T3).unwrap();
-    let mid_nodes: Vec<usize> = (0..mesh.nn())
-        .filter(|&i| (mesh.coords[i][1] - 2.0).abs() < 1e-9)
-        .collect();
+    let mid_nodes: Vec<usize> =
+        (0..mesh.nn()).filter(|&i| (mesh.coords[i][1] - 2.0).abs() < 1e-9).collect();
     let mut seam_edges = Vec::new();
     for w in mid_nodes.windows(2) {
         seam_edges.push(vec![w[0], w[1]]);
@@ -882,10 +820,7 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
     let mesh = insert_interface(&mesh, "seam", "joint", InterfaceSide::Left).unwrap();
 
     let mut materials = BTreeMap::new();
-    materials.insert(
-        "rock".into(),
-        MaterialSpec::elastic("rock", 2e5, 0.25, 0.0),
-    );
+    materials.insert("rock".into(), MaterialSpec::elastic("rock", 2e5, 0.25, 0.0));
     let mut region_material = BTreeMap::new();
     region_material.insert(1, "rock".into());
 
@@ -903,6 +838,9 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
             impermeable: false,
+            jrc: 0.0,
+            jcs: 0.0,
+            reduction: 1.0,
         },
     );
 
@@ -979,8 +917,7 @@ fn test_within_stage_incremental_plasticity_and_structural_unloading() {
     let mut materials = BTreeMap::new();
     materials.insert(
         "clay".into(),
-        MaterialSpec::mohr_coulomb("clay", 2e4, 0.3, 20.0, 20.0, 0.0, 0.0)
-            .with_rankine_apex(true),
+        MaterialSpec::mohr_coulomb("clay", 2e4, 0.3, 20.0, 20.0, 0.0, 0.0).with_rankine_apex(true),
     );
     let mut region_material = BTreeMap::new();
     region_material.insert(1, "clay".into());
@@ -995,26 +932,19 @@ fn test_within_stage_incremental_plasticity_and_structural_unloading() {
             pretension: 0.0,
             spacing_out_of_plane: 1.0,
             bond: None,
+            tension_only: false,
         },
     );
 
     // Stage 1: Stretch beyond bolt yield (+0.01 m => trial 5e4/2 * 0.01 = 250 > 40 kN) across 5 substeps.
     let mut st1 = Stage::new("stretch_yield");
     st1.active_structures = BTreeSet::from(["bolt".into()]);
-    st1.displacements.push(Displacement {
-        node_set: "top".into(),
-        ux: None,
-        uy: Some(0.01),
-    });
+    st1.displacements.push(Displacement { node_set: "top".into(), ux: None, uy: Some(0.01) });
 
     // Stage 2: Partial unload (+0.009 m => delta = -0.001 => delta_N = -25 kN => N = 40 - 25 = 15 kN!).
     let mut st2 = Stage::new("partial_unload");
     st2.active_structures = BTreeSet::from(["bolt".into()]);
-    st2.displacements.push(Displacement {
-        node_set: "top".into(),
-        ux: None,
-        uy: Some(0.009),
-    });
+    st2.displacements.push(Displacement { node_set: "top".into(), ux: None, uy: Some(0.009) });
 
     let mut settings = SolverSettings::default();
     settings.dlam0 = 0.2;
@@ -1057,14 +987,10 @@ fn test_hoek_brown_srf_scaling_multilayer_k0_and_high_gauss_spr() {
     use tensolyth_model::{ConstitutiveParams, GaussOrder, WaterCondition};
 
     // 1. Hoek-Brown SRF scaling: at s3' = 2000 kPa, reducing by F = 2.0 must halve `(s1' - s3')`!
-    let hb_orig =
-        MaterialSpec::hoek_brown("rock", 1e6, 0.25, 30_000.0, 55.0, 12.0, 0.0, 5.0, 25.0);
+    let hb_orig = MaterialSpec::hoek_brown("rock", 1e6, 0.25, 30_000.0, 55.0, 12.0, 0.0, 5.0, 25.0);
     let hb_red = hb_orig.with_strength_factor(2.0);
     let peak_diff = |spec: &MaterialSpec, s3_comp: f64| -> f64 {
-        if let ConstitutiveParams::HoekBrown {
-            sigci, gsi, mi, d, ..
-        } = spec.params
-        {
+        if let ConstitutiveParams::HoekBrown { sigci, gsi, mi, d, .. } = spec.params {
             let (mb, s, a) = hb_parameters(gsi, mi, d);
             sigci * (mb * s3_comp / sigci + s).powf(a)
         } else {
@@ -1100,6 +1026,7 @@ fn test_hoek_brown_srf_scaling_multilayer_k0_and_high_gauss_spr() {
         edge_set: "top".into(),
         qn: 100.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     }));
     // Submerged water table at top of block (y = 6.0): UndrainedC is total stress so syy must equal -100 kPa!
     st.water = WaterCondition::piezo(vec![[0.0, 6.0], [4.0, 6.0]]).unwrap();
@@ -1128,11 +1055,7 @@ fn test_hoek_brown_srf_scaling_multilayer_k0_and_high_gauss_spr() {
     let res = run_model(&model).unwrap();
     let sigs = spr_stress(&model.mesh, &res.stages[0]);
     for s in &sigs {
-        assert!(
-            (s[1] + 100.0).abs() < 1e-3,
-            "High-Gauss SPR / UndrainedC syy={} != -100.0",
-            s[1]
-        );
+        assert!((s[1] + 100.0).abs() < 1e-3, "High-Gauss SPR / UndrainedC syy={} != -100.0", s[1]);
     }
 }
 
@@ -1147,14 +1070,7 @@ fn test_cad_custom_slope_auto_edges_pile_wiring_and_tlproj_bundle_roundtrip() {
     drawing.add_polygon(
         "slope_1",
         1,
-        vec![
-            [0.0, 0.0],
-            [30.0, 0.0],
-            [30.0, 12.0],
-            [20.0, 12.0],
-            [8.0, 5.0],
-            [0.0, 5.0],
-        ],
+        vec![[0.0, 0.0], [30.0, 0.0], [30.0, 12.0], [20.0, 12.0], [8.0, 5.0], [0.0, 5.0]],
         false,
     );
     // Embedded stabilizing pile + bolt inside custom slope.
@@ -1176,6 +1092,7 @@ fn test_cad_custom_slope_auto_edges_pile_wiring_and_tlproj_bundle_roundtrip() {
         edge_set: "slope_1_edge_3".into(),
         qn: 50.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     })];
     // `transfer_model` + `populate_missing_structure_specs` must auto-wire pile_1, pile_1_ifL/R, and pat_bolt_1!
     assert!(transferred.liners.contains_key("pile_1"));
@@ -1219,10 +1136,7 @@ fn test_split_line_layers_settlement_and_pile_toe_on_layer_line() {
     base = transfer_model(&base, drawing.remesh(ElemType::T6, Some(&base.mesh)).unwrap());
 
     drawing.add_line("layer", vec![[0.0, 4.0], [20.0, 4.0]], CadLineKind::Split);
-    let mut model = transfer_model(
-        &base,
-        drawing.remesh(ElemType::T6, Some(&base.mesh)).unwrap(),
-    );
+    let mut model = transfer_model(&base, drawing.remesh(ElemType::T6, Some(&base.mesh)).unwrap());
     assert_eq!(model.mesh.regions(), [1, 1001]);
     assert_eq!(model.region_material[&1001], model.region_material[&1]);
 
@@ -1237,6 +1151,7 @@ fn test_split_line_layers_settlement_and_pile_toe_on_layer_line() {
         edge_set: "top".into(),
         qn: 100.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     }));
     let res = run_model(&model).unwrap();
     let e_oed = |e: f64, nu: f64| e * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
@@ -1249,12 +1164,8 @@ fn test_split_line_layers_settlement_and_pile_toe_on_layer_line() {
     // 2. A pile toe resting on the layer line stays welded; the soil below it is continuous.
     drawing.add_line("pile", vec![[8.0, 10.0], [8.0, 4.0]], CadLineKind::Pile);
     let mesh = drawing.remesh(ElemType::T6, Some(&model.mesh)).unwrap();
-    let at = |x: f64, y: f64| {
-        mesh.coords
-            .iter()
-            .filter(|c| (c[0] - x).hypot(c[1] - y) < 1e-6)
-            .count()
-    };
+    let at =
+        |x: f64, y: f64| mesh.coords.iter().filter(|c| (c[0] - x).hypot(c[1] - y) < 1e-6).count();
     assert_eq!(at(8.0, 4.0), 1, "toe node must not be duplicated");
     assert_eq!(at(8.0, 10.0), 3, "wall head splits into wall, left, and right nodes");
 }
@@ -1268,11 +1179,9 @@ fn test_cad_pit_polygon_does_not_restrain_the_ground() {
     drawing.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 10.0);
     drawing.add_rectangle("pit", 2, 6.0, 6.0, 6.0, 4.0);
     let base = tensolyth_examples::surcharge_elastic().unwrap();
-    let mut model = transfer_model(
-        &base,
-        drawing.remesh(ElemType::T6, Some(&base.mesh)).unwrap(),
-    );
-    model.materials = BTreeMap::from([("soil".into(), MaterialSpec::elastic("soil", 1e4, 0.3, 0.0))]);
+    let mut model = transfer_model(&base, drawing.remesh(ElemType::T6, Some(&base.mesh)).unwrap());
+    model.materials =
+        BTreeMap::from([("soil".into(), MaterialSpec::elastic("soil", 1e4, 0.3, 0.0))]);
     model.region_material = BTreeMap::from([(1, "soil".into()), (2, "soil".into())]);
     model.initial = InitialStress::none();
     model.stages = vec![Stage::new("load")];
@@ -1280,6 +1189,7 @@ fn test_cad_pit_polygon_does_not_restrain_the_ground() {
         edge_set: "top".into(),
         qn: 100.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     }));
     let res = run_model(&model).unwrap();
     let e_oed = 1e4 * 0.7 / (1.3 * 0.4);

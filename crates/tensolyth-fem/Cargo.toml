@@ -20,3 +20,6 @@ tensolyth-io = { workspace = true }
 tensolyth-cad = { workspace = true }
 tensolyth-examples = { workspace = true }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

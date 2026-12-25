@@ -9,3 +9,9 @@ description = "TensoLyth L1 immutable model, mesh, material, boundary, and stage
 [dependencies]
 tensolyth-core = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

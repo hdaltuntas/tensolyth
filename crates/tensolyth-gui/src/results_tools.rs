@@ -8,18 +8,18 @@
 //! - Mesh Quality preflight diagnostic window
 
 use crate::result_layers::{show_bolt_chart, show_interface_chart, Layers};
-use crate::stage_canvas::{paint_loads, MeshOutlines};
+use crate::stage_canvas::{paint_loads, paint_springs, MeshOutlines};
 use crate::PostCache;
 use egui::Color32;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use tensolyth_core::{ElemType, Stress4};
 use tensolyth_fem::{SolveResult, StageResult, TimePoint};
 use tensolyth_mesh::{mesh_quality, MeshQuality};
-use tensolyth_model::Model;
+use tensolyth_model::{Fixity, Model, Roller};
 use tensolyth_post::{
     beam_force_profile, bolt_profiles, compute_contact_resultants, extract_contact_history,
-    extract_contact_results, gravity_equilibrium_budget, interface_profiles, principal_stresses, spr_stress,
-    EquilibriumBudget, ScalarField, StressSign,
+    extract_contact_results, gravity_equilibrium_budget, interface_profiles, principal_stresses,
+    spr_stress, EquilibriumBudget, ScalarField, StressSign,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,9 @@ pub struct ResultsWindows {
     pub show_interpret: bool,
     pub show_mesh_quality: bool,
     pub show_balance_audit: bool,
+    pub show_motion: bool,
+    /// Watched point and which of its values is plotted.
+    pub motion: (String, usize),
 
     pub diagram_kind: DiagramKind,
     pub diagram_scale: f32,
@@ -98,6 +101,8 @@ impl Default for ResultsWindows {
             show_interpret: false,
             show_mesh_quality: false,
             show_balance_audit: false,
+            show_motion: false,
+            motion: (String::new(), 0),
             diagram_kind: DiagramKind::MomentM,
             diagram_scale: 0.01,
             show_principal_arrows: false,
@@ -331,8 +336,18 @@ pub fn show_query_window(
                         rw.query_pick = if on { mode } else { QueryPick::Off };
                     }
                 };
-                pick(ui, QueryPick::Line, "Pick Line", "Click the corners; double-click or Enter ends the line");
-                pick(ui, QueryPick::Outline, "Pick Excavation", "Click near an excavation or tunnel to follow its outline");
+                pick(
+                    ui,
+                    QueryPick::Line,
+                    "Pick Line",
+                    "Click the corners; double-click or Enter ends the line",
+                );
+                pick(
+                    ui,
+                    QueryPick::Outline,
+                    "Pick Excavation",
+                    "Click near an excavation or tunnel to follow its outline",
+                );
                 ui.checkbox(&mut rw.query_all_stages, "Overlay all stages");
             });
             egui::CollapsingHeader::new(format!("Corners ({})", rw.query.len())).show(ui, |ui| {
@@ -371,7 +386,8 @@ pub fn show_query_window(
                 if let (Some(k), Some(path)) = (shown, dialog.save_file()) {
                     let mut profile = profiles[k].clone();
                     profile.values.iter_mut().for_each(|v| *v *= factor);
-                    if let Err(e) = tensolyth_io::export_query_profile_csv(&path, &profile, &label) {
+                    if let Err(e) = tensolyth_io::export_query_profile_csv(&path, &profile, &label)
+                    {
                         rw.query_error = e.to_string();
                     } else {
                         rw.query_error.clear();
@@ -422,7 +438,7 @@ pub fn show_structures_window(
                 ui.label("No solved results.");
                 return;
             };
-            if st.beams.is_empty() && st.bars.is_empty() {
+            if st.beams.is_empty() && st.bars.is_empty() && st.springs.is_empty() {
                 ui.label("No active structural elements in this stage.");
                 return;
             }
@@ -445,9 +461,83 @@ pub fn show_structures_window(
                         });
                 }
             }
+            for (tag, ends) in &st.beam_plastic {
+                let largest = ends.iter().flatten().map(|r| r.abs()).fold(0.0, f64::max);
+                if largest > 0.0 {
+                    let text = format!(
+                        "'{tag}' yields: largest hinge rotation {:.2} mrad",
+                        1000.0 * largest
+                    );
+                    ui.colored_label(Color32::LIGHT_RED, text);
+                }
+            }
+            for (name, [fx, fy]) in &st.springs {
+                ui.label(format!("Spring '{name}' on the model: Fx = {fx:.1}, Fy = {fy:.1} kN/m"));
+            }
             show_bolt_chart(ui, &mut rw.layers, &bolt_profiles(m, st));
         });
     rw.show_structures = open;
+}
+
+/// Motion of the watched points in a dynamic stage.
+pub fn show_motion_window(
+    ctx: &egui::Context,
+    rw: &mut ResultsWindows,
+    stage: Option<&StageResult>,
+) {
+    const VALUES: [&str; 6] =
+        ["ux [m]", "uy [m]", "vx [m/s]", "vy [m/s]", "ax [m/s2]", "ay [m/s2]"];
+    if !rw.show_motion {
+        return;
+    }
+    let mut open = rw.show_motion;
+    egui::Window::new("Motion of a Dynamic Stage")
+        .open(&mut open)
+        .default_size([520.0, 300.0])
+        .show(ctx, |ui| {
+            let Some(motion) = stage.and_then(|s| s.dynamic.as_ref()) else {
+                ui.label("The selected stage has no solved shaking.");
+                return;
+            };
+            let peak = motion.peak_acceleration.iter().copied().fold(0.0, f64::max);
+            ui.label(format!("Largest acceleration in the model: {peak:.2} m/s2"));
+            let (picked, k) = &mut rw.motion;
+            if !motion.points.contains_key(picked) {
+                let Some(first) = motion.points.keys().next() else {
+                    ui.label("Add watched points to the stage to see how they move.");
+                    return;
+                };
+                picked.clone_from(first);
+            }
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("watched").selected_text(picked.as_str()).show_ui(
+                    ui,
+                    |ui| {
+                        for name in motion.points.keys() {
+                            ui.selectable_value(picked, name.clone(), name);
+                        }
+                    },
+                );
+                for (i, name) in VALUES.iter().enumerate() {
+                    ui.selectable_value(k, i, *name);
+                }
+            });
+            Plot::new("motion")
+                .x_axis_label("Time [s]")
+                .y_axis_label(VALUES[*k])
+                .height(220.0)
+                .show(ui, |plot| {
+                    let points: PlotPoints = motion
+                        .time
+                        .iter()
+                        .zip(&motion.points[picked])
+                        .map(|(&t, m)| [t, m[*k]])
+                        .collect();
+                    plot.line(Line::new(points).name(VALUES[*k]));
+                });
+            ui.weak("Accelerations are absolute, displacements relative to a rigid base.");
+        });
+    rw.show_motion = open;
 }
 
 /// Contact Point Results, Resultants, and Stage History Inspector.
@@ -626,10 +716,7 @@ pub fn show_interpret_window(
                 return;
             }
             ui.horizontal(|ui| {
-                if ui
-                    .button(if rw.interpret_playing { "Pause" } else { "Play Stages" })
-                    .clicked()
-                {
+                if ui.button(if rw.interpret_playing { "Pause" } else { "Play Stages" }).clicked() {
                     rw.interpret_playing = !rw.interpret_playing;
                 }
                 if ui.button("Prev").clicked() && *selected_stage > 0 {
@@ -710,29 +797,29 @@ pub fn show_mesh_quality_window(
         return;
     }
     let mut open = rw.show_mesh_quality;
-    egui::Window::new("Mesh Quality Diagnostics")
-        .open(&mut open)
-        .show(ctx, |ui| {
-            if let Some(m) = model {
-                let fallback_q;
-                let q = match cached_quality {
-                    Some(cq) => cq,
-                    None => {
-                        fallback_q = mesh_quality(&m.mesh);
-                        &fallback_q
-                    }
-                };
-                ui.monospace(format!("Nodes:              {}", q.num_nodes));
-                ui.monospace(format!("Continuum Elements: {}", q.num_continuum_elements));
-                ui.monospace(format!("Min Angle:          {:.2} deg", q.min_angle_deg));
-                ui.monospace(format!("Max Angle:          {:.2} deg", q.max_angle_deg));
-                ui.monospace(format!("Min Area:           {:.4e} m2", q.min_area));
-                ui.monospace(format!("Max Aspect Ratio:   {:.2}", q.max_aspect_ratio));
-                ui.monospace(format!("Invalid Elements:   {}", q.invalid_elements));
-            } else {
-                ui.label("No active mesh.");
-            }
-        });
+    egui::Window::new("Mesh Quality Diagnostics").open(&mut open).show(ctx, |ui| {
+        if let Some(m) = model {
+            let fallback_q;
+            let q = match cached_quality {
+                Some(cq) => cq,
+                None => {
+                    fallback_q = mesh_quality(&m.mesh);
+                    &fallback_q
+                }
+            };
+            ui.monospace(format!("Nodes:              {}", q.num_nodes));
+            ui.monospace(format!("Continuum Elements: {}", q.num_continuum_elements));
+            ui.monospace(format!("Min Angle:          {:.2} deg", q.min_angle_deg));
+            ui.monospace(format!("Max Angle:          {:.2} deg", q.max_angle_deg));
+            ui.monospace(format!("Min Area:           {:.4e} m2", q.min_area));
+            ui.monospace(format!("Max Aspect Ratio:   {:.2}", q.max_aspect_ratio));
+            ui.monospace(format!("Min Jacobian Ratio: {:.2}", q.min_jacobian_ratio))
+                .on_hover_text("Least over greatest Jacobian in an element; 1 is undistorted");
+            ui.monospace(format!("Invalid Elements:   {}", q.invalid_elements));
+        } else {
+            ui.label("No active mesh.");
+        }
+    });
     rw.show_mesh_quality = open;
 }
 
@@ -762,7 +849,11 @@ pub fn paint_bcs_and_loads(
 
     let stage_cfg = model.stages.get(stage_idx);
     let fix_col = Color32::from_rgb(130, 210, 255);
-    for fx in &model.fixities {
+    let supports: Vec<&Fixity> = match stage_cfg {
+        Some(stage) => model.supports(stage).collect(),
+        None => model.fixities.iter().collect(),
+    };
+    for fx in supports {
         if let Some(nodes) = model.mesh.node_sets.get(&fx.node_set) {
             let stride = (nodes.len() / 24).max(1);
             for &nid in nodes.iter().step_by(stride) {
@@ -770,12 +861,27 @@ pub fn paint_bcs_and_loads(
                     continue;
                 }
                 let p = world_to_screen(deformed_coord(nid));
-                if fx.ux && fx.uy {
-                    let tri = vec![
-                        p,
-                        p + egui::vec2(-5.0, 8.0),
-                        p + egui::vec2(5.0, 8.0),
-                    ];
+                if let Some(roller) = fx.roller {
+                    // A roller below a bar across the held direction, or a square for a surface.
+                    let stroke = egui::Stroke::new(1.2_f32, fix_col);
+                    match roller {
+                        Roller::Along(angle) => {
+                            let (sin, cos) = (angle.to_radians() as f32).sin_cos();
+                            let held = egui::vec2(cos, -sin);
+                            painter.circle_stroke(p - 5.0 * held, 3.5_f32, stroke);
+                            let bar = p - 9.5 * held;
+                            painter.line_segment(
+                                [bar - 5.0 * held.rot90(), bar + 5.0 * held.rot90()],
+                                stroke,
+                            );
+                        }
+                        Roller::Normal => {
+                            let square = egui::Rect::from_center_size(p, egui::vec2(7.0, 7.0));
+                            painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
+                        }
+                    }
+                } else if fx.ux && fx.uy {
+                    let tri = vec![p, p + egui::vec2(-5.0, 8.0), p + egui::vec2(5.0, 8.0)];
                     painter.add(egui::Shape::closed_line(tri, egui::Stroke::new(1.2_f32, fix_col)));
                 } else if fx.ux {
                     painter.circle_stroke(
@@ -795,9 +901,9 @@ pub fn paint_bcs_and_loads(
     }
 
     if let Some(stage) = stage_cfg {
-        paint_loads(painter, model, outlines, stage, |n| {
-            world_to_screen(deformed_coord(n))
-        });
+        let node_pos = |n| world_to_screen(deformed_coord(n));
+        paint_loads(painter, model, outlines, stage, node_pos);
+        paint_springs(painter, model, outlines, stage, node_pos);
     }
 }
 
@@ -904,11 +1010,7 @@ pub fn show_balance_audit_window(
                         b.total_weight,
                         b.vertical_imbalance,
                         b.relative_imbalance,
-                        if b.has_prior_pretension_or_curing {
-                            " [pretension/curing]"
-                        } else {
-                            ""
-                        }
+                        if b.has_prior_pretension_or_curing { " [pretension/curing]" } else { "" }
                     ));
                 }
             }

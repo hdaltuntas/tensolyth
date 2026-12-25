@@ -122,7 +122,12 @@ pub struct History {
 
 impl History {
     /// Start with nothing to undo, as after opening a project.
-    pub fn new(drawing: &Drawing, model: Option<&Model>, outdated: bool, from_drawing: bool) -> Self {
+    pub fn new(
+        drawing: &Drawing,
+        model: Option<&Model>,
+        outdated: bool,
+        from_drawing: bool,
+    ) -> Self {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
@@ -154,13 +159,18 @@ impl History {
         if same_model && self.current.drawing == *drawing {
             return;
         }
-        let mesh = self.current.model.as_ref().map(|(_, mesh)| mesh.clone());
         self.latest += 1;
         let next = Snapshot {
             revision: self.latest,
             drawing: drawing.clone(),
             model: model.map(|m| {
-                let mesh = mesh.unwrap_or_else(|| Rc::new(m.mesh.clone()));
+                // Layers of liners come and go without a new mesh.
+                let tags = |mesh: &Mesh| -> Vec<Option<String>> {
+                    mesh.blocks.iter().map(|b| b.tag.clone()).collect()
+                };
+                let old = self.current.model.as_ref().map(|(_, mesh)| mesh);
+                let same = old.filter(|old| tags(old.as_ref()) == tags(&m.mesh)).cloned();
+                let mesh = same.unwrap_or_else(|| Rc::new(m.mesh.clone()));
                 (Setup::of(m), mesh)
             }),
             mesh_outdated: outdated,
@@ -196,8 +206,7 @@ impl History {
 
     pub fn undo(&mut self) -> Option<Document> {
         let previous = self.undo.pop()?;
-        self.redo
-            .push(std::mem::replace(&mut self.current, previous));
+        self.redo.push(std::mem::replace(&mut self.current, previous));
         Some(self.current.document())
     }
 
@@ -269,6 +278,19 @@ mod tests {
 
         assert_eq!(h.undo().unwrap().model, original);
         assert!(!h.can_undo(), "meshing alone is not a step");
+        assert_eq!(h.redo().unwrap().model, doc.model);
+    }
+
+    #[test]
+    fn undo_takes_the_elements_of_a_layer_away() {
+        let (mut h, mut doc) = start();
+        let model = tensolyth_examples::lined_tunnel().unwrap();
+        h.meshed(&doc.drawing, &model);
+        doc.model = Some(model.clone());
+        let tag = model.liners.keys().next().unwrap();
+        crate::conditions::add_layer(doc.model.as_mut().unwrap(), tag).unwrap();
+        track(&mut h, &doc);
+        assert_eq!(h.undo().unwrap().model, Some(model));
         assert_eq!(h.redo().unwrap().model, doc.model);
     }
 

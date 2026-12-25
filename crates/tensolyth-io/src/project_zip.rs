@@ -1,6 +1,7 @@
 //! Project JSON and `.tlproj` ZIP archive I/O (including parametric CAD `Drawing`, `Model`,
 //! `SolveResult`, `SrfResult`, schema manifest, and result-dimension consistency checks).
 
+use crate::result_blocks::{decode, encode, without_arrays};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -8,7 +9,6 @@ use std::io::{Read, Write};
 use std::path::Path;
 use tensolyth_cad::Drawing;
 use tensolyth_core::{Result, TensoLythError};
-use crate::result_blocks::{decode, encode, without_arrays};
 use tensolyth_fem::{SolveResult, SrfResult};
 use tensolyth_model::Model;
 use zip::write::SimpleFileOptions;
@@ -100,8 +100,8 @@ pub fn save_model_json(path: &Path, model: &Model) -> Result<()> {
 
 /// Load and validate a `Model` from JSON.
 pub fn load_model_json(path: &Path) -> Result<Model> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| TensoLythError::Io(format!("read failed: {e}")))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| TensoLythError::Io(format!("read failed: {e}")))?;
     let model: Model = serde_json::from_str(&text)
         .map_err(|e| TensoLythError::Io(format!("JSON parse failed: {e}")))?;
     model.validate()?;
@@ -168,8 +168,7 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
             }
         }
 
-        zip.finish()
-            .map_err(|e| TensoLythError::Io(format!("zip finish: {e}")))?;
+        zip.finish().map_err(|e| TensoLythError::Io(format!("zip finish: {e}")))?;
         Ok(())
     })();
 
@@ -198,9 +197,8 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
 
     let mut seen = HashSet::new();
     for i in 0..archive.len() {
-        let f = archive
-            .by_index(i)
-            .map_err(|e| TensoLythError::Io(format!("zip entry error: {e}")))?;
+        let f =
+            archive.by_index(i).map_err(|e| TensoLythError::Io(format!("zip entry error: {e}")))?;
         if !seen.insert(f.name().to_string()) {
             return Err(TensoLythError::Io(format!(
                 "duplicate zip member '{}' in project archive",
@@ -291,4 +289,62 @@ pub fn load_project(path: &Path) -> Result<(Model, Option<SolveResult>)> {
         .model
         .ok_or_else(|| TensoLythError::Io("missing model.json in project archive".into()))?;
     Ok((model, bundle.result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(name: &str, members: &[(&str, &str)]) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("tlproj_{}_{name}.tlproj", std::process::id()));
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        for (name, text) in members {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    fn load(name: &str, members: &[(&str, &str)]) -> Result<ProjectBundle> {
+        let path = write(name, members);
+        let bundle = load_project_bundle(&path);
+        fs::remove_file(path).unwrap();
+        bundle
+    }
+
+    const DRAWING: &str = r#"{"regions": [], "lines": [], "bolts": [], "refinement_zones": [],
+        "material_assignments": {}, "disturbance_regions": [], "mesh_size": 1.5}"#;
+
+    #[test]
+    fn files_of_every_version_open() {
+        // The first files had no manifest, and drawings lacked everything added since.
+        let old = load("old", &[("drawing.json", DRAWING)]).unwrap();
+        let drawing = old.drawing.unwrap();
+        assert_eq!(drawing.mesh_size, 1.5);
+        assert_eq!((drawing.radial_layers, drawing.straight_arcs), (0, false));
+        assert!(!old.mesh_outdated);
+
+        let manifest = |version: u32| {
+            format!(r#"{{"app": "TensoLyth", "schema_version": {version}, "mesh_outdated": true}}"#)
+        };
+        let known = manifest(TLPROJ_SCHEMA_VERSION);
+        let members = [("manifest.json", &known[..]), ("drawing.json", DRAWING)];
+        assert!(load("known", &members).unwrap().mesh_outdated);
+        let newer = manifest(TLPROJ_SCHEMA_VERSION + 1);
+        let members = [("manifest.json", &newer[..]), ("drawing.json", DRAWING)];
+        let error = load("newer", &members).unwrap_err().to_string();
+        assert!(error.contains("newer version"), "{error}");
+    }
+
+    #[test]
+    fn damaged_and_empty_projects_are_refused() {
+        let error = load("damaged", &[("drawing.json", "{")]).unwrap_err().to_string();
+        assert!(error.contains("drawing.json"), "{error}");
+        let path = std::env::temp_dir().join("tlproj_never_written.tlproj");
+        assert!(save_project_bundle(&path, &ProjectBundle::default()).is_err());
+        assert!(!path.exists());
+        assert!(load_project_bundle(&path).is_err());
+    }
 }

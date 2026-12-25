@@ -1,18 +1,28 @@
 //! Constitutive models (L3): Elastic, Mohr-Coulomb, Drucker-Prager, Von Mises,
-//! Generalized Hoek-Brown (2002), Modified Cam-Clay (Borja-Lee), and adaptive substepping.
+//! Generalized Hoek-Brown (2002), Modified Cam-Clay (Borja-Lee), Hardening Soil, Soft Soil (Creep),
+//! residual strengths, layered rock, joint sets, and adaptive substepping.
 
 pub mod drucker_prager;
 pub mod elastic;
+pub mod hardening_soil;
 pub mod hoek_brown;
+pub mod jointed;
 pub mod mcc;
 pub mod mohr_coulomb;
+pub mod soft_soil;
+pub mod softening;
 pub mod substep;
+mod surfaces;
 
 pub use drucker_prager::DruckerPrager;
-pub use elastic::LinearElastic;
+pub use elastic::{LayeredElastic, LinearElastic};
+pub use hardening_soil::HardeningSoil;
 pub use hoek_brown::HoekBrown;
+pub use jointed::JointedRock;
 pub use mcc::ModifiedCamClay;
 pub use mohr_coulomb::MohrCoulomb;
+pub use soft_soil::SoftSoil;
+pub use softening::Softening;
 
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4};
 use tensolyth_model::{ConstitutiveParams, MaterialSpec};
@@ -42,6 +52,18 @@ pub trait ConstitutiveModel: Send + Sync {
     }
     fn integrate(&self, sig_old: &Stress4, deps: &Strain4, q_old: &[f64])
         -> Result<MaterialOutput>;
+
+    /// Like `integrate`, for a step that takes `days`. It only matters for ground that creeps.
+    fn integrate_over(
+        &self,
+        sig_old: &Stress4,
+        deps: &Strain4,
+        q_old: &[f64],
+        days: f64,
+    ) -> Result<MaterialOutput> {
+        let _ = days;
+        self.integrate(sig_old, deps, q_old)
+    }
 
     /// How many times larger the deviatoric stress could be at the same mean stress before the
     /// ground yields: 1 on the yield surface, at most `MAX_STRENGTH_FACTOR`. `None` without a
@@ -74,80 +96,71 @@ fn mean_and_deviators(sig: &Stress4) -> (f64, f64, f64) {
 }
 
 /// Build a boxed constitutive model from a `MaterialSpec`.
-pub fn build_material(spec: &MaterialSpec, apex_stiffness_ratio: f64) -> Result<Box<dyn ConstitutiveModel>> {
+pub fn build_material(
+    spec: &MaterialSpec,
+    apex_stiffness_ratio: f64,
+) -> Result<Box<dyn ConstitutiveModel>> {
     spec.validate()?;
+    let intact = match spec.residual {
+        Some(residual) => Box::new(Softening::new(&spec.params, residual, apex_stiffness_ratio)?),
+        None => build_intact(spec, apex_stiffness_ratio)?,
+    };
+    Ok(match &spec.joint_sets[..] {
+        [] => intact,
+        sets => Box::new(JointedRock::new(intact, sets)),
+    })
+}
+
+/// The law without residual strength and joints.
+fn build_intact(
+    spec: &MaterialSpec,
+    apex_stiffness_ratio: f64,
+) -> Result<Box<dyn ConstitutiveModel>> {
     match spec.params {
+        ConstitutiveParams::TransverselyIsotropic { e, e_n, nu, nu_n, g_n, angle } => {
+            Ok(Box::new(LayeredElastic::new(e, e_n, nu, nu_n, g_n, angle)?))
+        }
+        ConstitutiveParams::HardeningSoil { .. } => {
+            Ok(Box::new(HardeningSoil::new(&spec.params, spec.reduction)?))
+        }
+        ConstitutiveParams::SoftSoil { .. } => {
+            Ok(Box::new(SoftSoil::new(&spec.params, spec.reduction)?))
+        }
         ConstitutiveParams::Elastic { e, nu } => Ok(Box::new(LinearElastic::new(e, nu)?)),
-        ConstitutiveParams::MohrCoulomb {
-            e,
-            nu,
-            c,
-            phi,
-            psi,
-            sig_t,
-            rankine_at_apex,
-        } => Ok(Box::new(MohrCoulomb::new(
-            e,
-            nu,
-            c,
-            phi,
-            psi,
-            sig_t,
-            rankine_at_apex,
-            apex_stiffness_ratio,
-        )?)),
-        ConstitutiveParams::DruckerPrager {
-            e,
-            nu,
-            c,
-            phi,
-            psi,
-            match_mode,
-            h,
-        } => Ok(Box::new(DruckerPrager::from_mc(
-            e, nu, c, phi, psi, match_mode, h,
-        )?)),
+        ConstitutiveParams::MohrCoulomb { e, nu, c, phi, psi, sig_t, rankine_at_apex } => {
+            Ok(Box::new(MohrCoulomb::new(
+                e,
+                nu,
+                c,
+                phi,
+                psi,
+                sig_t,
+                rankine_at_apex,
+                apex_stiffness_ratio,
+            )?))
+        }
+        ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, match_mode, h } => {
+            Ok(Box::new(DruckerPrager::from_mc(e, nu, c, phi, psi, match_mode, h)?))
+        }
         ConstitutiveParams::VonMises { e, nu, sy, h } => {
             Ok(Box::new(DruckerPrager::von_mises(e, nu, sy, h)?))
         }
-        ConstitutiveParams::HoekBrown {
-            e,
-            nu,
-            sigci,
-            gsi,
-            mi,
-            d,
-            psi,
-        } => Ok(Box::new(HoekBrown::with_apex_ratio(
-            e,
-            nu,
-            sigci,
-            gsi,
-            mi,
-            d,
-            psi,
-            apex_stiffness_ratio,
-        )?)),
-        ConstitutiveParams::ModifiedCamClay {
-            nu,
-            m,
-            lam,
-            kappa,
-            e0,
-            ocr,
-            p_min,
-            p_ref,
-        } => Ok(Box::new(ModifiedCamClay::with_apex_ratio(
-            nu,
-            m,
-            lam,
-            kappa,
-            e0,
-            ocr,
-            p_min,
-            p_ref,
-            apex_stiffness_ratio.max(1e-4),
-        )?)),
+        ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi } => Ok(Box::new(
+            HoekBrown::with_apex_ratio(e, nu, sigci, gsi, mi, d, psi, apex_stiffness_ratio)?,
+        )),
+        ConstitutiveParams::ModifiedCamClay { nu, m, lam, kappa, e0, ocr, p_min, p_ref } => {
+            Ok(Box::new(ModifiedCamClay::with_apex_ratio(
+                nu,
+                m,
+                lam,
+                kappa,
+                e0,
+                ocr,
+                p_min,
+                p_ref,
+                apex_stiffness_ratio.max(1e-4),
+            )?))
+        }
     }
 }
 
@@ -156,12 +169,7 @@ pub fn isotropic_elastic_d(e: f64, nu: f64) -> Tangent4 {
     let g = e / (2.0 * (1.0 + nu));
     let lam = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
     let c11 = lam + 2.0 * g;
-    [
-        [c11, lam, lam, 0.0],
-        [lam, c11, lam, 0.0],
-        [lam, lam, c11, 0.0],
-        [0.0, 0.0, 0.0, g],
-    ]
+    [[c11, lam, lam, 0.0], [lam, c11, lam, 0.0], [lam, lam, c11, 0.0], [0.0, 0.0, 0.0, g]]
 }
 
 /// Isotropic 3x3 principal-space elastic stiffness matrix `D_p`.
@@ -169,11 +177,7 @@ pub fn isotropic_principal_d(e: f64, nu: f64) -> [[f64; 3]; 3] {
     let g = e / (2.0 * (1.0 + nu));
     let lam = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
     let c11 = lam + 2.0 * g;
-    [
-        [c11, lam, lam],
-        [lam, c11, lam],
-        [lam, lam, c11],
-    ]
+    [[c11, lam, lam], [lam, c11, lam], [lam, lam, c11]]
 }
 
 /// Multiply 4x4 matrix by 4-vector.
@@ -277,12 +281,7 @@ pub fn reconstruct_from_principal(
     let s2 = s * s;
     let cs = c * s;
 
-    let sig = [
-        c2 * qa + s2 * qb,
-        s2 * qa + c2 * qb,
-        qz,
-        cs * (qa - qb),
-    ];
+    let sig = [c2 * qa + s2 * qb, s2 * qa + c2 * qb, qz, cs * (qa - qb)];
 
     // Unsort 3x3 tangent into [sa, sb, szz] order.
     let mut cp = [[0.0; 3]; 3];
@@ -295,12 +294,7 @@ pub fn reconstruct_from_principal(
     // Transformation matrix T (4x3) mapping principal [sa, sb, szz] -> Voigt [sxx, syy, szz, txy]:
     // T = [[c^2, s^2, 0], [s^2, c^2, 0], [0, 0, 1], [cs, -cs, 0]]
     // Note: T^T maps engineering strain [exx, eyy, ezz, gxy] -> principal strain [ea, eb, ezz].
-    let t = [
-        [c2, s2, 0.0],
-        [s2, c2, 0.0],
-        [0.0, 0.0, 1.0],
-        [cs, -cs, 0.0],
-    ];
+    let t = [[c2, s2, 0.0], [s2, c2, 0.0], [0.0, 0.0, 1.0], [cs, -cs, 0.0]];
 
     // D_ep = T * Cp * T^T + G_spin * (v * v^T)
     // where v = [-2cs, 2cs, 0, c^2 - s^2]^T / sqrt(2) -> outer product gives shear spin term.

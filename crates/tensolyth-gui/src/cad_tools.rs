@@ -3,9 +3,11 @@
 //! NATM Tunnel Designer, and Composite Lining Designer).
 
 use crate::canvas_edit::{Drag, Selection};
+use crate::network_window::NetworkDesign;
 use tensolyth_cad::{
-    bond_tag, default_bolt_spec, is_simple_polygon, parse_cli_coord, BoltKind, CadLineKind, Drawing,
-    LiningSystem, PlacedTunnel, SnapKind, SnapQuery, TunnelLayout, TunnelSection, TunnelShape,
+    bond_tag, default_bolt_spec, is_simple_polygon, parse_cli_coord, BoltKind, CadLineKind,
+    Drawing, LiningSystem, PlacedTunnel, SnapKind, SnapQuery, TunnelLayout, TunnelSection,
+    TunnelShape,
 };
 use tensolyth_core::Result;
 use tensolyth_model::{BoltSpec, LinerSpec};
@@ -20,6 +22,9 @@ pub struct BoltOptions {
     pub t_yield: f64,
     pub pretension: f64,
     pub spacing: f64,
+    /// Crosses the mesh instead of shaping it.
+    pub across: bool,
+    pub tension_only: bool,
 }
 
 impl Default for BoltOptions {
@@ -33,6 +38,8 @@ impl Default for BoltOptions {
             t_yield: spec.t_yield,
             pretension: spec.pretension,
             spacing: spec.spacing_out_of_plane,
+            across: false,
+            tension_only: false,
         }
     }
 }
@@ -45,6 +52,7 @@ impl BoltOptions {
             t_yield: self.t_yield,
             pretension: if bonded { 0.0 } else { self.pretension },
             spacing_out_of_plane: self.spacing,
+            tension_only: self.tension_only,
             ..default_bolt_spec(tag, bonded)
         };
         match self.kind {
@@ -60,13 +68,14 @@ impl BoltOptions {
             BoltKind::FullyBonded => "Fully bonded bolt (no plate)",
             BoltKind::Tieback => "Tieback anchor",
         };
-        egui::ComboBox::from_id_salt("bolt_kind")
-            .selected_text(label(self.kind))
-            .show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("bolt_kind").selected_text(label(self.kind)).show_ui(
+            ui,
+            |ui| {
                 for k in [BoltKind::EndAnchored, BoltKind::FullyBonded, BoltKind::Tieback] {
                     ui.selectable_value(&mut self.kind, k, label(k));
                 }
-            });
+            },
+        );
         if self.kind == BoltKind::Tieback {
             ui.add(
                 egui::DragValue::new(&mut self.bonded_length)
@@ -75,6 +84,8 @@ impl BoltOptions {
                     .range(0.1..=100.0),
             );
         }
+        ui.checkbox(&mut self.across, "Crosses the mesh")
+            .on_hover_text("The mesh does not follow the bolt, which may pass through joints");
         ui.horizontal(|ui| {
             ui.label("Group:");
             let edit = egui::TextEdit::singleline(&mut self.tag).hint_text("new");
@@ -97,6 +108,7 @@ impl BoltOptions {
                 ui.add(pre.range(0.0..=self.t_yield));
             }
         });
+        ui.checkbox(&mut self.tension_only, "Tension only (cable)");
     }
 }
 
@@ -108,6 +120,7 @@ pub enum CadTool {
     DrawLiner,
     DrawPile,
     DrawJoint,
+    DrawGeogrid,
     DrawSplitLine,
     DrawBolt,
     DrawBoltPattern,
@@ -140,6 +153,7 @@ impl CadTool {
             Self::DrawLiner => "Liner / Beam",
             Self::DrawPile => "Pile (+Interfaces)",
             Self::DrawJoint => "Rock Joint / Contact",
+            Self::DrawGeogrid => "Geogrid / Geotextile",
             Self::DrawSplitLine => "Split / Constraint Line",
             Self::DrawBolt => "Single Bolt / Anchor",
             Self::DrawBoltPattern => "Bolt Pattern Along Edge",
@@ -181,6 +195,8 @@ pub struct CadState {
     pub tunnel_released_percent: f64,
     pub tunnel_error: String,
 
+    pub network: NetworkDesign,
+
     pub show_lining_designer: bool,
     pub lining_cfg: LiningSystem,
 
@@ -190,6 +206,8 @@ pub struct CadState {
     pub pattern_bolt_spacing: f64,
     pub pattern_flip_side: bool,
     pub wall_sides: WallSides,
+    /// Put interfaces on both sides of the next geogrid.
+    pub geogrid_slips: bool,
     /// Force of the next point load [kN/m].
     pub point_force: [f64; 2],
     /// Position picked for a point load, for the model to take over.
@@ -228,6 +246,7 @@ impl Default for CadState {
             tunnel_stages: false,
             tunnel_released_percent: 40.0,
             tunnel_error: String::new(),
+            network: NetworkDesign::default(),
             show_lining_designer: false,
             lining_cfg: LiningSystem::default(),
             ref_zone_radius: 4.0,
@@ -236,6 +255,7 @@ impl Default for CadState {
             pattern_bolt_spacing: 1.5,
             pattern_flip_side: false,
             wall_sides: WallSides::Both,
+            geogrid_slips: false,
             point_force: [0.0, -100.0],
             new_point_load: None,
             bolt: BoltOptions::default(),
@@ -284,10 +304,7 @@ impl CadState {
             dragged: None,
         });
         if let Some(s) = drawing.snap_to_point(&query) {
-            return Snapped {
-                at: s.at,
-                kind: Some(s.kind),
-            };
+            return Snapped { at: s.at, kind: Some(s.kind) };
         }
         let mut at = raw;
         let mut fixed = None;
@@ -299,10 +316,7 @@ impl CadState {
         }
         let grid = Some(self.grid_step).filter(|&step| self.snap && step > 0.0);
         if let Some(s) = drawing.snap_to_edge(&SnapQuery { at, ..query }, grid, fixed) {
-            return Snapped {
-                at: s.at,
-                kind: Some(s.kind),
-            };
+            return Snapped { at: s.at, kind: Some(s.kind) };
         }
         if let Some(step) = grid {
             for k in 0..2 {
@@ -345,7 +359,9 @@ impl CadState {
         axes: &[([f64; 2], [f64; 2])],
     ) -> Result<String> {
         let before: Vec<String> = drawing.bolts.iter().map(|b| b.tag().to_string()).collect();
+        let count = drawing.bolts.len();
         let tag = drawing.add_bolts(tag, self.bolt.kind, self.bolt.bonded_length, axes)?;
+        drawing.bolts[count..].iter_mut().for_each(|b| b.across = self.bolt.across);
         if !before.contains(&tag) {
             self.new_bolt_specs.extend(self.bolt.specs(&tag));
         }
@@ -374,10 +390,7 @@ impl CadState {
     fn draw_tunnel(&mut self, drawing: &mut Drawing) -> Result<PlacedTunnel> {
         let lined = self.tunnel_lining;
         let layout = if self.tunnel_as_excavation {
-            TunnelLayout::Excavation {
-                lined,
-                interface: self.tunnel_interface,
-            }
+            TunnelLayout::Excavation { lined, interface: self.tunnel_interface }
         } else {
             TunnelLayout::Void { lined }
         };
@@ -565,6 +578,14 @@ impl CadState {
                 drawing.add_line(format!("joint_{idx}"), pts, CadLineKind::Joint);
                 true
             }
+            CadTool::DrawGeogrid if pts.len() >= 2 => {
+                let idx = drawing.lines.len() + 1;
+                drawing.add_line(format!("geogrid_{idx}"), pts, CadLineKind::Geogrid);
+                if let Some(line) = drawing.lines.last_mut() {
+                    line.add_interfaces = self.geogrid_slips;
+                }
+                true
+            }
             CadTool::DrawSplitLine if pts.len() >= 2 => {
                 let idx = drawing.lines.len() + 1;
                 drawing.add_line(format!("split_{idx}"), pts, CadLineKind::Split);
@@ -606,10 +627,9 @@ pub fn show_tunnel_designer_window(
     }
     let mut placed = None;
     let mut open = cad.show_tunnel_designer;
-    egui::Window::new("NATM / Circular Tunnel Designer")
-        .open(&mut open)
-        .default_width(340.0)
-        .show(ctx, |ui| {
+    egui::Window::new("NATM / Circular Tunnel Designer").open(&mut open).default_width(340.0).show(
+        ctx,
+        |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name:");
                 ui.text_edit_singleline(&mut cad.tunnel_cfg.name);
@@ -649,10 +669,7 @@ pub fn show_tunnel_designer_window(
                     .prefix("Segments: ")
                     .range(12..=120),
             );
-            ui.checkbox(
-                &mut cad.tunnel_as_excavation,
-                "Add as excavation region (staged)",
-            );
+            ui.checkbox(&mut cad.tunnel_as_excavation, "Add as excavation region (staged)");
             if cad.tunnel_as_excavation {
                 let cfg = &mut cad.tunnel_cfg;
                 ui.horizontal(|ui| {
@@ -676,7 +693,10 @@ pub fn show_tunnel_designer_window(
             if cad.tunnel_lining {
                 ui.horizontal(|ui| {
                     let l = &cad.lining_cfg;
-                    ui.label(format!("{:.2} m shotcrete, ribs every {:.2} m", l.thickness, l.rib_spacing));
+                    ui.label(format!(
+                        "{:.2} m shotcrete, ribs every {:.2} m",
+                        l.thickness, l.rib_spacing
+                    ));
                     if ui.button("Edit...").clicked() {
                         cad.show_lining_designer = true;
                     }
@@ -721,10 +741,12 @@ pub fn show_tunnel_designer_window(
                     );
                 }
             }
-            let problem = (cad.tunnel_as_excavation)
-                .then(|| cad.tunnel_cfg.excavation_parts().err())
-                .unwrap_or_else(|| cad.tunnel_cfg.validate().err())
-                .or_else(|| cad.lining_cfg.validate().err().filter(|_| cad.tunnel_lining));
+            let problem = if cad.tunnel_as_excavation {
+                cad.tunnel_cfg.excavation_parts().err()
+            } else {
+                cad.tunnel_cfg.validate().err()
+            }
+            .or_else(|| cad.lining_cfg.validate().err().filter(|_| cad.tunnel_lining));
             if let Some(e) = problem {
                 ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
             } else if ui.button("Insert Tunnel into CAD").clicked() {
@@ -739,16 +761,14 @@ pub fn show_tunnel_designer_window(
             if !cad.tunnel_error.is_empty() {
                 ui.colored_label(egui::Color32::LIGHT_RED, &cad.tunnel_error);
             }
-        });
+        },
+    );
     cad.show_tunnel_designer = open;
     placed
 }
 
 /// Show Composite NATM Lining Designer; returns `Some(LinerSpec)` when added to the model.
-pub fn show_lining_designer_window(
-    ctx: &egui::Context,
-    cad: &mut CadState,
-) -> Option<LinerSpec> {
+pub fn show_lining_designer_window(ctx: &egui::Context, cad: &mut CadState) -> Option<LinerSpec> {
     if !cad.show_lining_designer {
         return None;
     }

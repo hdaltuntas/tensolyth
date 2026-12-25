@@ -11,7 +11,11 @@ const WALL: [&str; 3] = ["wall", "wall_ifL", "wall_ifR"];
 
 /// Wall with a pit 5 m deep in front and a tieback at mid-depth, before any stage is set up.
 fn anchored_wall(pretension: f64) -> (Model, BTreeSet<i32>) {
-    let mut d = Drawing::new(1.0);
+    anchored_wall_of(1.0, pretension)
+}
+
+fn anchored_wall_of(mesh_size: f64, pretension: f64) -> (Model, BTreeSet<i32>) {
+    let mut d = Drawing::new(mesh_size);
     d.add_rectangle("soil", 1, 0.0, 0.0, 30.0, 14.0);
     d.add_rectangle("pit", 2, 0.0, 9.0, 8.0, 5.0);
     d.add_line("wall", vec![[8.0, 14.0], [8.0, 5.0]], CadLineKind::Pile);
@@ -66,10 +70,8 @@ fn anchor_holds_the_wall_back() {
     let (mut model, ground) = anchored_wall(150.0);
     let all = [&WALL[..], &["anchor", "anchor_bond"]].concat();
     let mut move_with = |structures: &[&str]| {
-        model.stages = vec![
-            stage("install", structures, None),
-            stage("dig", structures, Some(&ground)),
-        ];
+        model.stages =
+            vec![stage("install", structures, None), stage("dig", structures, Some(&ground))];
         let res = run_model(&model).unwrap();
         let force = res.stages[1].bars.get("anchor").map(|f| f[0]);
         (wall_head_movement(&model, &res.stages[1]), force)
@@ -79,6 +81,28 @@ fn anchor_holds_the_wall_back() {
     println!("head moves {free:.4} m free, {held:.4} m held by {force:?}");
     assert!(free < 0.0, "the wall should lean into the pit");
     assert!(held > 0.7 * free, "held {held}, free {free}");
+}
+
+/// The anchor only shapes the mesh here, so the wall barely stands. Full Newton steps failed on
+/// about every fifth mesh. Giving up the search for shorter ones early failed on some machines, and
+/// here where the coordinates differ by as little as rounding does (`shake`).
+#[test]
+fn wall_near_failure_is_solved_on_any_mesh() {
+    let heads = std::thread::scope(|scope| {
+        let solve = |size: f64, shake: usize| {
+            let (mut model, ground) = anchored_wall_of(size, 0.0);
+            for (n, c) in model.mesh.coords.iter_mut().enumerate().filter(|_| shake > 0) {
+                let share = ((n * 7919 + shake * 104_729) % 1000) as f64 / 1000.0 - 0.5;
+                c[1] *= 1.0 + 1e-13 * share;
+            }
+            model.stages = vec![stage("wall", &WALL, None), stage("dig", &WALL, Some(&ground))];
+            wall_head_movement(&model, &run_model(&model).unwrap().stages[1])
+        };
+        let walls = [(1.0, 0), (1.0, 16), (1.0, 24), (1.1, 0), (1.3, 0), (1.5, 0)];
+        let runs = walls.map(|(size, shake)| scope.spawn(move || solve(size, shake)));
+        runs.map(|run| run.join().unwrap())
+    });
+    assert!(heads.iter().all(|u| (u / heads[0] - 1.0).abs() < 0.05), "{heads:?}");
 }
 
 #[test]
@@ -159,7 +183,8 @@ fn interface_profiles_run_along_the_wall() {
     }
     // Slip that remains is where the interface has reached its strength, not where it only bends.
     let last = &res.stages[1];
-    let points: Vec<_> = interface_profiles(&model.mesh, last).into_iter().flat_map(|p| p.points).collect();
+    let points: Vec<_> =
+        interface_profiles(&model.mesh, last).into_iter().flat_map(|p| p.points).collect();
     assert!(points.iter().any(|p| p.row.status == "slip" && p.row.plastic_slip.abs() > 1e-5));
     assert!(points.iter().all(|p| p.row.plastic_slip.is_finite()));
 }

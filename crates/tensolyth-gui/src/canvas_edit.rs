@@ -68,10 +68,8 @@ impl TensoLythApp {
         let selected = self.cad.selected.map(|s| s.object);
         if let Some(handle) = self.drawing.handle_at(at, tolerance, selected) {
             let is_line = matches!(handle.object, CadObject::Line(_));
-            self.cad.selected = Some(Selection {
-                object: handle.object,
-                vertex: is_line.then_some(handle.point),
-            });
+            self.cad.selected =
+                Some(Selection { object: handle.object, vertex: is_line.then_some(handle.point) });
             self.cad.drag = Some(Drag::Object {
                 handle,
                 start: Box::new(self.drawing.clone()),
@@ -154,10 +152,7 @@ impl TensoLythApp {
             let near = |v: &[f64; 2]| (v[0] - at[0]).hypot(v[1] - at[1]) <= tolerance;
             let is_line = matches!(object, CadObject::Line(_));
             let vertex = self.drawing.handle_points(object).iter().position(near);
-            Selection {
-                object,
-                vertex: vertex.filter(|_| is_line),
-            }
+            Selection { object, vertex: vertex.filter(|_| is_line) }
         });
         if let Some(s) = self.cad.selected {
             let name = self.drawing.object_name(s.object);

@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tensolyth_core::{Result, TensoLythError};
 use tensolyth_mesh::{
-    add_bar, add_embedded_bonded_bar, add_unbonded_tendon, merge_bolt_blocks, Domain,
+    add_bar, add_crossing_bolt, add_embedded_bonded_bar, add_unbonded_tendon, merge_bolt_blocks,
+    CrossingKind, Domain,
 };
 use tensolyth_model::Mesh;
 
@@ -39,6 +40,10 @@ pub struct CadBolt {
     /// Tag shared with other bolts; `None` uses the name.
     #[serde(default)]
     pub group: Option<String>,
+    /// Crosses the ground elements where it lies instead of making the mesh follow it. It may pass
+    /// through joints then.
+    #[serde(default)]
+    pub across: bool,
 }
 
 /// Tag of the grouted part of a tieback.
@@ -117,11 +122,7 @@ impl Drawing {
         let same_tag: Vec<&CadBolt> = self.bolts.iter().filter(|b| b.tag() == tag).collect();
         let joins = !same_tag.is_empty() && same_tag.iter().all(|b| b.kind == kind);
         let is_free = self.is_unused(tag) && self.is_unused(&bond_tag(tag));
-        let tag = if joins || is_free {
-            tag.to_string()
-        } else {
-            self.new_bolt_tag(tag)
-        };
+        let tag = if joins || is_free { tag.to_string() } else { self.new_bolt_tag(tag) };
         let mut added = Vec::with_capacity(axes.len());
         for &(head, anchor) in axes {
             let alone = axes.len() == 1 && !joins;
@@ -133,6 +134,7 @@ impl Drawing {
                 kind,
                 bonded_length,
                 group: (!alone).then(|| tag.clone()),
+                across: false,
             };
             bolt.validate()?;
             added.push(bolt);
@@ -149,6 +151,9 @@ impl Drawing {
     pub(crate) fn add_bolts_to_domain(&self, dom: &mut Domain) {
         for (i, bolt) in self.bolts.iter().enumerate() {
             dom.add_point(bolt.head, head_set(i));
+            if bolt.across {
+                continue;
+            }
             match bolt.bonded_part() {
                 Some(part) => dom.add_embedded_line(part.to_vec(), bond_set(i)),
                 None => dom.add_point(bolt.anchor, anchor_set(i)),
@@ -180,6 +185,19 @@ impl Drawing {
                 })
             };
             let head = node(&mesh, head_set(i))?;
+            if bolt.across {
+                let bond_tag = bond_tag(bolt.tag());
+                let kind = match bolt.kind {
+                    BoltKind::EndAnchored => CrossingKind::Ends,
+                    BoltKind::FullyBonded => CrossingKind::Bonded,
+                    BoltKind::Tieback => {
+                        CrossingKind::Tieback { bonded: bolt.bonded_length, bond_tag: &bond_tag }
+                    }
+                };
+                mesh =
+                    add_crossing_bolt(&mesh, bolt.head, bolt.anchor, Some(head), kind, bolt.tag())?;
+                continue;
+            }
             let Some(part) = bolt.bonded_part() else {
                 let anchor = node(&mesh, anchor_set(i))?;
                 if head != anchor {
@@ -211,10 +229,7 @@ impl Drawing {
 fn check_bond(mesh: &Mesh, bolt: &CadBolt, set: &str, part: [[f64; 2]; 2]) -> Result<()> {
     let edges = mesh.edge_sets.get(set).map(Vec::as_slice).unwrap_or(&[]);
     let length = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
-    let meshed: f64 = edges
-        .iter()
-        .map(|e| length(mesh.coords[e[0]], mesh.coords[e[1]]))
-        .sum();
+    let meshed: f64 = edges.iter().map(|e| length(mesh.coords[e[0]], mesh.coords[e[1]])).sum();
     let whole = length(part[0], part[1]);
     let unbroken = edges.windows(2).all(|w| w[0][1] == w[1][0]);
     if unbroken && (meshed - whole).abs() <= 1e-3 * whole {
@@ -300,6 +315,33 @@ mod tests {
         let through_wall = [([6.0, 9.0], [12.0, 9.0])];
         d.add_bolts("a", BoltKind::FullyBonded, 0.0, &through_wall).unwrap();
         assert!(d.to_mesh(ElemType::T6).is_err());
+    }
+
+    #[test]
+    fn bolts_across_the_mesh_leave_it_as_it_is() {
+        let mut d = walled_pit();
+        d.add_line("fault", vec![[10.0, 0.0], [14.0, 12.0]], CadLineKind::Joint);
+        let nodes = |d: &Drawing| {
+            let mesh = d.to_mesh(ElemType::T6).unwrap();
+            let ground: std::collections::BTreeSet<usize> =
+                mesh.continuum_blocks().flat_map(|(_, b)| b.conn.clone()).collect();
+            (ground.len(), mesh)
+        };
+        // Heads on the wall get a node, and nothing else of the bolts does.
+        let axes = [([8.0, 10.0], [16.0, 6.0]), ([8.0, 8.5], [16.0, 4.5])];
+        d.load_points = axes.iter().map(|a| a.0).collect();
+        let (before, _) = nodes(&d);
+        d.load_points.clear();
+        d.add_bolts("row", BoltKind::Tieback, 6.0, &axes).unwrap();
+        d.bolts.iter_mut().for_each(|b| b.across = true);
+        let (after, mesh) = nodes(&d);
+        assert_eq!(before, after);
+        mesh.validate().unwrap();
+        assert_eq!(elements(&mesh, "row"), (ElemType::Tendon3, 2));
+        assert!(elements(&mesh, "row_bond").1 >= 10 && mesh.hanging.len() >= 12);
+        let wall = mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("wall")).unwrap();
+        let row = mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("row")).unwrap();
+        assert!(row.conn.chunks(3).all(|t| wall.conn.contains(&t[0])));
     }
 
     #[test]

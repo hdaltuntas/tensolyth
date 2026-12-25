@@ -131,12 +131,7 @@ impl PlanarArrangement {
 
         let edges = unique_links(&chains);
         let faces = extract_faces(&nodes, &unique_links(&chains[..boundaries.len()]), tol);
-        Ok(Self {
-            nodes,
-            edges,
-            chains,
-            faces,
-        })
+        Ok(Self { nodes, edges, chains, faces })
     }
 
     /// Index of the face containing `pt`, or `None` outside every closed boundary.
@@ -171,10 +166,8 @@ fn node_at(nodes: &mut Vec<[f64; 2]>, p: [f64; 2], tol: f64) -> usize {
 }
 
 fn unique_links(chains: &[Vec<usize>]) -> Vec<(usize, usize)> {
-    let set: BTreeSet<(usize, usize)> = chains
-        .iter()
-        .flat_map(|c| c.windows(2).map(|w| ordered(w[0], w[1])))
-        .collect();
+    let set: BTreeSet<(usize, usize)> =
+        chains.iter().flat_map(|c| c.windows(2).map(|w| ordered(w[0], w[1]))).collect();
     set.into_iter().collect()
 }
 
@@ -185,12 +178,7 @@ fn insert_crossings(nodes: &mut Vec<[f64; 2]>, links: &[(usize, usize)], tol: f6
         .iter()
         .map(|&(i, j)| {
             let (a, b) = (nodes[i], nodes[j]);
-            [
-                a[0].min(b[0]),
-                a[1].min(b[1]),
-                a[0].max(b[0]),
-                a[1].max(b[1]),
-            ]
+            [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
         })
         .collect();
     for (m, &(i, j)) in links.iter().enumerate() {
@@ -274,7 +262,7 @@ fn extract_faces(nodes: &[[f64; 2]], edges: &[(usize, usize)], tol: f64) -> Vec<
     let edges = prune_dangling(nodes.len(), edges);
 
     // Half-edge `2e` runs along edge `e`, `2e + 1` against it, so `h ^ 1` is the twin of `h`.
-    let origin = |h: usize| if h % 2 == 0 { edges[h / 2].0 } else { edges[h / 2].1 };
+    let origin = |h: usize| if h.is_multiple_of(2) { edges[h / 2].0 } else { edges[h / 2].1 };
     let angle = |h: usize| {
         let (a, b) = (nodes[origin(h)], nodes[origin(h ^ 1)]);
         (b[1] - a[1]).atan2(b[0] - a[0])
@@ -345,12 +333,7 @@ fn extract_faces(nodes: &[[f64; 2]], edges: &[(usize, usize)], tol: f64) -> Vec<
         .zip(net)
         .map(|(((_, outline, _), holes), area)| {
             let seed = interior_point(&outline, &holes);
-            PlanarFace {
-                outline,
-                holes,
-                area,
-                seed,
-            }
+            PlanarFace { outline, holes, area, seed }
         })
         .collect()
 }
@@ -392,7 +375,7 @@ fn interior_point(outline: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> [f64; 2] {
             }
         }
         xs.sort_by(f64::total_cmp);
-        for span in xs.chunks_exact(2) {
+        for span in xs.as_chunks::<2>().0 {
             let room = (span[1] - span[0]).min(band[1] - band[0]);
             if room > best.0 {
                 best = (room, [0.5 * (span[0] + span[1]), y]);
@@ -409,9 +392,7 @@ mod tests {
     const TOL: f64 = 1e-6;
 
     fn closed(pts: &[[f64; 2]]) -> Vec<([f64; 2], [f64; 2])> {
-        (0..pts.len())
-            .map(|i| (pts[i], pts[(i + 1) % pts.len()]))
-            .collect()
+        (0..pts.len()).map(|i| (pts[i], pts[(i + 1) % pts.len()])).collect()
     }
 
     fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<([f64; 2], [f64; 2])> {
@@ -501,24 +482,14 @@ mod tests {
 
     #[test]
     fn triangulation_covers_concave_faces_and_skips_holes() {
-        let mut segs = closed(&[
-            [0.0, 0.0],
-            [10.0, 0.0],
-            [10.0, 8.0],
-            [6.0, 8.0],
-            [6.0, 5.0],
-            [0.0, 5.0],
-        ]);
+        let mut segs =
+            closed(&[[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [6.0, 8.0], [6.0, 5.0], [0.0, 5.0]]);
         segs.extend(rect(1.0, 1.0, 3.0, 3.0));
         let arr = PlanarArrangement::build(&segs, &[], &[], TOL).unwrap();
         assert_areas(&arr, &[4.0, 58.0]);
         for face in &arr.faces {
-            let covered: f64 = face
-                .triangulate()
-                .unwrap()
-                .iter()
-                .map(|t| polygon_signed_area(t).abs())
-                .sum();
+            let covered: f64 =
+                face.triangulate().unwrap().iter().map(|t| polygon_signed_area(t).abs()).sum();
             assert!((covered - face.area).abs() < 1e-9);
         }
     }
@@ -537,7 +508,8 @@ mod tests {
     #[test]
     fn isolated_point_near_an_edge_becomes_a_node_of_it() {
         let segs = rect(0.0, 0.0, 4.0, 4.0);
-        let arr = PlanarArrangement::build(&segs, &[], &[[2.0, 0.5 * TOL], [1.0, 1.0]], TOL).unwrap();
+        let arr =
+            PlanarArrangement::build(&segs, &[], &[[2.0, 0.5 * TOL], [1.0, 1.0]], TOL).unwrap();
         assert_eq!(arr.chains[0].len(), 3);
         assert_eq!(arr.nodes.len(), 6);
     }

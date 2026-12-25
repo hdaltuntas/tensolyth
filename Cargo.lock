@@ -4103,6 +4103,7 @@ name = "tensolyth-core"
 version = "1.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -4186,6 +4187,7 @@ name = "tensolyth-model"
 version = "1.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tensolyth-core",
 ]
 
@@ -4197,6 +4199,7 @@ dependencies = [
  "serde",
  "tensolyth-core",
  "tensolyth-fem",
+ "tensolyth-mesh",
  "tensolyth-model",
 ]
 
