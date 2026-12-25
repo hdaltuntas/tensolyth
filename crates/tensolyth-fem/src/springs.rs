@@ -38,7 +38,7 @@ pub(crate) fn edge_points(
         let length = tx.hypot(ty);
         let at = [sum(&shape, 0), sum(&shape, 1)];
         let around = if analysis == Analysis::Axisymmetric { at[0].max(0.0) } else { 1.0 };
-        (length > 1e-15).then(|| EdgePoint {
+        (length > 1e-15).then_some(EdgePoint {
             normal: [sign * ty / length, -sign * tx / length],
             at,
             weight: w * length * around,
