@@ -7,7 +7,7 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 ## 0. Mevcut Durum (25 Aralık 2026)
 
 - **Tamamlanan:** P0, P1, P2 ve P3'ün tamamı (P3.1–P3.5). Bu listede açık iş kalmadı.
-- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 290 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştıracak şekilde yazıldı; Ubuntu ve macOS'ta henüz hiç çalışmadı.
+- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 291 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştıracak şekilde yazıldı; Ubuntu ve macOS'ta henüz hiç çalışmadı.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar

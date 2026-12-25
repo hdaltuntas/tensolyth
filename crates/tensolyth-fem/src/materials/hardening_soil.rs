@@ -272,19 +272,33 @@ impl HardeningSoil {
                 sig[k] += more[k];
             }
             let (s, frame) = principal(&sig);
-            let back = return_to_surfaces(
-                s,
-                e,
-                self.nu,
-                &mut state,
-                CAP + 1,
-                |id, s, state| self.surface(id, s, state, sin_psi, &flow),
-                |state, id, strain, step| match id {
-                    CAP => state.pc += self.cap_stiffness(state.pc) * strain.iter().sum::<f64>(),
-                    TENSION..STRENGTHS => {}
-                    _ => state.gamma += step,
-                },
-            )?;
+            let before = state;
+            let returned = |state: &mut Hardened, flow: Option<&V3>| {
+                return_to_surfaces(
+                    s,
+                    e,
+                    self.nu,
+                    state,
+                    CAP + 1,
+                    |id, s, state| match flow {
+                        Some(flow) => self.surface(id, s, state, sin_psi, flow),
+                        None => self.surface(id, s, state, sin_psi, &self.cap_normal(s)),
+                    },
+                    |state, id, strain, step| match id {
+                        CAP => {
+                            state.pc += self.cap_stiffness(state.pc) * strain.iter().sum::<f64>()
+                        }
+                        TENSION..STRENGTHS => {}
+                        _ => state.gamma += step,
+                    },
+                )
+            };
+            // Where the ground tears, the cap and the tension cutoff can push the stress to and fro
+            // with the flow of the start. That of the present stress leads to where they meet.
+            let back = returned(&mut state, Some(&flow)).or_else(|_| {
+                state = before;
+                returned(&mut state, None)
+            })?;
             sig = from_principal(&back.s, &frame);
             out[0] += equivalent_plastic_strain_principal(&back.strain);
             flag = back.flag;

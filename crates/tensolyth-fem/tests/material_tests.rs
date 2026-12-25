@@ -283,6 +283,41 @@ fn soils_take_any_step() {
     }
 }
 
+/// Steps in which the cap and the tension cutoff pushed the stress to and fro without end.
+#[test]
+fn hardening_soil_tears_with_its_cap_yielding() {
+    let soil = change(&sand(), |p| {
+        if let ConstitutiveParams::HardeningSoil { c, phi, psi, sig_t, .. } = p {
+            (*c, *phi, *psi, *sig_t) = (15.0, 20.0, 0.0, 5.0);
+        }
+    });
+    let steps = [
+        (
+            [4.719295478042957, 4.4598272869659095, 3.944571276994486, -0.114698980512619],
+            [0.0005508012622789173, 2.2786136064492828e-5, 1.000000000000012],
+            [-0.0030268690148457966, 0.003996544031957285, 0.0, -0.0022826595790805876],
+        ),
+        (
+            [4.445578152684785, 3.4914483435051653, 3.233311071704854, -0.2399218276088739],
+            [0.0016912283043440876, 4.1004347408180886e-5, 1.6610261755448361],
+            [0.000847158549722901, -0.0005140246116218559, 0.0, 0.0032216302130747766],
+        ),
+        (
+            [0.4870598565084232, 0.4599862715563805, 0.3213769395043896, -0.15154272824745277],
+            [4.4082721078731965e-6, 8.675593797505202e-6, 1.0],
+            [0.006676545120814082, -0.005272461318450974, 0.0, 0.005249793564505053],
+        ),
+    ];
+    let law = build_material(&soil, 1e-6).unwrap();
+    for (sig, q, deps) in steps {
+        let out = law.integrate(&sig, &deps, &q).unwrap();
+        let [x, y, z, t] = out.sig;
+        let most = z.max(0.5 * (x + y) + (0.5 * (x - y)).hypot(t));
+        assert!((most - 5.0).abs() < 1e-4, "{:?}", out.sig);
+        assert_eq!(out.flag, PlasticFlag::Tension);
+    }
+}
+
 #[test]
 fn soft_soil_keeps_its_strength() {
     for mu in [None, Some(0.004)] {
