@@ -123,6 +123,45 @@ pub struct MaterialSpec {
     /// van Genuchten-Mualem `[alpha (1/m), n (-), kr_min]`.
     #[serde(default = "default_vg")]
     pub vg: [f64; 3],
+    /// Direction of `k_sat[0]`, counterclockwise from the x axis [deg]. `k_sat[1]` is across it.
+    #[serde(default)]
+    pub k_angle: f64,
+    /// Specific storage of saturated ground [1/m], for transient seepage.
+    #[serde(default = "default_storage")]
+    pub storage: f64,
+    /// Share of the volume that is pores, for transient seepage.
+    #[serde(default = "default_porosity")]
+    pub porosity: f64,
+    /// Share of the pores that never drains, for transient seepage.
+    #[serde(default = "default_residual_saturation")]
+    pub residual_saturation: f64,
+    /// Strength from suction above the water table.
+    #[serde(default)]
+    pub suction: Suction,
+}
+
+/// How suction above the water table adds to the effective stress, as a share `chi` of it.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Suction {
+    /// No effect.
+    #[default]
+    Ignored,
+    /// Bishop's `chi` is the effective degree of saturation of the van Genuchten curve. `limit` is
+    /// the largest suction that counts [kPa].
+    Saturation { limit: f64 },
+    /// The strength grows with the angle `phi_b` [deg]: `chi = tan(phi_b) / tan(phi)`.
+    Angle { phi_b: f64, limit: f64 },
+}
+
+fn default_storage() -> f64 {
+    1e-4
+}
+fn default_porosity() -> f64 {
+    0.4
+}
+fn default_residual_saturation() -> f64 {
+    0.1
 }
 
 fn default_k_sat() -> [f64; 2] {
@@ -144,6 +183,11 @@ impl MaterialSpec {
             k0: None,
             k_sat: default_k_sat(),
             vg: default_vg(),
+            k_angle: 0.0,
+            storage: default_storage(),
+            porosity: default_porosity(),
+            residual_saturation: default_residual_saturation(),
+            suction: Suction::Ignored,
         }
     }
 
@@ -174,6 +218,11 @@ impl MaterialSpec {
             k0: None,
             k_sat: default_k_sat(),
             vg: default_vg(),
+            k_angle: 0.0,
+            storage: default_storage(),
+            porosity: default_porosity(),
+            residual_saturation: default_residual_saturation(),
+            suction: Suction::Ignored,
         }
     }
 
@@ -233,6 +282,11 @@ impl MaterialSpec {
             k0: None,
             k_sat: default_k_sat(),
             vg: default_vg(),
+            k_angle: 0.0,
+            storage: default_storage(),
+            porosity: default_porosity(),
+            residual_saturation: default_residual_saturation(),
+            suction: Suction::Ignored,
         }
     }
 
@@ -247,6 +301,11 @@ impl MaterialSpec {
             k0: None,
             k_sat: default_k_sat(),
             vg: default_vg(),
+            k_angle: 0.0,
+            storage: default_storage(),
+            porosity: default_porosity(),
+            residual_saturation: default_residual_saturation(),
+            suction: Suction::Ignored,
         }
     }
 
@@ -280,6 +339,11 @@ impl MaterialSpec {
             k0: None,
             k_sat: default_k_sat(),
             vg: default_vg(),
+            k_angle: 0.0,
+            storage: default_storage(),
+            porosity: default_porosity(),
+            residual_saturation: default_residual_saturation(),
+            suction: Suction::Ignored,
         }
     }
 
@@ -315,6 +379,11 @@ impl MaterialSpec {
             k0: None,
             k_sat: default_k_sat(),
             vg: default_vg(),
+            k_angle: 0.0,
+            storage: default_storage(),
+            porosity: default_porosity(),
+            residual_saturation: default_residual_saturation(),
+            suction: Suction::Ignored,
         }
     }
 
@@ -327,6 +396,25 @@ impl MaterialSpec {
         self.drainage = drainage;
         self.kw_n = kw_n;
         self
+    }
+
+    /// Saturated permeability tensor `[kxx, kxy, kyy]` [m/s].
+    pub fn permeability(&self) -> [f64; 3] {
+        let [k1, k2] = self.k_sat;
+        if self.k_angle == 0.0 {
+            return [k1, 0.0, k2];
+        }
+        let (s, c) = self.k_angle.to_radians().sin_cos();
+        [k1 * c * c + k2 * s * s, (k1 - k2) * s * c, k1 * s * s + k2 * c * c]
+    }
+
+    /// Friction angle [deg] of the laws that have one.
+    pub fn friction_angle(&self) -> Option<f64> {
+        match self.params {
+            ConstitutiveParams::MohrCoulomb { phi, .. }
+            | ConstitutiveParams::DruckerPrager { phi, .. } => Some(phi),
+            _ => None,
+        }
     }
 
     pub fn with_hydraulics(mut self, k_sat: [f64; 2], vg: [f64; 3]) -> Self {
@@ -509,6 +597,34 @@ impl MaterialSpec {
                 self.name
             )));
         }
+        if !self.k_angle.is_finite()
+            || !(self.storage.is_finite() && self.storage >= 0.0)
+            || !(0.0 < self.porosity && self.porosity < 1.0)
+            || !(0.0..1.0).contains(&self.residual_saturation)
+        {
+            return Err(TensoLythError::Model(format!(
+                "material '{}': needs storage >= 0, porosity in (0, 1), and residual saturation in \
+                 [0, 1)",
+                self.name
+            )));
+        }
+        if let Suction::Saturation { limit } | Suction::Angle { limit, .. } = self.suction {
+            if !limit.is_finite() || limit < 0.0 {
+                return Err(TensoLythError::Model(format!(
+                    "material '{}': the largest suction must be >= 0",
+                    self.name
+                )));
+            }
+        }
+        if let Suction::Angle { phi_b, .. } = self.suction {
+            // Strength reduction lowers the friction, so `phi_b` may exceed it a little there.
+            if !(0.0..90.0).contains(&phi_b) || !self.friction_angle().is_some_and(|phi| phi > 0.0) {
+                return Err(TensoLythError::Model(format!(
+                    "material '{}': phi_b needs a law with a friction angle",
+                    self.name
+                )));
+            }
+        }
         match self.params {
             ConstitutiveParams::Elastic { e, nu } => {
                 check_e_nu(&self.name, e, nu)?;
@@ -690,6 +806,114 @@ pub struct LinerSpec {
     pub shotcrete_ei: f64,
     #[serde(default = "default_100")]
     pub initial_capacity_percent: f64,
+    /// What the section is made of, for checking its strength. The solver does not use it.
+    #[serde(default)]
+    pub section: Option<LinerSection>,
+    /// Lets water through, unlike a wall or a sealed lining.
+    #[serde(default)]
+    pub permeable: bool,
+}
+
+/// Concrete and steel of a liner, each optional. They share the forces by stiffness.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LinerSection {
+    pub concrete: Option<ConcreteSection>,
+    pub steel: Option<SteelSection>,
+}
+
+/// Concrete or shotcrete, 1 m wide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConcreteSection {
+    pub thickness: f64,
+    pub e: f64,
+    /// Compressive and tensile strength, both positive [kPa].
+    pub compressive: f64,
+    pub tensile: f64,
+}
+
+/// Steel ribs, reinforcement, or sheet piles; values of one of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SteelSection {
+    pub e: f64,
+    pub area: f64,
+    pub inertia: f64,
+    /// Distance between the outermost fibres [m].
+    pub height: f64,
+    /// Area that carries shear, such as the web. Zero leaves all shear to the concrete.
+    pub shear_area: f64,
+    pub yield_strength: f64,
+    pub spacing: f64,
+    /// Distance from the middle of the concrete [m].
+    pub offset: f64,
+}
+
+impl ConcreteSection {
+    pub fn inertia(&self) -> f64 {
+        self.thickness.powi(3) / 12.0
+    }
+}
+
+impl LinerSection {
+    /// A plain section with the stiffness of the liner, with usual strengths for C25 concrete or
+    /// for S275 steel, whichever its modulus is closer to.
+    pub fn plain(liner: &LinerSpec) -> Self {
+        let height = (12.0 * liner.i / liner.a).sqrt();
+        if liner.e < 1e8 {
+            // The rectangle of the same A and I has another modulus unless the liner is one.
+            Self {
+                concrete: Some(ConcreteSection {
+                    thickness: height,
+                    e: liner.e * liner.a / height,
+                    compressive: 25e3,
+                    tensile: 2.5e3,
+                }),
+                steel: None,
+            }
+        } else {
+            Self {
+                concrete: None,
+                steel: Some(SteelSection {
+                    e: liner.e,
+                    area: liner.a,
+                    inertia: liner.i,
+                    height,
+                    shear_area: liner.a_s,
+                    yield_strength: 275e3,
+                    spacing: 1.0,
+                    offset: 0.0,
+                }),
+            }
+        }
+    }
+
+    /// Axial and bending stiffness per metre of tunnel or wall.
+    pub fn stiffness(&self) -> [f64; 2] {
+        let concrete = self.concrete.as_ref().map_or([0.0; 2], |c| {
+            [c.e * c.thickness, c.e * c.inertia()]
+        });
+        let Some(s) = &self.steel else { return concrete };
+        let steel = [s.area, s.inertia].map(|v| s.e * v / s.spacing);
+        let ea = concrete[0] + steel[0];
+        let apart = concrete[0] * steel[0] / ea * s.offset * s.offset;
+        [ea, concrete[1] + steel[1] + apart]
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let positive = |v: &[f64]| v.iter().all(|v| v.is_finite() && *v > 0.0);
+        let concrete = self.concrete.as_ref().is_none_or(|c| {
+            positive(&[c.thickness, c.e, c.compressive]) && c.tensile.is_finite() && c.tensile >= 0.0
+        });
+        let steel = self.steel.as_ref().is_none_or(|s| {
+            positive(&[s.e, s.area, s.inertia, s.height, s.yield_strength, s.spacing])
+                && s.shear_area.is_finite()
+                && s.shear_area >= 0.0
+                && s.offset.is_finite()
+        });
+        if concrete && steel {
+            return Ok(());
+        }
+        Err(TensoLythError::Model("liner section: invalid dimensions or strengths".into()))
+    }
 }
 
 fn default_100() -> f64 {
@@ -734,7 +958,7 @@ impl LinerSpec {
                 self.name
             )));
         }
-        Ok(())
+        self.section.as_ref().map_or(Ok(()), LinerSection::validate)
     }
 
     /// Let the whole section stiffen like shotcrete, or none of it.
@@ -768,6 +992,8 @@ impl LinerSpec {
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
+            section: self.section.clone(),
+            permeable: self.permeable,
         })
     }
 }
@@ -805,6 +1031,9 @@ pub struct InterfaceSpec {
     pub law: InterfaceLaw,
     #[serde(default)]
     pub initial_gap: f64,
+    /// Holds water back even without a wall along it, like a joint filled with clay.
+    #[serde(default)]
+    pub impermeable: bool,
 }
 
 impl InterfaceSpec {
@@ -819,6 +1048,7 @@ impl InterfaceSpec {
             sig_t: 0.0,
             law: InterfaceLaw::UnilateralNormal,
             initial_gap,
+            impermeable: false,
         }
     }
 
@@ -868,6 +1098,7 @@ impl InterfaceSpec {
             sig_t: r * soil_sigt,
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
+            impermeable: false,
         })
     }
 

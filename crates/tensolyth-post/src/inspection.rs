@@ -27,10 +27,38 @@ pub fn line_profile(
     end: [f64; 2],
     n_samples: usize,
 ) -> LineProfile {
-    let n = n_samples.max(2);
     let nodal = nodal_scalar_field(mesh, stage, field);
-    let len = (end[0] - start[0]).hypot(end[1] - start[1]);
+    polyline_profile(mesh, stage, &nodal, &[start, end], n_samples)
+}
 
+/// Points spread evenly along a line of straight parts, and at each of its corners, with their
+/// distance from the start.
+fn spread(line: &[[f64; 2]], n: usize) -> Vec<(f64, [f64; 2])> {
+    let length = |w: &[[f64; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    let total: f64 = line.windows(2).map(length).sum();
+    let mut out: Vec<_> = line.first().map(|&p| (0.0, p)).into_iter().collect();
+    let mut before = 0.0;
+    for w in line.windows(2).filter(|w| length(w) > 0.0) {
+        let steps = ((length(w) / total * (n - 1) as f64).ceil() as usize).max(1);
+        for k in 1..=steps {
+            let t = k as f64 / steps as f64;
+            let at = [0, 1].map(|i| w[0][i] + t * (w[1][i] - w[0][i]));
+            out.push((before + t * length(w), at));
+        }
+        before += length(w);
+    }
+    out
+}
+
+/// Sample nodal values along a line of straight parts at about `n_samples` points, including its
+/// corners. Points outside the active ground get `NaN`.
+pub fn polyline_profile(
+    mesh: &Mesh,
+    stage: &StageResult,
+    nodal: &[f64],
+    line: &[[f64; 2]],
+    n_samples: usize,
+) -> LineProfile {
     // Precompute padded bounding boxes for active continuum elements (5% margin for curved T6/Q8).
     let mut elem_boxes: Vec<(usize, usize, [f64; 4])> = Vec::new();
     for (bi, b) in mesh.continuum_blocks() {
@@ -57,19 +85,10 @@ pub fn line_profile(
         }
     }
 
-    let mut s_vec = Vec::with_capacity(n);
-    let mut coords = Vec::with_capacity(n);
-    let mut values = Vec::with_capacity(n);
+    let points = spread(line, n_samples.max(2));
+    let mut values = Vec::with_capacity(points.len());
 
-    for k in 0..n {
-        let t = (k as f64) / ((n - 1) as f64);
-        let pt = [
-            start[0] + t * (end[0] - start[0]),
-            start[1] + t * (end[1] - start[1]),
-        ];
-        s_vec.push(t * len);
-        coords.push(pt);
-
+    for &(_, pt) in &points {
         let mut val = f64::NAN;
         for &(bi, e, bb) in &elem_boxes {
             if pt[0] < bb[0] || pt[0] > bb[1] || pt[1] < bb[2] || pt[1] > bb[3] {
@@ -77,7 +96,7 @@ pub fn line_profile(
             }
             let b = &mesh.blocks[bi];
             let el = b.elem(e);
-            if let Some(v) = interpolate_in_elem(mesh, b.etype, el, &nodal, pt) {
+            if let Some(v) = interpolate_in_elem(mesh, b.etype, el, nodal, pt) {
                 val = v;
                 break;
             }
@@ -85,11 +104,8 @@ pub fn line_profile(
         values.push(val);
     }
 
-    LineProfile {
-        s: s_vec,
-        coords,
-        values,
-    }
+    let (s, coords) = points.into_iter().unzip();
+    LineProfile { s, coords, values }
 }
 
 fn interpolate_in_elem(
@@ -99,6 +115,18 @@ fn interpolate_in_elem(
     nodal: &[f64],
     pt: [f64; 2],
 ) -> Option<f64> {
+    let (xi, eta) = local_coords(mesh, etype, el, pt)?;
+    let (n, _, _) = tensolyth_fem::shape_functions(etype, xi, eta);
+    Some(n.iter().zip(el).map(|(n, &node)| n * nodal[node]).sum())
+}
+
+/// Reference coordinates of a point, or `None` if it is outside the element.
+pub(crate) fn local_coords(
+    mesh: &Mesh,
+    etype: ElemType,
+    el: &[usize],
+    pt: [f64; 2],
+) -> Option<(f64, f64)> {
     let p0 = mesh.coords[el[0]];
     let p1 = mesh.coords[el[1]];
     let p2 = mesh.coords[el[2]];
@@ -112,12 +140,7 @@ fn interpolate_in_elem(
             let eta =
                 ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det;
             if xi >= -1e-6 && eta >= -1e-6 && xi + eta <= 1.0 + 1e-6 {
-                let (n, _, _) = tensolyth_fem::shape_functions(etype, xi, eta);
-                let mut v = 0.0;
-                for (a, &na) in n.iter().enumerate() {
-                    v += na * nodal[el[a]];
-                }
-                return Some(v);
+                return Some((xi, eta));
             }
             None
         }
@@ -161,15 +184,27 @@ fn interpolate_in_elem(
                 }
             }
             if converged && xi.abs() <= 1.0 + 1e-5 && eta.abs() <= 1.0 + 1e-5 {
-                let (n, _, _) = tensolyth_fem::shape_functions(etype, xi.clamp(-1.0, 1.0), eta.clamp(-1.0, 1.0));
-                let mut v = 0.0;
-                for (a, &na) in n.iter().enumerate() {
-                    v += na * nodal[el[a]];
-                }
-                return Some(v);
+                return Some((xi.clamp(-1.0, 1.0), eta.clamp(-1.0, 1.0)));
             }
             None
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_of_a_line_are_sampled() {
+        let line = [[0.0, 0.0], [3.0, 0.0], [3.0, 1.0]];
+        let points = spread(&line, 9);
+        assert_eq!(points.len(), 9);
+        assert!(points.contains(&(3.0, [3.0, 0.0])));
+        assert_eq!(points[8], (4.0, [3.0, 1.0]));
+        assert_eq!(spread(&line[..2], 5).len(), 5);
+        // A point clicked twice adds nothing.
+        assert_eq!(spread(&[[0.0; 2], [0.0; 2], [1.0, 0.0]], 3).len(), 3);
     }
 }

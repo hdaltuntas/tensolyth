@@ -1,6 +1,6 @@
 //! Stage, initial-stress, and solver-settings definitions (L1).
 
-use crate::boundary::{Displacement, StageLoad, WaterCondition};
+use crate::boundary::{Displacement, HeadBC, StageLoad, WaterCondition};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::{Result, Stress4, TensoLythError};
@@ -36,6 +36,48 @@ pub struct Stage {
     pub seismic_kh: f64,
     #[serde(default)]
     pub seismic_kv: f64,
+    /// How long the stage lasts. Excess pore pressures of undrained ground then dissipate by flow
+    /// instead of staying or vanishing. `None` for stages in which no time passes.
+    #[serde(default)]
+    pub time: Option<StageTime>,
+    /// Drains: the head at these nodes does not rise above the given one, and excess pore pressure
+    /// leaves there.
+    #[serde(default)]
+    pub drains: Vec<HeadBC>,
+    /// Node sets of free surfaces through which excess pore pressure does not leave.
+    #[serde(default)]
+    pub sealed: Vec<String>,
+}
+
+/// Duration of a stage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageTime {
+    /// [s]
+    pub duration: f64,
+    /// Time steps, which grow from the first to the last.
+    #[serde(default = "default_time_steps")]
+    pub steps: usize,
+    /// Let the heads of a seepage analysis change over time from those of the stage before,
+    /// instead of taking the steady ones at once.
+    #[serde(default)]
+    pub transient_seepage: bool,
+}
+
+fn default_time_steps() -> usize {
+    20
+}
+
+impl StageTime {
+    pub fn new(duration: f64) -> Self {
+        Self { duration, steps: default_time_steps(), transient_seepage: false }
+    }
+
+    /// Ends of the time steps as shares of the duration. Pressures change fastest at first, so the
+    /// steps grow in proportion to their number.
+    pub fn schedule(&self) -> Vec<f64> {
+        let n = self.steps.max(1) as f64;
+        (1..=self.steps.max(1)).map(|i| (i as f64 / n).powi(2)).collect()
+    }
 }
 
 fn default_one() -> f64 {
@@ -58,6 +100,9 @@ impl Stage {
             drained: false,
             seismic_kh: 0.0,
             seismic_kv: 0.0,
+            time: None,
+            drains: Vec::new(),
+            sealed: Vec::new(),
         }
     }
 
@@ -69,6 +114,7 @@ impl Stage {
             load_split: 1.0,
             reset_displacements: false,
             drained: false,
+            time: None,
             ..self.clone()
         }
     }
@@ -97,6 +143,24 @@ impl Stage {
                     self.name
                 )));
             }
+        }
+        if let Some(time) = &self.time {
+            let fail = |what: &str| Err(TensoLythError::Model(format!("stage '{}': {what}", self.name)));
+            if !time.duration.is_finite() || time.duration <= 0.0 {
+                return fail("the duration must be positive");
+            }
+            if !(1..=10_000).contains(&time.steps) {
+                return fail("the number of time steps must be from 1 to 10000");
+            }
+            if self.drained {
+                return fail("a drained stage has no excess pore pressure left to dissipate over time");
+            }
+            if time.transient_seepage && !matches!(self.water, WaterCondition::Seepage { .. }) {
+                return fail("transient seepage needs seepage conditions");
+            }
+        }
+        if self.drains.iter().any(|d| !d.head.is_finite()) {
+            return Err(TensoLythError::Model(format!("stage '{}': drain heads must be finite", self.name)));
         }
         self.water.validate()
     }
@@ -230,6 +294,8 @@ impl Default for NonlinearMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GaussOrder {
+    /// 2 x 2 points in `Q8`, which keeps it from locking when the volume cannot change.
+    Reduced,
     Default,
     High,
 }
@@ -266,6 +332,10 @@ pub struct SolverSettings {
     pub hybrid_ratio: f64,
     #[serde(default)]
     pub apex_stiffness_ratio: f64,
+    /// Solve undrained stages with pore pressures at the nodes as unknowns. Without it, `T3`
+    /// elements are far too stiff there.
+    #[serde(default)]
+    pub mixed_undrained: bool,
 }
 
 fn default_max_iter() -> usize {
@@ -305,6 +375,7 @@ impl Default for SolverSettings {
             line_search: false,
             hybrid_ratio: 0.5,
             apex_stiffness_ratio: 0.0,
+            mixed_undrained: false,
         }
     }
 }

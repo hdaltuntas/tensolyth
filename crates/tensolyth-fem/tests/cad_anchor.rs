@@ -5,6 +5,7 @@ use tensolyth_cad::{transfer_model, BoltKind, CadLineKind, Drawing};
 use tensolyth_core::ElemType;
 use tensolyth_fem::{run_model, StageResult};
 use tensolyth_model::{InitialStress, MaterialSpec, Model, Stage};
+use tensolyth_post::{bolt_profiles, compute_contact_resultants, interface_profiles};
 
 const WALL: [&str; 3] = ["wall", "wall_ifL", "wall_ifR"];
 
@@ -78,4 +79,87 @@ fn anchor_holds_the_wall_back() {
     println!("head moves {free:.4} m free, {held:.4} m held by {force:?}");
     assert!(free < 0.0, "the wall should lean into the pit");
     assert!(held > 0.7 * free, "held {held}, free {free}");
+}
+
+#[test]
+fn profile_of_an_anchor_is_in_equilibrium_from_head_to_toe() {
+    let (mut model, _) = anchored_wall(150.0);
+    let all = [&WALL[..], &["anchor", "anchor_bond"]].concat();
+    model.stages = vec![stage("wall", &WALL, None), stage("anchor", &all, None)];
+    let mut res = run_model(&model).unwrap();
+    assert!(bolt_profiles(&model, &res.stages[0]).is_empty(), "not installed yet");
+
+    let bolts = bolt_profiles(&model, &res.stages[1]);
+    assert_eq!(bolts.len(), 1);
+    assert_eq!(bolts[0].label(), "anchor #1");
+    assert!((bolts[0].length() - 13.0).abs() < 1e-6);
+    let parts = &bolts[0].segments;
+    assert!(!parts[0].grouted && parts[0].bond.is_none());
+    assert!((parts[0].s[1] - 8.0).abs() < 1e-6);
+    assert!(parts[1..].iter().all(|p| p.grouted && !p.yields()));
+    // Forces are those of one anchor.
+    let spacing = model.bolts["anchor"].spacing_out_of_plane;
+    assert!((parts[0].axial - spacing * res.stages[1].bars["anchor"][0]).abs() < 1e-9);
+
+    // The bond at a node takes up the change of the axial force there, and all of it at the toe.
+    let half = |p: &tensolyth_post::BoltSegment, end: usize| {
+        0.5 * (p.s[1] - p.s[0]) * p.bond.unwrap()[end]
+    };
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 5e-3 * parts[0].axial, "{a} {b}");
+    close(parts[1].axial, parts[0].axial + half(&parts[1], 0));
+    for w in parts[1..].windows(2) {
+        close(w[1].axial, w[0].axial + half(&w[0], 1) + half(&w[1], 0));
+    }
+    let toe = parts.last().unwrap();
+    close(0.0, toe.axial + half(toe, 1));
+
+    // Files from before the bond was kept still show the axial force.
+    res.stages[1].bonds.clear();
+    let old = bolt_profiles(&model, &res.stages[1]);
+    assert!(old[0].segments.iter().all(|p| p.bond.is_none()));
+
+    // Weak grout slips at its limit, and a weak tendon yields.
+    let mut slips = |yields: f64, bond: f64| {
+        model.bolts.get_mut("anchor").unwrap().t_yield = yields;
+        let grout = model.bolts.get_mut("anchor_bond").unwrap();
+        grout.bond.as_mut().unwrap().strength = bond;
+        let res = run_model(&model).unwrap();
+        let parts = bolt_profiles(&model, &res.stages[1]).remove(0).segments;
+        (parts[0].yields(), parts.iter().any(|p| p.slips()))
+    };
+    assert_eq!(slips(500.0, 25.0), (false, true));
+    assert_eq!(slips(500.0, 1e4), (false, false));
+}
+
+#[test]
+fn interface_profiles_run_along_the_wall() {
+    let (mut model, ground) = anchored_wall(0.0);
+    model.stages = vec![stage("wall", &WALL, None), stage("dig", &WALL, Some(&ground))];
+    let res = run_model(&model).unwrap();
+    for s in &res.stages {
+        let profiles = interface_profiles(&model.mesh, s);
+        assert_eq!(profiles.len(), 2, "one unbroken run on each side");
+        for p in &profiles {
+            let length = p.points.last().unwrap().s;
+            assert!((length - 9.0).abs() < 1e-6, "{length}");
+            assert!(p.points.windows(2).all(|w| w[1].s >= w[0].s));
+            // On this straight wall the pressure adds up to the resultant (Simpson's rule).
+            let sum: f64 = p
+                .points
+                .chunks(3)
+                .map(|e| {
+                    let [a, b, c] = [0, 1, 2].map(|k| e[k].row.pressure);
+                    (e[2].s - e[0].s) / 6.0 * (a + 4.0 * b + c)
+                })
+                .sum();
+            let all = compute_contact_resultants(&model.mesh, s);
+            let force = all.iter().find(|r| r.tag == p.tag).unwrap().force[0].abs();
+            assert!((sum - force).abs() < 1e-6 * force.max(1.0), "{sum} {force}");
+        }
+    }
+    // Slip that remains is where the interface has reached its strength, not where it only bends.
+    let last = &res.stages[1];
+    let points: Vec<_> = interface_profiles(&model.mesh, last).into_iter().flat_map(|p| p.points).collect();
+    assert!(points.iter().any(|p| p.row.status == "slip" && p.row.plastic_slip.abs() > 1e-5));
+    assert!(points.iter().all(|p| p.row.plastic_slip.is_finite()));
 }

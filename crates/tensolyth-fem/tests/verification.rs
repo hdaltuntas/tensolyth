@@ -175,6 +175,8 @@ fn test_timoshenko_beam_cantilever_deflection() {
         shotcrete_ea: 0.0,
         shotcrete_ei: 0.0,
         initial_capacity_percent: 100.0,
+        section: None,
+        permeable: false,
     };
     let l = 4.0;
     let p_load = -10.0;
@@ -773,6 +775,8 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
+            section: None,
+            permeable: false,
         },
     );
     let mut interfaces = BTreeMap::new();
@@ -898,6 +902,7 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
             sig_t: 0.0,
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
+            impermeable: false,
         },
     );
 
@@ -1189,13 +1194,15 @@ fn test_cad_custom_slope_auto_edges_pile_wiring_and_tlproj_bundle_roundtrip() {
         drawing: Some(drawing.clone()),
         model: Some(transferred),
         result: Some(solved),
-        srf_result: None,
+        mesh_outdated: true,
+        ..Default::default()
     };
     save_project_bundle(&path, &bundle).unwrap();
     let loaded = load_project_bundle(&path).unwrap();
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(loaded.drawing, Some(drawing));
+    assert!(loaded.mesh_outdated && !loaded.drawing_unrelated);
     assert!(loaded.model.is_some());
     assert!(loaded.result.is_some());
 }

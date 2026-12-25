@@ -9,6 +9,10 @@ struct Window {
     app: TensoLythApp,
     ctx: egui::Context,
     time: f64,
+    /// What the last frames asked of the window itself.
+    commands: Vec<egui::ViewportCommand>,
+    /// What the last frame drew.
+    shapes: Vec<egui::Shape>,
 }
 
 impl Window {
@@ -30,6 +34,8 @@ impl Window {
             app,
             ctx: egui::Context::default(),
             time: 0.0,
+            commands: Vec::new(),
+            shapes: Vec::new(),
         };
         w.frame(vec![]);
         w.frame(vec![]);
@@ -43,14 +49,60 @@ impl Window {
     fn frame_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         // Far enough apart that separate clicks are not a double click.
         self.time += 0.05;
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1340.0, 840.0))),
-            time: Some(self.time),
+        self.run(egui::RawInput {
             events,
             modifiers,
             ..Default::default()
+        });
+    }
+
+    fn run(&mut self, input: egui::RawInput) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1340.0, 840.0))),
+            time: Some(self.time),
+            ..input
         };
-        let _ = self.ctx.run(input, |ctx| self.app.show(ctx));
+        let output = self.ctx.run(input, |ctx| self.app.show(ctx));
+        self.shapes = output.shapes.into_iter().map(|s| s.shape).collect();
+        let windows = output.viewport_output.into_values();
+        self.commands.extend(windows.flat_map(|w| w.commands));
+    }
+
+    /// Click the close button of the window. Returns whether it would close.
+    fn close(&mut self) -> bool {
+        self.commands.clear();
+        let mut input = egui::RawInput::default();
+        let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        root.events.push(egui::ViewportEvent::Close);
+        self.run(input);
+        !self.commands.contains(&egui::ViewportCommand::CancelClose)
+    }
+
+    fn title(&self) -> &str {
+        let title = |c: &'_ egui::ViewportCommand| matches!(c, egui::ViewportCommand::Title(_));
+        match self.commands.iter().rfind(|c| title(c)) {
+            Some(egui::ViewportCommand::Title(t)) => t,
+            _ => "",
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.frame(vec![]);
+    }
+
+    /// Type a command without clicking anywhere first.
+    fn command(&mut self, text: &str) {
+        for c in text.chars() {
+            self.frame(vec![Event::Text(c.to_string())]);
+        }
+        self.key(Key::Enter);
     }
 
     fn screen(&self, p: [f64; 2]) -> Pos2 {
@@ -403,4 +455,698 @@ fn designed_tunnel_comes_with_supports_and_stages() {
     assert!(w.app.cad.insert_tunnel(&mut w.app.drawing).is_err());
     assert_eq!(w.app.drawing.regions.len(), 2);
     assert!(w.app.cad.new_liner_specs.is_empty());
+}
+
+#[test]
+fn typed_commands_draw_without_clicking() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawPolygon;
+    for c in ["14,1", "@3,0", "@9,9", "u", "@0,2", "@2<180"] {
+        w.command(c);
+    }
+    assert_eq!(w.app.cad.draft_pts.len(), 4, "{}", w.app.cad.cli_error);
+    w.command("c");
+    let drawn = &w.app.drawing.regions.last().unwrap().vertices;
+    assert_eq!(drawn.len(), 4);
+    assert_eq!(drawn[..3], [[14.0, 1.0], [17.0, 1.0], [17.0, 3.0]]);
+    assert!((drawn[3][0] - 15.0).abs() < 1e-9 && (drawn[3][1] - 3.0).abs() < 1e-9);
+
+    // The keyboard is free again after each command.
+    w.ctrl(Key::Z);
+    assert_eq!(w.app.drawing.regions.len(), 2);
+
+    w.app.cad.tool = CadTool::DrawLiner;
+    for c in ["14,1", "17,1", "17,3", "close"] {
+        w.command(c);
+    }
+    let ring = &w.app.drawing.lines[0].vertices;
+    assert!(ring.len() == 4 && ring[0] == ring[3]);
+    w.command("14,1");
+    w.command("nonsense");
+    assert!(!w.app.cad.cli_error.is_empty() && w.app.cad.draft_pts.len() == 1);
+    // The first Esc drops the mistyped command, the second one the draft.
+    w.key(Key::Escape);
+    assert!(w.app.cad.cli_input.is_empty() && w.app.cad.draft_pts.len() == 1);
+    w.key(Key::Escape);
+    assert!(w.app.cad.draft_pts.is_empty() && w.app.cad.cli_input.is_empty());
+}
+
+#[test]
+fn clicks_snap_to_the_drawing_and_close_a_sound_polygon() {
+    let mut w = Window::open();
+    w.app.cad.snap = false;
+    w.app.cad.tool = CadTool::DrawPolygon;
+    // Near the middle of the bottom, a corner of the pit, and the right side.
+    w.click([10.1, 0.1]);
+    w.click([12.1, 5.9]);
+    w.click([19.9, 3.3]);
+    let draft = w.app.cad.draft_pts.clone();
+    assert_eq!(draft[..2], [[10.0, 0.0], [12.0, 6.0]]);
+    assert!(draft[2][0] == 20.0 && (draft[2][1] - 3.3).abs() < 0.05);
+    w.click([10.1, 0.1]);
+    assert_eq!(w.app.drawing.regions.last().unwrap().vertices, draft, "closed at its start");
+
+    // A bow tie stays a draft.
+    for p in [[1.0, 1.0], [4.0, 4.0], [4.0, 1.0], [1.0, 4.0]] {
+        w.click(p);
+    }
+    w.key(Key::Enter);
+    assert!(w.app.drawing.regions.len() == 3 && !w.app.cad.cli_error.is_empty());
+    w.command("u");
+    w.command("u");
+    w.click([4.0, 2.0]);
+    w.key(Key::Enter);
+    assert_eq!(w.app.drawing.regions.len(), 4);
+}
+
+#[test]
+fn dragged_corner_takes_supports_and_loads_along_in_one_step() {
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    w.app.place_point_load([16.0, 10.0]);
+    let wall = vec![[14.0, 10.0], [14.0, 5.0]];
+    w.app.drawing.add_line("wall", wall, tensolyth_cad::CadLineKind::Pile);
+    w.frame(vec![]);
+    w.app.restart_history();
+    let before = w.app.drawing.clone();
+    let load_at = |w: &Window| {
+        let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
+        p.at.unwrap()
+    };
+
+    w.drag([20.0, 10.0], [20.0, 8.0]);
+    let surface = |x: f64| 10.0 - 2.0 * x / 20.0;
+    let d = &w.app.drawing;
+    assert_eq!(d.regions[0].vertices[2], [20.0, 8.0]);
+    assert!((d.lines[0].vertices[0][1] - surface(14.0)).abs() < 1e-9);
+    assert!((d.regions[1].vertices[2][1] - surface(12.0)).abs() < 1e-9, "the pit too");
+    assert!((load_at(&w)[1] - surface(16.0)).abs() < 1e-9);
+    assert_eq!(d.load_points, [load_at(&w)]);
+    assert!(w.app.remesh(), "{}", w.app.status_text);
+    let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
+    assert_eq!(w.model().mesh.coords[p.node], load_at(&w));
+
+    w.ctrl(Key::Z);
+    assert_eq!(w.app.drawing, before);
+    assert_eq!(load_at(&w), [16.0, 10.0]);
+    assert!(!w.app.history.can_undo());
+
+    // Passing over a place that would break the polygon is harmless.
+    w.drag([20.0, 10.0], [-3.0, -3.0]);
+    assert!(tensolyth_cad::is_simple_polygon(&w.app.drawing.regions[0].vertices));
+}
+
+#[test]
+fn objects_are_selected_one_below_the_other_and_deleted() {
+    let mut w = Window::open();
+    let wall = vec![[12.0, 10.0], [12.0, 7.0], [12.0, 3.0]];
+    w.app.drawing.add_line("wall", wall, tensolyth_cad::CadLineKind::Pile);
+    w.app.drawing.add_refinement_zone("fine", [4.0, 3.0], 2.0, 0.5);
+    w.frame(vec![]);
+    let name = |w: &Window| {
+        let selected = w.app.cad.selected.map(|s| s.object);
+        selected.map(|o| w.app.drawing.object_name(o).to_string()).unwrap_or_default()
+    };
+    w.click([12.0, 8.5]);
+    assert_eq!(name(&w), "wall");
+    w.click([12.0, 8.5]);
+    assert_eq!(name(&w), "pit");
+    w.click([16.0, 5.0]);
+    assert_eq!(name(&w), "");
+    w.key(Key::Delete);
+    assert_eq!(w.app.drawing.lines.len(), 1, "nothing selected");
+
+    w.click([12.0, 7.0]);
+    w.key(Key::Delete);
+    assert_eq!(w.app.drawing.lines[0].vertices, [[12.0, 10.0], [12.0, 3.0]]);
+    w.key(Key::Delete);
+    assert!(w.app.drawing.lines.is_empty());
+    w.ctrl(Key::Z);
+    assert_eq!(w.app.drawing.lines.len(), 1);
+
+    // The zone is resized by its rim and moved by its center without panning the view.
+    let center = w.app.view_center;
+    w.drag([6.0, 3.0], [7.0, 3.0]);
+    w.drag([4.0, 3.0], [5.0, 4.0]);
+    let z = &w.app.drawing.refinement_zones[0];
+    assert_eq!((z.center, z.radius), ([5.0, 4.0], 3.0));
+    assert_eq!(w.app.view_center, center);
+    w.click([5.0, 4.0]);
+    w.key(Key::Delete);
+    assert!(w.app.drawing.refinement_zones.is_empty());
+}
+
+#[test]
+fn unsaved_work_is_marked_and_guarded() {
+    let path = std::env::temp_dir().join(format!("tensolyth_gui_{}.tlproj", std::process::id()));
+    let mut w = Window::open();
+    assert_eq!(w.title(), "Untitled — TensoLyth");
+    assert!(w.close(), "nothing to lose");
+
+    w.app.drawing.mesh_size = 1.7;
+    w.frame(vec![]);
+    assert_eq!(w.title(), "Untitled* — TensoLyth");
+    assert!(w.app.save_to(&path));
+    w.frame(vec![]);
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    assert_eq!(w.title(), format!("{name} — TensoLyth"));
+
+    w.app.drawing.mesh_size = 1.9;
+    w.frame(vec![]);
+    assert!(w.app.has_unsaved_work());
+    w.ctrl(Key::Z);
+    assert!(!w.app.has_unsaved_work(), "back at what is in the file");
+    w.ctrl(Key::Y);
+
+    // Closing asks; staying keeps everything, saving lets the window go.
+    assert!(!w.close());
+    let ctx = w.ctx.clone();
+    w.app.answer_unsaved(&ctx, None);
+    assert!(w.app.has_unsaved_work() && w.app.project.asking.is_none());
+    w.app.leave(&ctx, Leave::Example(0));
+    assert_eq!(w.app.project.asking, Some(Leave::Example(0)));
+    assert_eq!(w.app.drawing.mesh_size, 1.9);
+    w.frame(vec![]);
+    w.key(Key::Escape);
+    assert_eq!(w.app.project.asking, None);
+    assert!(!w.close());
+    w.commands.clear();
+    w.app.answer_unsaved(&ctx, Some(true));
+    w.frame(vec![]);
+    assert!(w.commands.contains(&egui::ViewportCommand::Close));
+    assert!(w.close());
+
+    // The file knows that its mesh is older than its drawing.
+    let mut other = Window::open();
+    other.app.open_from(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(other.app.drawing.mesh_size, 1.9);
+    assert!(other.app.mesh_outdated && !other.app.has_unsaved_work());
+    assert_eq!(other.app.project.path.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+fn new_results_count_as_unsaved_work() {
+    let mut w = Window::open();
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    assert!(w.app.result.is_some() && w.app.has_unsaved_work());
+}
+
+#[test]
+fn dxf_comes_with_its_piezometric_line() {
+    let path = std::env::temp_dir().join(format!("tensolyth_gui_{}.dxf", std::process::id()));
+    let mut w = Window::open();
+    let line = vec![[0.0, 8.0], [20.0, 6.0]];
+    let water = WaterCondition::piezo(line).unwrap();
+    w.app.model.as_mut().unwrap().stages[1].water = water.clone();
+    export_dxf(&path, &w.app.drawing, Some((w.model(), 1))).unwrap();
+    let mut other = Window::open();
+    other.app.import_dxf_from(&path);
+    let _ = std::fs::remove_file(&path);
+    other.frame(vec![]);
+    assert_eq!(other.app.drawing.regions.len(), 2);
+    assert!(other.model().stages.iter().all(|s| s.water == water));
+    assert!(other.app.mesh_outdated && other.app.remesh());
+}
+
+/// The default model with a second stage that carries more load, solved.
+fn solved() -> Window {
+    let mut w = Window::open();
+    w.app.load_example(0);
+    let model = w.app.model.as_mut().unwrap();
+    let mut heavy = model.stages[0].clone();
+    heavy.name = "heavy".into();
+    for load in &mut heavy.loads {
+        if let StageLoad::Edge(e) = load {
+            e.qn *= 3.0;
+        }
+    }
+    model.stages.push(heavy);
+    w.app.restart_history();
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    assert_eq!(w.app.result.as_ref().unwrap().stages.len(), 2, "{}", w.app.status_text);
+    w.app.selected_stage = 0;
+    w.frame(vec![]);
+    w
+}
+
+impl Window {
+    /// Meshes drawn with the palette: the elements and the legend.
+    fn contour_meshes(&self) -> Vec<&egui::Mesh> {
+        let meshes = self.shapes.iter().filter_map(|s| match s {
+            egui::Shape::Mesh(m) => Some(&**m),
+            _ => None,
+        });
+        meshes.filter(|m| m.texture_id != egui::TextureId::default()).collect()
+    }
+
+    fn lines_of(&self, color: egui::Color32) -> usize {
+        let drawn = |s: &&egui::Shape| match s {
+            egui::Shape::LineSegment { stroke, .. } => stroke.color == color,
+            _ => false,
+        };
+        self.shapes.iter().filter(drawn).count()
+    }
+
+    /// Lowest and highest place in the palette among the elements, over the drawn vertices.
+    fn palette_use(&self) -> (f32, f32) {
+        let mesh = self.contour_meshes()[0];
+        let used = mesh.indices.iter().map(|&i| mesh.vertices[i as usize].uv.x);
+        used.fold((f32::MAX, f32::MIN), |(lo, hi), u| (lo.min(u), hi.max(u)))
+    }
+}
+
+#[test]
+fn elements_are_drawn_as_one_smooth_mesh() {
+    let mut w = solved();
+    let ne: usize = w.model().mesh.continuum_blocks().map(|(_, b)| b.ne()).sum();
+    let meshes = w.contour_meshes();
+    assert_eq!(meshes.len(), 2, "elements and legend");
+    assert_eq!(meshes[0].indices.len(), 3 * 4 * ne);
+    let (lo, hi) = w.palette_use();
+    assert!(lo < 0.01 && hi > 0.99);
+
+    // Contour lines alone leave the ground in the colours of its materials.
+    w.app.contour.fill = contour::Fill::Off;
+    w.app.contour.lines = true;
+    w.frame(vec![]);
+    assert_eq!(w.contour_meshes().len(), 1, "only the legend");
+
+    // Without excess pore pressure there is nothing to scale by.
+    w.app.selected_field = ScalarField::ExcessPore;
+    w.frame(vec![]);
+    assert!(w.contour_meshes().is_empty());
+}
+
+#[test]
+fn locked_scale_is_the_same_in_every_stage() {
+    let mut w = solved();
+    w.app.contour.range = contour::RangeMode::AllStages;
+    w.frame(vec![]);
+    let light = w.palette_use().1;
+    w.app.selected_stage = 1;
+    w.frame(vec![]);
+    let heavy = w.palette_use().1;
+    assert!(heavy > 0.99 && light < 0.9, "{light} {heavy}");
+
+    // A custom range starts out as that one and then stays as it is set.
+    w.app.contour.range = contour::RangeMode::Custom;
+    w.frame(vec![]);
+    assert!((w.palette_use().1 - heavy).abs() < 1e-6);
+    let key = (ScalarField::DispMag, StressSign::TensionPositive);
+    w.app.contour.custom.get_mut(&key).unwrap().1 *= 2.0;
+    w.frame(vec![]);
+    assert!((w.palette_use().1 - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn stress_sign_turns_the_scale_around() {
+    let mut w = solved();
+    w.app.selected_field = ScalarField::S1;
+    w.app.contour.range = contour::RangeMode::Custom;
+    w.frame(vec![]);
+    w.app.results_win.stress_sign = StressSign::CompressionPositive;
+    w.frame(vec![]);
+    let range = |field, sign| w.app.contour.custom[&(field, sign)];
+    let largest = range(ScalarField::S1, StressSign::CompressionPositive);
+    assert!(largest.1 > 0.0, "the ground is compressed");
+    w.app.selected_field = ScalarField::S3;
+    w.app.results_win.stress_sign = StressSign::TensionPositive;
+    w.frame(vec![]);
+    let s3 = w.app.contour.custom[&(ScalarField::S3, StressSign::TensionPositive)];
+    assert_eq!(largest, (-s3.1, -s3.0));
+}
+
+impl Window {
+    /// Run the strength reduction on the slope example, coarsely.
+    fn slope_with_srf() -> Self {
+        let mut w = Window::open();
+        let slope = tensolyth_examples::EXAMPLES.iter().position(|e| e.id == "plaxis_bishop_slope");
+        w.app.load_example(slope.unwrap());
+        w.app.srf.options.tol = 0.2;
+        w.app.srf.options.f_max = 4.0;
+        let ctx = w.ctx.clone();
+        w.app.start_srf(&ctx);
+        let mut seen_running = false;
+        while w.app.solving {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            w.frame(vec![]);
+            seen_running |= w.app.solving && !w.app.srf.trials.is_empty();
+        }
+        assert!(seen_running, "trials arrive while the analysis runs");
+        assert!(w.app.srf_result.is_some(), "{}", w.app.status_text);
+        w.frame(vec![]);
+        w
+    }
+}
+
+#[test]
+fn critical_srf_state_is_shown_and_kept_in_the_file() {
+    let mut w = Window::slope_with_srf();
+    let factor = w.app.srf_result.as_ref().unwrap().factor;
+    assert_eq!(w.app.srf.trials.len(), w.app.srf_result.as_ref().unwrap().trials.len());
+    // It comes up by itself, though the model itself has not been solved.
+    assert!(w.app.result.is_none() && w.app.post_cache.critical);
+    let name = &w.app.shown_results().0.unwrap().stages[0].name;
+    assert!(name.ends_with(&format!("at SRF {factor:.3}")), "{name}");
+    w.app.selected_field = ScalarField::GammaMax;
+    w.app.results_win.show_query = true;
+    w.app.results_win.show_interpret = true;
+    w.app.results_win.queried_node = Some(0);
+    w.frame(vec![]);
+    assert_eq!(w.contour_meshes().len(), 2);
+
+    // The solved stage and the critical state do not mix up their fields.
+    let key = (0, ScalarField::GammaMax);
+    let critical = w.app.post_cache.fields[&key].values.clone();
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    w.frame(vec![]);
+    assert!(w.app.srf_result.is_some() && !w.app.post_cache.critical);
+    assert_ne!(w.app.post_cache.fields[&key].values, critical);
+    w.app.show_critical();
+    w.frame(vec![]);
+    assert_eq!(w.app.post_cache.fields[&key].values, critical);
+
+    let path = std::env::temp_dir().join(format!("tensolyth_srf_{}.tlproj", std::process::id()));
+    assert!(w.app.save_to(&path), "{}", w.app.status_text);
+    let mut other = Window::open();
+    other.app.open_from(&path);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(other.app.srf.options, w.app.srf.options);
+    assert_eq!(other.app.srf.trials.len(), w.app.srf.trials.len());
+    other.app.show_critical();
+    other.app.selected_field = ScalarField::GammaMax;
+    other.frame(vec![]);
+    assert!(other.app.post_cache.critical && other.contour_meshes().len() == 2);
+
+    // Editing the model discards the state along with the other results.
+    other.app.invalidate_results();
+    other.frame(vec![]);
+    assert!(!other.app.post_cache.critical && other.app.srf.trials.is_empty());
+}
+
+#[test]
+fn search_area_is_picked_on_the_canvas() {
+    let mut w = Window::open();
+    w.app.mode = WorkspaceMode::MeshAndResults;
+    // The panels take two frames to settle.
+    w.frame(vec![]);
+    w.frame(vec![]);
+    w.app.srf.picking_area = true;
+    w.click([3.0, 2.0]);
+    assert!(w.app.srf.picking_area && w.app.srf.options.search_area.is_none());
+    w.click([9.0, 7.0]);
+    let [a, b] = w.app.srf.options.search_area.unwrap();
+    for (p, q) in [(a, [3.0, 2.0]), (b, [9.0, 7.0])] {
+        assert!((p[0] - q[0]).abs() < 0.05 && (p[1] - q[1]).abs() < 0.05);
+    }
+    assert!(!w.app.srf.picking_area);
+    w.app.srf.picking_area = true;
+    w.click([1.0, 1.0]);
+    w.key(Key::Escape);
+    assert!(!w.app.srf.picking_area && w.app.srf.first_corner.is_none());
+}
+
+#[test]
+fn every_field_draws_and_the_undeformed_outline_follows_the_scale() {
+    let mut w = Window::slope_with_srf();
+    for field in [
+        ScalarField::SxxTotal,
+        ScalarField::SyyTotal,
+        ScalarField::S1Total,
+        ScalarField::S3Total,
+        ScalarField::StrengthFactor,
+        ScalarField::Exx,
+        ScalarField::Eyy,
+        ScalarField::Ev,
+    ] {
+        for sign in [StressSign::TensionPositive, StressSign::CompressionPositive] {
+            w.app.selected_field = field;
+            w.app.results_win.stress_sign = sign;
+            w.frame(vec![]);
+            assert_eq!(w.contour_meshes().len(), 2, "{field:?} {sign:?}");
+        }
+    }
+    // Total and effective stresses are not mixed up in the cache.
+    assert!(!w.app.post_cache.total_spr_by_stage.is_empty());
+
+    let outline = |w: &mut Window, scale| {
+        w.app.deform_scale = scale;
+        w.frame(vec![]);
+        w.lines_of(stage_canvas::UNDEFORMED)
+    };
+    assert_eq!(outline(&mut w, 0.0), 0);
+    assert!(outline(&mut w, 20.0) > 10);
+}
+
+/// An example, solved and shown at its last stage.
+fn solved_example(id: &str) -> Window {
+    let mut w = Window::open();
+    let example = tensolyth_examples::EXAMPLES.iter().position(|e| e.id == id);
+    w.app.load_example(example.unwrap());
+    let ctx = w.ctx.clone();
+    w.app.start_solve(&ctx);
+    while w.app.solving {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.app.poll_worker();
+    }
+    assert!(w.app.result.is_some(), "{}", w.app.status_text);
+    w.app.selected_stage = w.model().stages.len() - 1;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    w
+}
+
+impl Window {
+    /// Everything written in the last frame.
+    fn texts(&self) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        self.shapes.iter().for_each(|s| collect(s, &mut out));
+        out
+    }
+
+    fn says(&self, text: &str) -> bool {
+        self.texts().iter().any(|t| t.contains(text))
+    }
+}
+
+#[test]
+fn clicked_anchor_opens_its_chart() {
+    let mut w = solved_example("rs2_b5_embedded_tieback");
+    let stage = w.app.result.as_ref().unwrap().stages.last().unwrap();
+    let bolts = bolt_profiles(w.model(), stage);
+    let force = |s: &tensolyth_post::BoltSegment| s.axial.abs();
+    let largest = bolts.iter().flat_map(|b| &b.segments).map(force).fold(0.0, f64::max);
+    assert!(largest > 0.0);
+    assert!(w.says(&format!("T = {largest:.1} kN")), "{:?}", w.texts());
+    w.app.results_win.layers.bolts = result_layers::BoltDiagram::Off;
+    w.frame(vec![]);
+    assert!(!w.says("T = "));
+
+    let [a, b] = bolts[0].segments[0].nodes.map(|n| w.model().mesh.coords[n]);
+    let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+    w.app.deform_scale = 0.0;
+    w.frame(vec![]);
+    w.click(middle);
+    assert_eq!(w.app.results_win.layers.bolt, Some((bolts[0].tag.clone(), 1)));
+    assert!(w.app.results_win.show_structures);
+    w.frame(vec![]);
+    assert!(w.says("Largest use"));
+}
+
+#[test]
+fn groundwater_layers_show_the_flow() {
+    let mut w = solved_example("plaxis_dupuit_seepage");
+    assert!(w.lines_of(result_layers::WATER_TABLE) > 5);
+    assert_eq!(w.lines_of(result_layers::FLOW), 0);
+    let layers = &mut w.app.results_win.layers;
+    (layers.vectors, layers.equipotentials) = (true, true);
+    w.frame(vec![]);
+    assert!(w.lines_of(result_layers::FLOW) > 30);
+    assert!(w.lines_of(result_layers::EQUIPOTENTIAL) > 50);
+
+    // A section drawn upwards through the dam.
+    w.app.results_win.layers.picking_section = true;
+    w.click([10.0, -0.5]);
+    w.click([10.0, 10.5]);
+    let layers = &w.app.results_win.layers;
+    assert!(layers.section.is_some() && !layers.picking_section);
+    w.frame(vec![]);
+    let q = w.app.post_cache.discharge.unwrap().2.unwrap();
+    assert!((q / 1.9e-5 - 1.0).abs() < 0.05, "{q}");
+    assert!(w.says(&format!("Q = {q:.3e} m3/s/m")));
+
+    // Outside the ground there is none, and Esc gives up a section half drawn.
+    w.app.results_win.layers.section = Some([[50.0, 0.0], [50.0, 5.0]]);
+    w.frame(vec![]);
+    assert!(w.app.post_cache.discharge.unwrap().2.is_none());
+    w.app.results_win.layers.picking_section = true;
+    w.click([5.0, 1.0]);
+    w.key(Key::Escape);
+    let layers = &w.app.results_win.layers;
+    assert!(!layers.picking_section && layers.section_start.is_none());
+}
+
+#[test]
+fn support_capacity_keeps_results_and_joins_the_undo() {
+    let mut w = solved_example("lined_tunnel");
+    w.app.capacity.open = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("no strengths yet"));
+    let liner = w.app.model.as_mut().unwrap().liners.get_mut("shotcrete").unwrap();
+    liner.section = Some(tensolyth_model::LinerSection::plain(liner));
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("M-N: smallest FS") && w.says("V-N: smallest FS"), "{:?}", w.texts());
+    assert!(!w.says("Solved with EA"), "a plain section has the stiffness of the liner");
+    assert!(w.app.result.is_some());
+    w.ctrl(Key::Z);
+    assert!(w.model().liners["shotcrete"].section.is_none());
+}
+
+#[test]
+fn interface_diagrams_show_pressure_and_opening() {
+    let mut w = solved_example("unilateral_contact");
+    let show = |w: &mut Window, stage, diagram| {
+        w.app.selected_stage = stage;
+        w.app.results_win.layers.interfaces = diagram;
+        w.frame(vec![]);
+        w.frame(vec![]);
+    };
+    // Pressed together first, then lifted by 5 mm.
+    show(&mut w, 0, InterfaceDiagram::Pressure);
+    assert!(w.says("299.1 kPa"), "{:?}", w.texts());
+    show(&mut w, 0, InterfaceDiagram::Gap);
+    assert!(!w.says(" mm"), "closed");
+    show(&mut w, 1, InterfaceDiagram::Gap);
+    assert!(w.says("5.00 mm"));
+    w.app.results_win.show_contact = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("Plastic slip") && !w.says("older version"));
+}
+
+#[test]
+fn query_line_takes_corners_and_outlines() {
+    let mut w = solved_example("lined_tunnel");
+    w.app.deform_scale = 0.0;
+    w.app.results_win.query_pick = QueryPick::Line;
+    w.click([-15.0, 10.0]);
+    w.click([0.0, 10.0]);
+    assert_eq!(w.app.results_win.query_draft.len(), 2);
+    w.double_click([15.0, 14.0]);
+    let query = w.app.results_win.query.clone();
+    assert_eq!((query.len(), w.app.results_win.query_pick), (3, QueryPick::Off));
+    assert!((query[1][0]).abs() < 0.1 && (query[1][1] - 10.0).abs() < 0.1);
+    assert!(w.app.results_win.show_query);
+    w.frame(vec![]);
+    let (_, profiles) = w.app.post_cache.profiles.as_ref().unwrap();
+    assert_eq!(profiles.len(), 2, "one for each stage");
+    assert!(profiles.iter().all(|p| p.values.iter().all(|v| v.is_finite())));
+
+    // Enter ends a line as well, and Esc gives one up.
+    w.app.results_win.show_query = false;
+    w.app.results_win.query_pick = QueryPick::Line;
+    w.click([-15.0, -10.0]);
+    w.click([15.0, -10.0]);
+    w.key(Key::Enter);
+    assert_eq!(w.app.results_win.query.len(), 2);
+    w.app.results_win.show_query = false;
+    w.app.results_win.query_pick = QueryPick::Line;
+    w.click([0.0, 15.0]);
+    w.key(Key::Escape);
+    assert!(w.app.results_win.query_draft.is_empty() && w.app.results_win.query.len() == 2);
+
+    w.app.results_win.query_pick = QueryPick::Outline;
+    w.click([0.0, 0.0]);
+    let around = &w.app.results_win.query;
+    assert!(around.len() > 20 && around[0] == around[around.len() - 1]);
+    w.frame(vec![]);
+    // Shared by a tunnel and the ground around it, so every point has a value.
+    let (_, profiles) = w.app.post_cache.profiles.as_ref().unwrap();
+    assert!(profiles[1].values.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn resting_pointer_tells_the_values_below() {
+    let mut w = solved_example("rs2_b5_embedded_tieback");
+    w.app.deform_scale = 0.0;
+    w.frame(vec![]);
+    let rest = |w: &mut Window, p| {
+        let at = w.screen(p);
+        w.frame(vec![Event::PointerMoved(at)]);
+        assert!(!w.says("Region "), "not while it moves");
+        w.time += 1.0;
+        w.frame(vec![]);
+        w.frame(vec![]);
+    };
+    rest(&mut w, [17.0, 3.0]);
+    assert!(w.says("Region ") && w.says("|u| [m]: "), "{:?}", w.texts());
+    let stage = w.app.result.as_ref().unwrap().stages.last().unwrap();
+    let part = bolt_profiles(w.model(), stage).remove(0).segments.remove(0);
+    let [a, b] = part.nodes.map(|n| w.model().mesh.coords[n]);
+    rest(&mut w, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]);
+    assert!(w.says(&format!("T = {:.1} of", part.axial)));
+    w.app.results_win.data_tips = false;
+    w.frame(vec![]);
+    assert!(!w.says("Region "));
+}
+
+#[test]
+fn node_history_runs_over_all_stages() {
+    let mut w = solved_example("lined_tunnel");
+    w.app.results_win.queried_node = Some(0);
+    w.app.results_win.show_interpret = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("Stage history"), "{:?}", w.texts());
+}
+
+#[test]
+fn exports_write_files_and_leave_the_window_alone() {
+    let mut w = solved_example("rs2_b5_embedded_tieback");
+    let (canvas, before) = (w.app.canvas, w.contour_meshes().len());
+    let picture = w.app.picture(2.0);
+    assert_eq!(picture.width, (2.0 * canvas.width()).round() as usize);
+    // Contours in many colours above, and a white title block below.
+    let colors: std::collections::HashSet<_> = picture.pixels.iter().collect();
+    assert!(colors.len() > 500);
+    assert_eq!(picture.pixels[picture.pixels.len() - 1], [255; 3]);
+    w.frame(vec![]);
+    assert_eq!((w.app.canvas, w.contour_meshes().len()), (canvas, before));
+
+    let dir = std::env::temp_dir().join(format!("tensolyth_exports_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for kind in Export::ALL {
+        let path = dir.join(format!("{kind:?}.{}", kind.file().1));
+        w.app.export(kind, &path);
+        assert!(w.app.status_text.starts_with("Exported"), "{}", w.app.status_text);
+        assert!(std::fs::metadata(&path).unwrap().len() > 100, "{kind:?}");
+    }
+    w.app.export(Export::Svg, &dir.join("missing").join("a.svg"));
+    assert!(w.app.status_text.starts_with("Export failed"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

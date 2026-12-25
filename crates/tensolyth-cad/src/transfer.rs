@@ -49,6 +49,8 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
                             shotcrete_ea: 0.0,
                             shotcrete_ei: 0.0,
                             initial_capacity_percent: 100.0,
+                            section: None,
+                            permeable: false,
                         },
                     );
                     newly_added_tags.push(tag.clone());
@@ -128,6 +130,7 @@ fn default_interface_spec(model: &Model, block: &ElementBlock, tag: &str) -> Int
             sig_t: 0.0,
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
+            impermeable: false,
         })
 }
 
@@ -323,6 +326,11 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
         st.active_structures
             .retain(|t| valid_struct_tags.contains(t));
         filter_water_sets(&mut st.water, &new_mesh);
+        st.drains.retain(|d| new_mesh.node_sets.contains_key(&d.node_set));
+        st.sealed.retain(|s| new_mesh.node_sets.contains_key(s));
+        if let Some(time) = &mut st.time {
+            time.transient_seepage &= matches!(st.water, WaterCondition::Seepage { .. });
+        }
     }
 
     let mut model = Model {

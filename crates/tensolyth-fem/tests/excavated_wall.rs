@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use tensolyth_cad::{transfer_model, CadLineKind, Drawing};
 use tensolyth_core::{ElemType, PlasticFlag, GAMMA_W};
 use tensolyth_fem::{run_model, StageResult};
+use tensolyth_io::{load_project_bundle, save_project_bundle, ProjectBundle};
 use tensolyth_model::{InitialStress, MaterialSpec, Model, Stage, WaterCondition};
 
 /// 20 x 10 m of soil with a wall at x = 8 m down to y = 2 m and a pit in front of it down to
@@ -156,6 +157,27 @@ fn weightless_backfill_starts_without_contact_stress() {
         .map(|p| p.0[0].hypot(p.0[1]))
         .fold(0.0, f64::max);
     assert!(stress < 0.5, "fill starts with {stress:.3} kPa on the wall");
+    // What the bare wall moved before is not slip of the new contact.
+    let slip = res.stages.last().unwrap().interface_plastic["wall_ifR"].iter();
+    let slip = slip.chain(&res.stages.last().unwrap().interface_plastic["wall_ifL"]);
+    assert!(slip.flatten().all(|v| v.is_finite()));
+
+    // Bare, buried, and new contacts all come back from a file.
+    let path = std::env::temp_dir().join(format!("tensolyth_wall_{}.tlproj", std::process::id()));
+    let bundle =
+        ProjectBundle { model: Some(model), result: Some(res.clone()), ..Default::default() };
+    save_project_bundle(&path, &bundle).unwrap();
+    let back = load_project_bundle(&path).unwrap().result.unwrap();
+    let _ = std::fs::remove_file(&path);
+    for (a, b) in res.stages.iter().zip(&back.stages) {
+        assert!(a.interface_plastic.keys().eq(b.interface_plastic.keys()));
+        let of = |s: &StageResult| -> Vec<f64> {
+            s.interface_plastic.values().flatten().flatten().copied().collect()
+        };
+        let (a, b) = (of(a), of(b));
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-15));
+    }
 }
 
 #[test]

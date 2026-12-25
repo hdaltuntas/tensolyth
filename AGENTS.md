@@ -4,25 +4,41 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ---
 
-## 0. Mevcut Durum (24 Aralık 2026)
+## 0. Mevcut Durum (25 Aralık 2026)
 
-- **Tamamlanan:** P0 ile P1.1, P1.2, P1.3 ve P1.4. **Sıradaki iş: P1.5** (yakalama modları, tuvalde düzenleme, kayıt akışı, DXF).
-- **Doğrulama:** `cargo check` uyarısız, 108 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2'nin tamamı (P2.1–P2.5), P3.1. **Sıradaki iş: P3.2** (ileri zemin, kaya ve eklem bünye modelleri, eklem ağları).
+- **Doğrulama:** `cargo check` uyarısız, 200 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
-- Bölge köşesi sürüklenince üzerindeki kaplama, kazık ve eklem çizgileri birlikte taşınmıyor (P1.5'te çözülecek).
+- `Delete` çizgilerden tek köşe silebilir, bölgelerden silemez: kenar adları sıra numarasına bağlı olduğundan mesnet ve yükler başka kenara kayardı. Bölge seçiliyken `Delete` bölgeyi siler.
+- DXF nesne adlarını taşımaz (bulon grupları ve arayüz halkaları hariç) ve blokları (`INSERT`) okumaz. Koordinatlar metre sayılır; dosyanın birimi farklıysa günlükte uyarı çıkar.
 - Enjeksiyonlu bulon veya ankraj kökü bir eklemi ya da arayüzlü duvarı kesiyorsa ağ üretimi nedenini söyleyip duruyor.
 - Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
+- SRF arama bölgesi dikdörtgendir ve elemanları merkezlerine göre ayırır. Ayarları projeye SRF sonucuyla birlikte kaydedilir; sonuç yoksa kaydedilmez.
+- Dayanım faktörü, toplam gerilme ve birim deformasyon konturları eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir (arayüz bunu söyler).
+- Bulon aderansı ve arayüzün plastik kayması eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir.
+- Kapasite zarfları kesitin göçmeye kadar elastik kaldığını varsayar; betonarmede donatının akmasından sonraki kapasiteyi göstermez. Kaplama Tasarımcısı dışındaki kaplamaların kesit ve dayanımları kapasite penceresinde girilir.
+- Debi kesiti, palplanş ucu gibi tekil noktalarda biterse debiyi eksik verir (denenen ağda %13). Kesiti duvardan uzakta, zeminin dışına taşırarak çizin.
+- Yeni `.tlproj` dosyalarının (sürüm 2) sonuçlarını eski TensoLyth sürümleri okuyamaz; eski dosyalar yeni sürümde açılır.
+- SVG ve DXF şekilleri deforme olmamış geometriyi gösterir; deforme görünüm yalnızca PNG'de vardır.
+- Akış okları ve debi yalnızca sızma koşullarıyla çözülen aşamalarda vardır.
+- Süreli aşamalarda yükler süre boyunca eşit artar; ani yük için önüne süresiz bir aşama koyun. Arayüzlerin kendi aşırı boşluk suyu basıncı yoktur, normal gerilmelerinin içindedir.
+- Zamana bağlı sızmada su yükleri deformasyondan etkilenmez; deformasyon da aşama sonundaki su yüklerini görür. Drenajlı malzemelerle kullanın: drenajsız malzemede aşırı basınç gecikmeyi zaten içerdiğinden gecikme iki kez sayılır; orada kararlı sızma seçin.
+- `T3` ağları drenajsız aşamalarda `mixed_undrained` açılmadan olması gerekenin çok altında oturma verir. Ayar kapalı gelir.
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
+
+### Açılmayan eski proje dosyaları
+Kazılı aşama sonuçları veya SRF sonucu içeren `.tlproj` dosyaları kaydediliyor ama açılmıyordu (`invalid type: null`). Dosyalar sağlamdı; artık açılıyorlar. Eski SRF sonuçlarında kritik durum bulunmaz, görmek için SRF yeniden çalıştırılmalı.
 
 ### Sonuçları değiştiren düzeltmeler
 Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 - İki taraflı arayüzlü duvarlar ve `Reset disp` kullanan aşamalar.
 - Kürlenen püskürtme beton ve kohezyonlu `Goodman` arayüzleri.
 - Duvarsız arayüz içeren sızma modelleri ve birden fazla poligondan oluşan CAD modelleri.
+- Çizim değiştirilip yeniden ağlanmadan kaydedilmiş eski `.tlproj` dosyaları: ağın eski olduğu dosyada yazmıyordu, açınca ağ günceldi sanılıyordu. Yeni dosyalar bunu saklıyor.
 
 ---
 
@@ -37,7 +53,7 @@ Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 | **L2** | `crates/tensolyth-mesh` | Yapısal ve yapısal olmayan (`spade` CDT) ağ üretimi, kesişim bölme, `DistanceSize`, `add_beams`, `add_bar`, `add_embedded_bonded_bar`, `add_unbonded_tendon`, `insert_interface`, `mesh_quality`, düzlemsel çizge ve yüz çıkarımı (`planar.rs`), kaya eklemleri (`joints.rs`), üçgenden dörtgene dönüşüm (`quads.rs`) |
 | **L3** | `crates/tensolyth-fem` | Eleman kinematiği (`T3`, `T6`, B-bar `Q4`, `Q8`), elasto-plastik bünye modelleri, `faer` + Ruiz ölçeklemeli paralel seyrek LU (`linsolve.rs`), `rayon` paralel Gauss integrasyonu, aşamalı sızma (`seepage.rs`), statik/SRF çözücü |
 | **L4** | `crates/tensolyth-post` | Zienkiewicz-Zhu `spr_stress`, asal gerilmeler, `line_profile`, `gravity_equilibrium_budget`, `compute_contact_resultants`, `beam_force_profile` |
-| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), DXF içe/dışa aktarım |
+| **L5a** | `crates/tensolyth-cad` | Parametrik 2B CAD (`Drawing`), NATM tünel kesiti ve aşamaları (`tunnel.rs`, `natm.rs`), kompozit kaplama (`LiningSystem`, `lib.rs`), bulon/ankraj (`bolts.rs`), ağ ayarları (`meshing.rs`), yüz tabanlı bölge numaralama (`regions.rs`), yeniden ağlama aktarımı (`transfer_model`), nesne yakalama (`snap.rs`), seçme/sürükleme/silme (`edit.rs`), katmanlı DXF içe/dışa aktarım (`dxf_exchange.rs`) |
 | **L5b** | `crates/tensolyth-io` | `.tlproj` ZIP paketi (`ProjectBundle`: `manifest.json`, `drawing.json`, `model.json`, `results.json`, `srf.json`), VTU, CSV ve HTML rapor çıktıları |
 | **L6** | `crates/tensolyth-examples` | Analitik ve geoteknik doğrulama modelleri (Prandtl, Kirsch, Dupuit, Bishop şevi, RS2 B5 ankrajlı palplanş, NATM tünel) |
 | **L6** | `crates/tensolyth-cli` | Başsız (headless) toplu çözüm, SRF ve benchmark komut satırı aracı (`tensolyth-cli`) |
@@ -55,7 +71,7 @@ Her özellik veya hata düzeltmesinden sonra aşağıdaki üç kontrol **sıfır
 # 1. Tüm hedeflerde hızlı tip ve uyarı kontrolü
 cargo check --workspace --all-targets
 
-# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~40 sn sürer)
+# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~2 dk sürer)
 cargo test --workspace --release
 
 # 3. Geoteknik benchmark doğrulaması (8 örnek model)
@@ -84,8 +100,12 @@ cargo run --release --bin tensolyth
    - Etkin bir arayüz elemanı yalnızca iki yüzü de aktif zemine, aktif kirişe veya arka arkaya bağlı başka bir arayüze dayanıyorsa gerilme aktarır (`DofMap::live_interfaces`). Kazılan taraftaki çıplak duvar yüzü su basıncını doğrudan alır.
    - `Goodman` kayma dayanımı ayrılmaya yaklaşırken sıfıra sürekli iner (`SEPARATION_SLOPE`). Ani düşüş, kohezyonlu arayüzde dengesi olmayan yük seviyeleri bırakır.
    - Kaya eklemleri zeminin parçasıdır: yeni eklem bütün aşamalarda etkin başlar ve su geçirir. Suyu yalnızca etkin duvar veya kaplama boyunca uzanan arayüz keser.
+   - SRF denemelerinde deplasman ve birim deformasyon, sıfırlamalardan öncesini de içerir (`undo_resets`). Yerçekimi azaltılmış dayanımla uygulandığından göçme mekanizmasının çoğu ilk sıfırlamadan önce oluşur.
+   - `NaN` taşıyabilen sonuç alanları JSON'dan `nan_json` ile okunmalıdır; `serde_json` `NaN`'ı `null` yazar ve geri okumaz.
    - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`).
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
+   - Süreli aşamada (`Stage::time`) aşırı boşluk suyu basıncı köşe düğümlerinde bilinmeyendir (`coupled.rs`) ve serbestlik dereceleri deplasmanlardan sonra gelir. Gauss noktalarındaki `excess_pore` bu alandan yazılır; iki yol aynı anda çalışmamalıdır.
+   - Göçen zemin çok küçük zaman adımlarıyla ilerlemeyi sürdürebilir; `MOST_PARTS` sınırı bunu göçme sayar.
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
    - `rayon` ile paralel hesaplanan eleman kuvvetleri ve rijitlik matrisleri global vektör/`SparseBuilder` içine **deterministik eleman sırasıyla** indirgenmelidir.
    - Aynı aşama ve `DofMap` içindeki Newton iterasyonlarında `SymbolicCache` (`SymbolicLu<usize>`) yeniden kullanılmalı ve Ruiz iki taraflı matris ölçeklemesi korunmalıdır.
@@ -163,18 +183,18 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - **Ağ ve Sızma Ayarları:** Eleman tipi seçimi (`T3`, `T6`, `Q4`, `Q8`), kazı/yapı çevresi mesafeye bağlı kademeli ağ yoğunlaştırma (`DistanceSize`), van Genuchten doymamış akış parametreleri (`alpha`, `n`, `k_rel_min`) ve `GaussOrder` seçimi.
 
 ### P1.5 CAD Hassasiyeti, Gelişmiş OSNAP, Ortak Undo/Redo ve DXF Genişletmesi
-*Hedef dosyalar:* `crates/tensolyth-gui/src/cad_tools.rs`, `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-cad/src/lib.rs`
+*Dosyalar:* `crates/tensolyth-cad/src/snap.rs`, `edit.rs`, `dxf_exchange.rs`; `crates/tensolyth-gui/src/canvas_edit.rs`, `project_file.rs`, `cad_tools.rs`
 
-- [ ] **Gelişmiş Yakalama (OSNAP) Modları ve Görsel İpuçları:**
+- [x] **Gelişmiş Yakalama (OSNAP) Modları ve Görsel İpuçları:**
   - Yalnızca köşe yakalayan mevcut `snap_point` fonksiyonuna **Kenar Üzeri (Nearest Edge)**, **Orta Nokta (Midpoint)**, **Kesişim (Intersection)**, **Diklik (Perpendicular)**, bulon uç noktaları ve aktif çizimin başlangıç noktası (`draft_pts[0]`) yakalamalarını ekle.
   - Yakalanan nokta tipine göre tuvalde görsel OSNAP sembolü (kare: uç, üçgen: orta nokta, çarpı: kesişim, kum saati: kenar üzeri) çiz.
-- [ ] **Kapsamlı Tuval Düzenleme ve Poligon Geçerliliği:**
+- [x] **Kapsamlı Tuval Düzenleme ve Poligon Geçerliliği:**
   - `SelectDrag` modunda yalnızca poligon köşelerini değil; `CadLine` (kaplama/kazık/bölme çizgisi) köşelerini, `CadBolt` baş/uç noktalarını ve `RefinementZone` dikdörtgenlerini de seçme, sürükleme ve `Delete` tuşuyla silme desteği ekle.
   - Köşe sürükleme sırasında poligon kenarlarının birbirini kesmesini (self-intersection) engelle.
-- [ ] **Kalıcı Komut Satırı, Birleşik Undo/Redo ve Proje Kayıt Akışı:**
+- [x] **Kalıcı Komut Satırı, Birleşik Undo/Redo ve Proje Kayıt Akışı:**
   - Sağ altta odak kaybetmeyen RS2 tarzı koordinat/komut giriş satırı (`x,y`, `@dx,dy`, `u` son noktayı geri al, `c` veya `close` poligonu kapat).
   - (Tamamlandı: `Drawing` ve `Model` değişikliklerini birlikte kapsayan `Undo` / `Redo`, `crates/tensolyth-gui/src/history.rs`.) Pencere başlığında kaydedilmemiş değişiklik (`*`) göstergesi, `Save` (`Ctrl+S`) / `Save As` (`Ctrl+Shift+S`) ayrımı ve kapatırken kaydetme uyarısı.
-- [ ] **Genişletilmiş DXF İçe ve Dışa Aktarım:**
+- [x] **Genişletilmiş DXF İçe ve Dışa Aktarım:**
   - `import_dxf` içine klasik `POLYLINE`, `ARC`, `CIRCLE`, `SPLINE` varlıkları ile `LwPolylineVertex.bulge` yay ayrıklaştırmasını ekle.
   - DXF katman isimlerine göre (`EXTERNAL`, `MATERIAL`, `EXCAVATION`, `LINER`, `PILE`, `BOLT`, `JOINT`, `WATER`) varlıkları otomatik olarak ilgili CAD nesne tipine dönüştür ve `export_dxf` çıktısında aynı katman yapısını koru.
 
@@ -183,61 +203,61 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 ## 6. Yapılacaklar — Faz P2: RS2 Interpret (Görselleştirme, SRF Kayma Mekanizması ve Raporlama)
 
 ### P2.1 GPU Batch Yumuşak Kontur Çizimi (`egui::epaint::Mesh`) ve Ölçek Kontrolleri
-*Hedef dosyalar:* `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-gui/src/results_tools.rs`
+*Dosyalar:* `crates/tensolyth-gui/src/contour.rs`, `crates/tensolyth-post/src/recovery.rs` (`StressSign`)
 
-- [ ] **Tek Çizim Çağrılı (Single-Batch) Alt-Üçgen Kontur Motoru:**
+- [x] **Tek Çizim Çağrılı (Single-Batch) Alt-Üçgen Kontur Motoru:**
   - Eleman başına tek düz renk çizen `Shape::convex_polygon` döngüsünü kaldırıp tüm aktif elemanları tek bir `egui::epaint::Mesh` içinde GPU'ya gönder (`T3` -> 1 üçgen, `T6` -> 4 alt üçgen, `Q4` -> 2/4 alt üçgen, `Q8` -> 6/8 alt üçgen; köşe düğümlerinde 1B renk haritası UV koordinatı veya Gouraud renk interpolasyonu).
-- [ ] **Renk Haritaları, Kesikli Bantlar ve Sabit Ölçek Kilidi:**
+- [x] **Renk Haritaları, Kesikli Bantlar ve Sabit Ölçek Kilidi:**
   - Algısal olarak dengeli renk paletleri (**Turbo**, **Viridis**, **Coolwarm**, **Blues** su basıncı için, **Jet/Rainbow** klasik RS2 uyumu için) ekle.
   - Sürekli geçiş (smooth) yanında **ayrık kontur bantları (stepped iso-bands)** ve **eşdeğer kontur çizgileri (iso-contour lines)** çizim modlarını ekle.
   - Aşamalar arasında geçiş yaparken renk ölçeğinin kaymaması için **Özel / Tüm Aşamalar Sabit Min-Max Ölçek Kilidi** ekle.
   - Gerilme gösterimi için **Geoteknik Basınç-Pozitif ($\sigma_1 \ge \sigma_3$, sıkışma `+`)** ve **Mekanik Çekme-Pozitif** geçiş anahtarı ekle.
 
 ### P2.2 SRF Kritik Göçme Mekanizması ve SRF–Deplasman Eğrisi
-*Hedef dosyalar:* `crates/tensolyth-fem/src/srf.rs`, `crates/tensolyth-gui/src/main.rs`, `crates/tensolyth-gui/src/results_tools.rs`
+*Dosyalar:* `crates/tensolyth-fem/src/srf.rs`, `static_solver.rs` (`KeptStrength`), `nan_json.rs`; `crates/tensolyth-gui/src/srf_window.rs`; testler `crates/tensolyth-fem/tests/srf_and_strain.rs`
 
-- [ ] **Kritik SRF `StageResult` Kaydı ve Görselleştirmesi:**
+- [x] **Kritik SRF `StageResult` Kaydı ve Görselleştirmesi:**
   - `SrfResult` içinde yalnızca `u_safe` vektörünü değil, kritik `SRF` yakınsama noktasındaki tam `StageResult`'ı (gerilmeler, plastik bayraklar, maksimum kayma birim deformasyonu, yapısal kuvvetler) sakla ve Interpret ekranında **"Critical SRF State"** sekmesi olarak görselleştir.
-- [ ] **Canlı SRF İlerlemesi ve `SRF vs. Max Displacement` Grafiği:**
+- [x] **Canlı SRF İlerlemesi ve `SRF vs. Max Displacement` Grafiği:**
   - Arka plan SRF çözücüsünden her deneme (`SrfTrial`) tamamlandıkça GUI'ye canlı ilerleme bildirimi gönder.
   - `egui_plot` ile RS2'nin standart **SRF – Maksimum Deplasman** eğrisini (yakınsayan noktalar yeşil, yakınsamayan/göçen noktalar kırmızı, kritik SRF düşey kesikli çizgi) çiz.
   - GUI üzerinden `SrfOptions` parametrelerini (`f_min`, `f_max`, tolerans, maksimum iterasyon) ve **SSR Arama Bölgesi / Hariç Tutulan Malzemeler** ayarını düzenlenebilir yap.
 
 ### P2.3 Eksik Kontur Alanları ve Deforme Görünüm Katmanları
-*Hedef dosyalar:* `crates/tensolyth-post/src/recovery.rs`, `crates/tensolyth-gui/src/results_tools.rs`, `crates/tensolyth-gui/src/main.rs`
+*Dosyalar:* `crates/tensolyth-fem/src/materials/` (`ConstitutiveModel::strength_factor`), `crates/tensolyth-post/src/recovery.rs`, `crates/tensolyth-gui/src/stage_canvas.rs` (`paint_undeformed`)
 
-- [ ] **Strength Factor (Dayanım Faktörü) Konturu:**
+- [x] **Strength Factor (Dayanım Faktörü) Konturu:**
   - Her düğüm/Gauss noktasında mevcut gerilme durumunun malzeme akma zarfına oranını (`MohrCoulomb`, `DruckerPrager`, `HoekBrown`, `MCC` için kapasite / talep oranı, RS2 `Strength Factor`) hesaplayan kontur alanı ekle.
-- [ ] **Toplam Gerilme ve Birim Deformasyon Konturları:**
+- [x] **Toplam Gerilme ve Birim Deformasyon Konturları:**
   - Efektif gerilmelerin yanında **Toplam Gerilme** (`Sxx_tot`, `Syy_tot`, `S1_tot`, `S3_tot`) konturlarını ekle.
   - Birim deformasyon konturlarını (`exx`, `eyy`, hacimsel `ev` ve şev/tünel kayma bandını en net gösteren **Maksimum Kayma Birim Deformasyonu $\gamma_{\max}$**) ekle.
-- [ ] **Deforme Olmamış Hayalet Sınır (Undeformed Ghost Outline):**
-  - `deform_scale > 0` iken deforme ağın arkasında başlangıçtaki kazı ve dış sınır hatlarını ince gri referans çizgisi olarak göster.
+- [x] **Deforme Olmamış Hayalet Sınır (Undeformed Ghost Outline):** (Konturların üstüne çizilir; arkada kalsaydı tünele doğru kapanan zemin çizgiyi örterdi.)
+  - `deform_scale > 0` iken başlangıçtaki kazı ve dış sınır hatlarını ince gri referans çizgisi olarak göster.
 
 ### P2.4 Yapısal Diyagramlar, M-N / V-N Destek Kapasite Zarfları ve Yeraltı Suyu Katmanları
-*Hedef dosyalar:* `crates/tensolyth-post/src/contact_audit.rs`, `crates/tensolyth-gui/src/results_tools.rs`
+*Dosyalar:* `crates/tensolyth-post/src/bolts.rs`, `capacity.rs`, `flow.rs`, `contact_audit.rs`; `crates/tensolyth-gui/src/result_layers.rs`, `capacity_window.rs`; testler `crates/tensolyth-fem/tests/groundwater_flow.rs`, `cad_anchor.rs`, `shotcrete_curing.rs`
 
-- [ ] **Bulon/Ankraj ve Arayüz Tuval Diyagramları:**
+- [x] **Bulon/Ankraj ve Arayüz Tuval Diyagramları:**
   - Tuval üzerinde `Bar2`, `Bond4` ve `Tendon3` elemanları boyunca eksenel çekme kuvveti dağılımını, aderans kayma gerilmesini (`Bond4` çevre kayması) ve akmaya ulaşan segmentleri renk/kalınlık diyagramı olarak çiz; seçilen bulon için `Mesafe - Eksenel Kuvvet / Aderans Gerilmesi` grafiği aç.
   - `Iface4`/`Iface6` arayüzleri boyunca normal basınç (`sig_n`), kayma gerilmesi (`tau`), plastik kayma miktarı ve ayrılma (`gap_n`) diyagramlarını hem tuval üzerinde hem de `egui_plot` eğrisi olarak göster.
-- [ ] **M-N ve V-N Destek Kapasite Zarfları (Support Capacity Plots):**
+- [x] **M-N ve V-N Destek Kapasite Zarfları (Support Capacity Plots):**
   - Püskürtme beton / betonarme kaplama ve çelik iksa kesitleri için eksenel kuvvet – eğilme momenti (**M-N**) ve eksenel kuvvet – kesme kuvveti (**V-N**) etkileşim diyagramlarını (`FS = 1.0, 1.2, 1.5, 2.0` güvenlik katsayısı zarflarıyla birlikte) `egui_plot` üzerinde çiz ve seçili aşamadaki tüm `Beam2` iç kuvvet noktalarını zarf üzerine işaretle.
-- [ ] **Yeraltı Suyu Görselleştirme Katmanları:**
+- [x] **Yeraltı Suyu Görselleştirme Katmanları:**
   - **Freatik Yüzey ($p = 0$ Su Tablası Eğrisi):** Sızma veya piezometrik analiz sonucunda $p = 0$ eşdeğer eğrisini mavi/camgöbeği çizgi ve su tablası üçgen sembolüyle tuval üzerinde çiz.
   - **Darcy Akış Hızı Vektörleri ve Eşpotansiyel Çizgiler:** Sızma çözümünden eleman/düğüm Darcy hız vektörlerini ($\mathbf{q} = -k_r(h)\mathbf{K}\nabla h$) kurtarıp oklarla göster.
   - **Debi Kesiti (Discharge Section):** Kullanıcının çizdiği bir kesit doğrusu boyunca toplam sızma debisini ($Q$ [`m^3/s/m`]) sayısal olarak integre edip tuval üzerinde etiketle.
 
 ### P2.5 Gelişmiş Sorgulama (Query) ve Dışa Aktarım / Raporlama
-*Hedef dosyalar:* `crates/tensolyth-post/src/inspection.rs`, `crates/tensolyth-io/src/vtk.rs`, `crates/tensolyth-io/src/report.rs`, `crates/tensolyth-io/src/project_zip.rs`, `crates/tensolyth-cli/src/main.rs`
+*Dosyalar:* `crates/tensolyth-post/src/inspection.rs`, `surface.rs`, `palette.rs`; `crates/tensolyth-io/src/vtk_export.rs`, `result_blocks.rs`, `project_zip.rs`, `figure.rs`, `report.rs`; `crates/tensolyth-gui/src/data_tips.rs`, `snapshot.rs`; `crates/tensolyth-cli/src/main.rs`; testler `crates/tensolyth-io/tests/files.rs`
 
-- [ ] **Anlık Veri İpucu (Hover Data Tips) ve Çok Kırıklı Sorgu Hattı:**
+- [x] **Anlık Veri İpucu (Hover Data Tips) ve Çok Kırıklı Sorgu Hattı:**
   - Sonuç ekranında fare ağ veya yapı elemanı üzerinde beklediğinde anlık koordinat, malzeme adı, aktif kontur değeri, kiriş `N/V/M`, bulon `T` veya arayüz gerilmesini araç ipucu (tooltip) olarak göster.
   - İki noktalı düz `Query Line` aracını çok segmentli kırıklı çizgiye (polyline query) ve tek tıkla kazı/tünel çevresi boyunca sorgulamaya genişlet; tek bir noktanın tüm aşamalar boyunca değişimini çizen **Aşama Tarihçesi (Stage History Plot)** ekle.
-- [ ] **Tam Kapsamlı VTU / `.pvd`, Sıkıştırılmış `.tlproj` ve CLI Çıktıları:**
+- [x] **Tam Kapsamlı VTU / `.pvd`, Sıkıştırılmış `.tlproj` ve CLI Çıktıları:**
   - `export_vtu` çıktısına yapısal elemanları (`Beam2`, `Bar2`, `Bond4`, `Tendon3`, `Iface4`, `Iface6`), 6 bileşenli 3B gerilme tensörünü ve tüm aşamaları ParaView'da zaman serisi olarak açan `.pvd` koleksiyon dosyasını ekle; bulon/ankraj sonuçları için `export_bolts_csv` yaz.
   - `tensolyth-cli` içine `--stage <N>` / `--all-stages` VTU çıktısı ve `srf --vtu` kritik göçme mekanizması dışa aktarımını ekle.
   - 20.000+ elemanlı çok aşamalı modellerde `.tlproj` boyutunu ve açılış süresini küçültmek için büyük sonuç dizilerini (`results` ikili tensör blokları) JSON metni yerine sıkıştırılmış ikili (binary) bölüm olarak sakla (eski JSON `.tlproj` okuma uyumluluğunu koruyarak).
-- [ ] **Yüksek Çözünürlüklü Görsel ve RS2 `InfoViewer` Raporu:**
+- [x] **Yüksek Çözünürlüklü Görsel ve RS2 `InfoViewer` Raporu:**
   - Tuvali ölçek çubuğu, başlık bloğu ve renk lejantıyla birlikte yüksek çözünürlüklü `PNG` / `SVG` ve kontur çizgili `DXF` olarak dışa aktar.
   - `report.rs` HTML raporunu tüm malzeme tabloları, aşama sıralaması, yapısal kesit özellikleri, çözücü yakınsama özeti, aşama denge bütçeleri, ekstremum tabloları, gömülü SVG diyagramlar ve kritik SRF özetiyle tam bir **InfoViewer** mühendislik raporuna dönüştür.
 
@@ -246,12 +266,12 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 ## 7. Yapılacaklar — Faz P3: İleri Geomekanik, 2B Kuple Biot Konsolidasyon, Ağlama ve Test/CI
 
 ### P3.1 Gerçek 2B Kuple Biot Konsolidasyon (`u-p`) ve Zamana Bağlı (Transient) Sızma
-*Hedef dosyalar:* `crates/tensolyth-fem/src/consolidation.rs`, `crates/tensolyth-fem/src/seepage.rs`, `crates/tensolyth-fem/src/elements.rs`
+*Dosyalar:* `crates/tensolyth-fem/src/coupled.rs`, `seepage.rs`, `pore.rs`, `nonlinear.rs`, `static_solver.rs`; `crates/tensolyth-model/src/stages.rs` (`StageTime`), `materials.rs` (`Suction`); testler `crates/tensolyth-fem/tests/time_dependent.rs`
 
-- [ ] **2B Kuple Hidromekanik Biot Konsolidasyon Çözücüsü:**
+- [x] **2B Kuple Hidromekanik Biot Konsolidasyon Çözücüsü:**
   - Bağımsız 1B analitik Terzaghi hesaplayıcısının ötesine geçerek, aşamalara gerçek zaman süresi ($\Delta t$) ekle ve LBB kararlı karma deplasman–boşluk suyu basıncı elemanlarıyla (`T6P3` ve `Q8P4`) monolitik veya kararlı kademeli 2B Biot konsolidasyon denklemlerini çöz.
   - Drenajsız sıkışmazlık (`Undrained` $\nu \to 0.5$) altında `T3` için F-bar / düğüm bazlı karma hacimsel stabilizasyon ve `Q8` için azaltılmış $2 \times 2$ integrasyon seçeneği ekle.
-- [ ] **Zamana Bağlı (Transient) ve Anizotropik Doymamış Sızma:**
+- [x] **Zamana Bağlı (Transient) ve Anizotropik Doymamış Sızma:**
   - Özgül depolama ($S_s$) ve van Genuchten su tutma eğrisi türevi $C(\psi) = \partial\theta/\partial\psi$ ile zamana bağlı sızma (ani rezervuar su çekilmesi / rapid drawdown) çözücüsü ekle.
   - Eğik anizotropik permeabilite tensörü ($K_1, K_2, \theta$), doymamış matrik emme kayma dayanımı katkısı ($\phi^b$ veya Bishop $\chi$), kaplama/arayüzler için geçirgen/geçirimsiz (`impermeable liner`) bayrağı ve dren (`Drain`) sınır şartlarını ekle.
 
@@ -294,7 +314,7 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 *Hedef dosyalar:* `crates/*/src/**`, `crates/tensolyth-examples/src/lib.rs`, `.github/workflows/ci.yml`
 
 - [ ] **Tüm Crate'lerde Birim Test Kapsamı:**
-  - `tensolyth-mesh`, `tensolyth-cad`, `tensolyth-fem` ve `tensolyth-gui` testli. `tensolyth-core`, `tensolyth-model`, `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerine modül içi birim testleri, `tensolyth-cad` içine de DXF testleri ekle.
+  - `tensolyth-mesh`, `tensolyth-cad`, `tensolyth-fem` ve `tensolyth-gui` testli. `tensolyth-core`, `tensolyth-model`, `tensolyth-post` (`spr_stress`, `inspection`), `tensolyth-io` (`.tlproj` sürüm uyumluluğu, VTU, rapor) ve `tensolyth-cli` crate'lerine modül içi birim testleri ekle.
 - [ ] **Örnek Modeller ve Kantitatif Benchmark Kontrolleri:**
   - `tensolyth-examples/src/lib.rs` içinde `plaxis_dupuit_seepage` örneğine mansap `seepage_faces` tanımını, `rs2_intro_tunnel_trench` örneğine yüzey sürşarj aşamasını ve `rs2_b5_embedded_tieback` palplanş duvarına zemin-duvar `Goodman` arayüzlerini ekle; ayrıca `HoekBrown`, `ModifiedCamClay`, çok katmanlı `K0Field` ve psödo-statik deprem örnekleri oluştur.
   - `tensolyth-cli benchmark` komutuna yalnızca çözümün bitmesini değil, analitik/referans hedef aralıklara uygunluğu (kantitatif tolerans doğrulaması) ve çalışma süresi raporlamasını ekle.

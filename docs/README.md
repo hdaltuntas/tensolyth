@@ -9,7 +9,7 @@
 | [Architecture](architecture.md) | 10-crate layered workspace DAG (`L0`–`L6`), data lifecycle, and `faer` + `rayon` execution model |
 | [FEM & Geomechanics](fem-and-geomechanics.md) | Continuum/structural/interface formulations, constitutive models, Ruiz-equilibrated sparse LU, incremental substep nonlinear solver, seepage, and SRF |
 | [CAD & Meshing](cad-and-meshing.md) | Parametric 2D CAD, automatic boundary edge classification, `spade` CDT splitting & graded refinement, NATM tunnel/lining designers, and remesh transfer |
-| [File Formats & CLI](file-formats-and-cli.md) | `.tlproj` bundle schema (`manifest.json`, `drawing.json`, `model.json`, `results.json`, `srf.json`), VTU/CSV/HTML exports, and `tensolyth-cli` commands |
+| [File Formats & CLI](file-formats-and-cli.md) | `.tlproj` bundle schema (`manifest.json`, `drawing.json`, `model.json`, `results.json`, `srf.json`, and their `.bin` arrays), VTU/PVD/CSV/SVG/DXF/HTML exports, and `tensolyth-cli` commands |
 | [Desktop Workbench](desktop-workbench.md) | Guided 8-step GUI workflow, CAD drafting shortcuts, property editors, cached 60 FPS post-processing, and Interpret diagnostics |
 | [Verification & Roadmap](verification-and-roadmap.md) | Analytical & benchmark verification suite and the `P1`–`P3` RS2 parity roadmap |
 

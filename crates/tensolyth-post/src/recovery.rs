@@ -77,6 +77,15 @@ pub fn nodal_average_stress(
     stage: &StageResult,
     region_filter: Option<i32>,
 ) -> Vec<Stress4> {
+    average_stress(mesh, stage, &stage.stress, region_filter)
+}
+
+fn average_stress(
+    mesh: &Mesh,
+    stage: &StageResult,
+    stress: &[Vec<Stress4>],
+    region_filter: Option<i32>,
+) -> Vec<Stress4> {
     let nn = mesh.nn();
     let mut sum = vec![[0.0; 4]; nn];
     let mut cnt = vec![0usize; nn];
@@ -91,7 +100,7 @@ pub fn nodal_average_stress(
                 continue;
             }
         }
-        let sig_b = &stage.stress[bi];
+        let sig_b = &stress[bi];
         if b.ne() == 0 || sig_b.is_empty() {
             continue;
         }
@@ -131,8 +140,33 @@ pub fn nodal_average_stress(
 /// Superconvergent Patch Recovery (Zienkiewicz-Zhu SPR) per region, with fixed mid-side
 /// averaging across all adjacent elements and region-aware boundary fallback (Fixes Post #1 & #2).
 pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
+    recover_stress(mesh, stage, &stage.stress)
+}
+
+/// `spr_stress` of the total stresses: effective stresses less steady and excess pore pressures.
+/// `NaN` for results from files that do not tell which stresses are total already.
+pub fn spr_total_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
+    let Some(total) = &stage.total_stress_regions else {
+        return vec![[f64::NAN; 4]; mesh.nn()];
+    };
+    let mut stress = stage.stress.clone();
+    for (bi, b) in mesh.continuum_blocks() {
+        if b.region.is_some_and(|r| total.contains(&r)) {
+            continue;
+        }
+        let water = stage.pore[bi].iter().zip(&stage.excess_pore[bi]);
+        for (s, (p, pe)) in stress[bi].iter_mut().zip(water) {
+            s[..3].iter_mut().for_each(|v| *v -= p + pe);
+        }
+    }
+    recover_stress(mesh, stage, &stress)
+}
+
+fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> Vec<Stress4> {
     let nn = mesh.nn();
     let geoms_def = build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::Default);
+    // Q8 has 9 points in the other orders, so its 4 of the reduced one tell it apart.
+    let mut geoms_reduced: Option<Vec<Option<tensolyth_fem::BlockGeometry>>> = None;
     let mut geoms_high: Option<Vec<Option<tensolyth_fem::BlockGeometry>>> = None;
 
     // Group active continuum blocks by region so cross-region jumps are preserved.
@@ -158,7 +192,7 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
                 continue;
             }
             reg_blocks.push(bi);
-            let sig_b = &stage.stress[bi];
+            let sig_b = &stress[bi];
             if b.ne() == 0 || sig_b.is_empty() {
                 continue;
             }
@@ -166,6 +200,11 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
             // Automatically select Default vs High quadrature geometry matching `stage.stress[bi]`!
             let geom_opt = if geoms_def[bi].as_ref().is_some_and(|g| g.ngp == actual_ngp) {
                 geoms_def[bi].as_ref()
+            } else if b.etype == ElemType::Q8 {
+                let gr = geoms_reduced.get_or_insert_with(|| {
+                    build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::Reduced)
+                });
+                gr[bi].as_ref().filter(|g| g.ngp == actual_ngp)
             } else {
                 let gh = geoms_high.get_or_insert_with(|| {
                     build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::High)
@@ -193,7 +232,7 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
         // Fit linear polynomial `[1, x - x0, y - y0]` at each corner node with >= 3 samples.
         let mut corner_poly: HashMap<usize, ([f64; 2], [[f64; 3]; 4])> = HashMap::new();
         let mut reg_nodal: BTreeMap<usize, Stress4> = BTreeMap::new();
-        let fallback = nodal_average_stress(mesh, stage, Some(reg));
+        let fallback = average_stress(mesh, stage, stress, Some(reg));
 
         for (&cn, samples) in &patches {
             if samples.len() >= 3 {
@@ -297,7 +336,7 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
 }
 
 /// Scalar nodal field selector shared across Canvas, Query Line, and VTU/CSV exports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarField {
     DispMag,
     Ux,
@@ -309,7 +348,19 @@ pub enum ScalarField {
     S1,
     S3,
     VonMises,
+    SxxTotal,
+    SyyTotal,
+    S1Total,
+    S3Total,
+    /// Strength over stress; see `ConstitutiveModel::strength_factor`.
+    StrengthFactor,
     EpsP,
+    Exx,
+    Eyy,
+    /// Volumetric strain.
+    Ev,
+    /// Largest engineering shear strain in the plane, which shows shear bands best.
+    GammaMax,
     Pore,
     ExcessPore,
     Head,
@@ -328,10 +379,86 @@ impl ScalarField {
             Self::S1 => "s1 (max) [kPa]",
             Self::S3 => "s3 (min) [kPa]",
             Self::VonMises => "q (von Mises) [kPa]",
+            Self::SxxTotal => "sxx total [kPa]",
+            Self::SyyTotal => "syy total [kPa]",
+            Self::S1Total => "s1 total (max) [kPa]",
+            Self::S3Total => "s3 total (min) [kPa]",
+            Self::StrengthFactor => "strength factor [-]",
             Self::EpsP => "eps_p [-]",
+            Self::Exx => "exx [-]",
+            Self::Eyy => "eyy [-]",
+            Self::Ev => "ev (volumetric) [-]",
+            Self::GammaMax => "gamma_max [-]",
             Self::Pore => "pore pressure [kPa]",
             Self::ExcessPore => "excess pore [kPa]",
             Self::Head => "total head [m]",
+        }
+    }
+
+    /// Whether `of_stress` takes the total stress for this field, not the effective one.
+    pub fn is_total_stress(self) -> bool {
+        matches!(self, Self::SxxTotal | Self::SyyTotal | Self::S1Total | Self::S3Total)
+    }
+
+    /// The value of a stress field, tension positive; `None` for fields that are not stresses.
+    pub fn of_stress(self, s: &Stress4) -> Option<f64> {
+        let principal = || principal_stresses(s);
+        let value = match self {
+            Self::Sxx | Self::SxxTotal => s[0],
+            Self::Syy | Self::SyyTotal => s[1],
+            Self::Szz => s[2],
+            Self::Txy => s[3],
+            Self::S1 | Self::S1Total => principal().s1,
+            Self::S3 | Self::S3Total => principal().s3,
+            Self::VonMises => principal().von_mises,
+            _ => return None,
+        };
+        Some(if s[0].is_finite() { value } else { f64::NAN })
+    }
+}
+
+/// Sign convention for showing stresses and strains. Results are always stored tension positive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StressSign {
+    #[default]
+    TensionPositive,
+    /// Geotechnical convention, with `s1` the largest compression.
+    CompressionPositive,
+}
+
+impl StressSign {
+    /// The stored field that shows `field` in this convention, and the factor to multiply it by.
+    ///
+    /// Pore pressures are compression positive in both conventions.
+    pub fn source(self, field: ScalarField) -> (ScalarField, f64) {
+        use ScalarField::*;
+        match (self, field) {
+            (Self::CompressionPositive, S1) => (S3, -1.0),
+            (Self::CompressionPositive, S3) => (S1, -1.0),
+            (Self::CompressionPositive, S1Total) => (S3Total, -1.0),
+            (Self::CompressionPositive, S3Total) => (S1Total, -1.0),
+            (
+                Self::CompressionPositive,
+                Sxx | Syy | Szz | Txy | SxxTotal | SyyTotal | Exx | Eyy | Ev,
+            ) => (field, -1.0),
+            _ => (field, 1.0),
+        }
+    }
+
+    /// What to write next to the name of a field whose sign depends on the convention.
+    pub fn note(self, field: ScalarField) -> &'static str {
+        use ScalarField::*;
+        match (self, field) {
+            (_, Pore | ExcessPore) => "compression +",
+            (
+                sign,
+                Sxx | Syy | Szz | Txy | S1 | S3 | SxxTotal | SyyTotal | S1Total | S3Total | Exx
+                | Eyy | Ev,
+            ) => match sign {
+                Self::TensionPositive => "tension +",
+                Self::CompressionPositive => "compression +",
+            },
+            _ => "",
         }
     }
 }
@@ -365,25 +492,34 @@ pub fn nodal_scalar_field(mesh: &Mesh, stage: &StageResult, field: ScalarField) 
         | ScalarField::S3
         | ScalarField::VonMises => {
             let sigs = spr_stress(mesh, stage);
-            sigs.iter()
-                .map(|s| {
-                    if !s[0].is_finite() {
-                        return f64::NAN;
-                    }
-                    match field {
-                        ScalarField::Sxx => s[0],
-                        ScalarField::Syy => s[1],
-                        ScalarField::Szz => s[2],
-                        ScalarField::Txy => s[3],
-                        ScalarField::S1 => principal_stresses(s).s1,
-                        ScalarField::S3 => principal_stresses(s).s3,
-                        ScalarField::VonMises => principal_stresses(s).von_mises,
-                        _ => f64::NAN,
-                    }
-                })
-                .collect()
+            sigs.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
+        }
+        ScalarField::SxxTotal
+        | ScalarField::SyyTotal
+        | ScalarField::S1Total
+        | ScalarField::S3Total => {
+            let sigs = spr_total_stress(mesh, stage);
+            sigs.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
+        }
+        ScalarField::StrengthFactor if stage.strength_factor.is_empty() => vec![f64::NAN; nn],
+        ScalarField::StrengthFactor => {
+            average_gp_scalar(mesh, stage, &stage.strength_factor, false)
         }
         ScalarField::EpsP => average_gp_scalar(mesh, stage, &stage.eps_p, false),
+        ScalarField::Exx | ScalarField::Eyy | ScalarField::Ev | ScalarField::GammaMax => {
+            if stage.strain.is_empty() {
+                return vec![f64::NAN; nn];
+            }
+            let value = |e: &[f64; 4]| match field {
+                ScalarField::Exx => e[0],
+                ScalarField::Eyy => e[1],
+                ScalarField::Ev => e[0] + e[1] + e[2],
+                _ => (e[0] - e[1]).hypot(e[3]),
+            };
+            let blocks: Vec<Vec<f64>> =
+                stage.strain.iter().map(|b| b.iter().map(value).collect()).collect();
+            average_gp_scalar(mesh, stage, &blocks, false)
+        }
         ScalarField::Pore => average_gp_scalar(mesh, stage, &stage.pore, false),
         ScalarField::ExcessPore => average_gp_scalar(mesh, stage, &stage.excess_pore, true),
     }
@@ -439,4 +575,35 @@ fn average_gp_scalar(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compression_positive_fields_match_the_geotechnical_stresses() {
+        let sig = [-120.0, -300.0, -90.0, 40.0];
+        let pr = principal_stresses(&sig);
+        let shown = |field| {
+            let (source, factor) = StressSign::CompressionPositive.source(field);
+            source.of_stress(&sig).unwrap() * factor
+        };
+        assert_eq!(shown(ScalarField::S1), pr.geotech_sigma1());
+        assert_eq!(shown(ScalarField::S3), pr.geotech_sigma3());
+        assert!(shown(ScalarField::S1) >= shown(ScalarField::S3));
+        assert_eq!(shown(ScalarField::Syy), 300.0);
+        assert_eq!(shown(ScalarField::VonMises), pr.von_mises);
+        assert_eq!(shown(ScalarField::S1Total), pr.geotech_sigma1());
+        assert_eq!(shown(ScalarField::S3Total), pr.geotech_sigma3());
+        for field in [ScalarField::Exx, ScalarField::Eyy, ScalarField::Ev] {
+            assert_eq!(StressSign::CompressionPositive.source(field), (field, -1.0));
+            assert_eq!(StressSign::CompressionPositive.note(field), "compression +");
+        }
+        for field in [ScalarField::Pore, ScalarField::Uy, ScalarField::Head] {
+            assert_eq!(StressSign::CompressionPositive.source(field), (field, 1.0));
+            assert_eq!(field.of_stress(&sig), None);
+        }
+        assert!(ScalarField::S1.of_stress(&[f64::NAN; 4]).unwrap().is_nan());
+    }
 }

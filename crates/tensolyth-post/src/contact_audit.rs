@@ -2,6 +2,7 @@
 //! structural force profiles along arc-length `s`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::{ElemType, PlasticFlag};
 use tensolyth_fem::{SolveResult, StageResult};
 use tensolyth_model::Mesh;
@@ -20,6 +21,8 @@ pub struct ContactPointRow {
     pub gap: f64,
     /// Tangential slip (m).
     pub slip: f64,
+    /// Irreversible part of the slip (m), `NaN` in results from older files.
+    pub plastic_slip: f64,
     pub status: &'static str,
 }
 
@@ -62,6 +65,7 @@ pub fn extract_contact_results(mesh: &Mesh, stage: &StageResult) -> Vec<ContactP
             continue;
         };
         let n_face = if b.etype == ElemType::Iface6 { 3 } else { 2 };
+        let plastic = stage.interface_plastic.get(tag);
         for e in 0..b.ne() {
             let el = b.elem(e);
             let order: Vec<usize> = if n_face == 3 {
@@ -87,6 +91,7 @@ pub fn extract_contact_results(mesh: &Mesh, stage: &StageResult) -> Vec<ContactP
                         shear: tr[1],
                         gap: rd[0],
                         slip: rd[1],
+                        plastic_slip: plastic.and_then(|p| p.get(idx)).map_or(f64::NAN, |p| p[1]),
                         status,
                     });
                 }
@@ -94,6 +99,87 @@ pub fn extract_contact_results(mesh: &Mesh, stage: &StageResult) -> Vec<ContactP
         }
     }
     rows
+}
+
+/// A point along an interface.
+#[derive(Debug, Clone)]
+pub struct InterfacePoint {
+    /// Distance along the interface.
+    pub s: f64,
+    /// Node on face 1. Face 2 is on the left of the direction of `s`.
+    pub node: usize,
+    pub row: ContactPointRow,
+}
+
+/// One unbroken run of interface elements with the same tag.
+#[derive(Debug, Clone)]
+pub struct InterfaceProfile {
+    pub tag: String,
+    /// Points element by element, `per_element` each, so neighbours share a position.
+    pub points: Vec<InterfacePoint>,
+    pub per_element: usize,
+}
+
+/// Results along every active interface of a stage.
+pub fn interface_profiles(mesh: &Mesh, stage: &StageResult) -> Vec<InterfaceProfile> {
+    let rows = extract_contact_results(mesh, stage);
+    let mut out = Vec::new();
+    for (_, b) in mesh.structural_blocks().filter(|(_, b)| b.is_interface()) {
+        let Some(tag) = b.tag.as_ref().filter(|t| stage.interfaces.contains_key(*t)) else {
+            continue;
+        };
+        let per_element = b.nen() / 2;
+        let of_tag: Vec<&ContactPointRow> = rows.iter().filter(|r| r.tag == *tag).collect();
+        if of_tag.len() != b.ne() * per_element {
+            continue;
+        }
+        let ends: Vec<[usize; 2]> = (0..b.ne()).map(|e| [b.elem(e)[0], b.elem(e)[1]]).collect();
+        for chain in chains(&ends) {
+            let mut s = 0.0;
+            let mut points = Vec::with_capacity(chain.len() * per_element);
+            for e in chain {
+                let el = b.elem(e);
+                let order: &[usize] = if per_element == 3 { &[0, 2, 1] } else { &[0, 1] };
+                for (k, &a) in order.iter().enumerate() {
+                    if k > 0 {
+                        let (p, q) = (mesh.coords[el[order[k - 1]]], mesh.coords[el[a]]);
+                        s += (q[0] - p[0]).hypot(q[1] - p[1]);
+                    }
+                    let row = of_tag[e * per_element + k].clone();
+                    points.push(InterfacePoint { s, node: el[a], row });
+                }
+            }
+            out.push(InterfaceProfile { tag: tag.clone(), points, per_element });
+        }
+    }
+    out
+}
+
+/// Group pieces that lead from one node to another into unbroken runs, each in its order.
+pub fn chains(ends: &[[usize; 2]]) -> Vec<Vec<usize>> {
+    let mut from: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, e) in ends.iter().enumerate() {
+        from.entry(e[0]).or_default().push(i);
+    }
+    let reached: BTreeSet<usize> = ends.iter().map(|e| e[1]).collect();
+    let open = (0..ends.len()).filter(|&i| !reached.contains(&ends[i][0]));
+    let mut used = vec![false; ends.len()];
+    let mut out = Vec::new();
+    // Rings have no beginning, so what is left after the open runs starts anywhere.
+    for start in open.chain(0..ends.len()) {
+        let mut chain = Vec::new();
+        let mut next = (!used[start]).then_some(start);
+        while let Some(i) = next {
+            used[i] = true;
+            chain.push(i);
+            let onward = from.get(&ends[i][1]);
+            next = onward.and_then(|f| f.iter().copied().find(|&j| !used[j]));
+        }
+        if !chain.is_empty() {
+            out.push(chain);
+        }
+    }
+    out
 }
 
 /// Integrate contact resultants `[Fx, Fy, Mz]` on face 2 for each active interface in a stage.

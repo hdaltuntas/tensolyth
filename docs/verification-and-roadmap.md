@@ -2,7 +2,7 @@
 
 ## 1. Built-In Verification & Regression Suite
 
-All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and crate unit-test modules, and execute in ~5 seconds under `--release`:
+All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and crate unit-test modules, and execute in about two minutes under `--release`:
 
 | Category | Verification Case | Reference / Target |
 |---|---|---|
@@ -13,8 +13,11 @@ All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and 
 | ** Bearing & Cavity Benchmarks** | Prandtl strip footing ($c = 10\text{ kPa}, \phi = 0$) & Kirsch circular tunnel under isotropic in-situ field stress | Analytical Prandtl $(2 + \pi)c = 51.42\text{ kPa}$ and Kirsch hoop stress $2 p_0$ |
 | **Structural & Tieback Coupling** | Timoshenko cantilever deflection, lined circular tunnel (`40%` relaxation + shotcrete hoop compression), and RS2 B5 staged sheet-pile with `TENDON3 + BOND4` tieback | Exact Przemieniecki bending + shear deflection $P L^3/(3EI) + P L/(G A_s)$ |
 | **Interfaces & Contact** | Double-sided wall interface set preservation, welded buried sheet-pile toe topology, dilatant Goodman shear return & unloading history, and unilateral contact closing/opening | Positive-definite dilatant shear tangent, zero sub-toe continuum tearing, and contact resultant audit |
+| **Result Diagrams & Capacity** | Equilibrium of a tieback from head to toe, interface pressure integrated along a wall, discharge through straight and slanted lines (`T3`, `T6`, `Q4`, `Q8`, axisymmetric, around a cutoff wall), M-N / V-N envelopes, and force shares of ribs and curing shotcrete | Exact uniform flow, Dupuit $k (h_1^2 - h_2^2) / 2L$ within 15 %, and shares that add up to the section forces |
 | **Groundwater & Undrained** | Dupuit earth-dam steady seepage, active-set seepage face ($h \le y$), staged inactive-interface head continuity, active pit ponded water, `UndrainedA` consolidation, `UndrainedC` total-stress balance, and 1D Terzaghi $U(T_{90}) = 0.90$ | Exact boundary heads, $h \le y$ on exit face, and zero excess pore after drained consolidation |
+| **Consolidation & Transient Flow** (`tests/time_dependent.rs`) | Column drained at one or both ends (`T3`, `T6`, `Q4`, `Q8`), clay on sand, an excavation in clay, undrained strip load on irregular meshes, heads after a sudden change, a draining column, tilted permeability, drains, permeable walls, sealed joints, and suction in a vertical cut | Terzaghi settlement within 1.2 % and pressure within 1.5 % of the load, heads of the diffusion equation within 0.6 % of the drop, and long-term settlement and SRF equal to the drained analysis |
 | **Slope Stability & Persistence** | PLAXIS $\phi$-$c$ / Bishop slope SRF + gravity equilibrium budget + `.tlproj` full `ProjectBundle` (`Drawing` + `Model` + `SolveResult` + `SrfResult`) & VTU round-trip | Equilibrium imbalance `< 1e-3`, validated FoS bracket, and lossless CAD/model reload |
+| **Files & Exports** | Binary results, version 1, damaged, and newer `.tlproj` files, VTU/PVD contents, bolt table, SVG/DXF figures, HTML report, and excavation outlines | Results equal bit by bit, and clear errors for damaged or newer files |
 
 ## 2. Roadmap Toward Full Rocscience RS2 Parity
 
@@ -24,15 +27,17 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 - **Automatic PSLG / DCEL Planar Face Partitioning (done):** Intersect arbitrary *External*, *Material*, *Excavation*, *Stage*, and *Joint* boundaries into a half-edge planar graph that automatically extracts minimal closed regions (so split lines partition regions directly).
 - **Persistent Pre-Solve Stage Tabs & Live Canvas Styling (done):** Display bottom stage tabs in both CAD and Mesh views before solving, showing material fills, excavated voids, active supports, restraints, loads, and piezometric lines per stage.
 - **Direct Pick-on-Canvas Assignment (done):** Click/paint material and excavation assignments on regions, pick boundary segments on canvas for restraints/loads/seepage BCs, and draw piezometric lines.
-- **Advanced Snapping & DXF:** Add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
+- **Advanced Snapping & DXF (done):** Add Nearest-Edge, Midpoint, Intersection, and Perpendicular OSNAP glyphs + expanded DXF (`ARC`, `CIRCLE`, `POLYLINE`, `bulge`, layer mapping).
 - **Multi-Bench NATM & Unified CAD Tiebacks (done):** Wire `TunnelSection::{parts, heading_level, invert_level}` to auto-generate top-heading/bench/invert regions + perimeter liners, and author `TENDON3 + BOND4` grouted tiebacks directly from CAD.
 
 ### Milestone P2 — RS2 Interpret Visualization & Reporting
-- **Batched GPU Gouraud Contours (`egui::epaint::Mesh`):** Subdivide `T6`/`Q8` elements into per-vertex interpolated sub-triangles in a single GPU draw call with discrete iso-bands, contour lines, cross-stage range locking, and geotechnical compression-positive ($\sigma_1 \ge \sigma_3$) toggles.
-- **SRF Critical Failure Mechanism & Curve:** Visualize the critical SRF shear band ($\gamma_{\max}$ maximum shear strain contour + deformed slip mechanism) and plot **SRF vs. Maximum Displacement** in Interpret.
-- **Strength Factor, Strain Contours & Support Capacity Envelopes:** Add **Strength Factor** contours, total stress & strain fields, on-canvas bolt axial & joint normal/shear diagrams, **M-N / V-N liner support capacity plots**, phreatic surface ($p = 0$) & Darcy flow vectors, hover data tips, polyline queries, multi-stage `.pvd` VTU collections, and comprehensive `InfoViewer` HTML/PNG reports.
+- **Batched GPU Contours (`egui::epaint::Mesh`, done):** Subdivide `T6`/`Q8` elements into per-vertex interpolated sub-triangles in a single GPU draw call with discrete iso-bands, contour lines, cross-stage range locking, and geotechnical compression-positive ($\sigma_1 \ge \sigma_3$) toggles.
+- **SRF Critical Failure Mechanism & Curve (done):** Visualize the critical SRF shear band ($\gamma_{\max}$ maximum shear strain contour + deformed slip mechanism) and plot **SRF vs. Maximum Displacement** in Interpret.
+- **Strength Factor, Total Stress & Strain Contours (done):** Strength over stress for every plastic model, total stresses, strains, and the undeformed outline over deformed results.
+- **Support Capacity Envelopes & Groundwater Layers (done):** On-canvas bolt and interface diagrams with charts, **M-N / V-N liner support capacity plots**, phreatic surface ($p = 0$), Darcy flow vectors, equipotentials, and discharge sections.
+- **Queries, Exports & Reports (done):** Data tips, polyline and excavation queries, stage history, `.pvd` series with structural elements, binary results in `.tlproj`, PNG/SVG/DXF figures, and a full HTML report.
 
 ### Milestone P3 — Advanced Constitutive Laws, Coupled Biot Consolidation, & Meshing
-- **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage:** Time-dependent monolithic/staggered `T6P3` / `Q8P4` pore-pressure diffusion and rapid-drawdown transient groundwater flow.
+- **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage (done):** Monolithic `T6P3` / `Q8P4` and stabilized `T3` / `Q4` consolidation over the duration of a stage, transient unsaturated flow, tilted permeability, suction strength, drains, and permeable or sealed structures.
 - **Advanced Soil, Rock, & Joint Models:** Hardening Soil (`HS` / `HS-Small`), Soft Soil, Peak-to-Residual (strain-softening) Generalized Hoek-Brown & Mohr-Coulomb, Anisotropic / Jointed Rock (ubiquitous joints), Barton-Bandis rock joints, and stochastic Discrete Fracture Network (DFN) joint generators.
 - **Advanced Supports, Loads, & Quad/Mapped Meshing:** Elasto-plastic $M$-$N$ beam hinges, frictional bolts (Swellex/Split Set), tension-only geotextiles, mesh-independent crossing rock bolts, staged restraints & Winkler springs, trapezoidal/depth-varying loads, multi-material piezometric lines ($H_u, R_u$), inclined tectonic field stresses, quad-dominant (`Q4`/`Q8`) unstructured paving, and Laplacian/Winslow mesh smoothing.

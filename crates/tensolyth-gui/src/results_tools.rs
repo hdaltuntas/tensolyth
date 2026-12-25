@@ -3,21 +3,23 @@
 //! - In-plane principal stress arrows (s1/s3)
 //! - Multi-stage Query Line comparison + CSV export
 //! - Independent Interpret window with stage playback animation
-//! - Liner N-V-M arc-length charts
+//! - Liner N-V-M arc-length charts and the charts of single bolts
 //! - Contact Point Results / Resultants / Stage History inspector
 //! - Mesh Quality preflight diagnostic window
 
+use crate::result_layers::{show_bolt_chart, show_interface_chart, Layers};
 use crate::stage_canvas::{paint_loads, MeshOutlines};
+use crate::PostCache;
 use egui::Color32;
-use egui_plot::{Legend, Line, Plot, PlotPoints};
+use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use tensolyth_core::{ElemType, Stress4};
-use tensolyth_fem::{SolveResult, StageResult};
+use tensolyth_fem::{SolveResult, StageResult, TimePoint};
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::Model;
 use tensolyth_post::{
-    beam_force_profile, compute_contact_resultants, extract_contact_history,
-    extract_contact_results, gravity_equilibrium_budget, line_profile, principal_stresses,
-    spr_stress, EquilibriumBudget, ScalarField,
+    beam_force_profile, bolt_profiles, compute_contact_resultants, extract_contact_history,
+    extract_contact_results, gravity_equilibrium_budget, interface_profiles, principal_stresses, spr_stress,
+    EquilibriumBudget, ScalarField, StressSign,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,24 @@ impl DiagramKind {
     }
 }
 
+/// Name of a field with the sign convention it is shown in.
+pub fn field_label(field: ScalarField, sign: StressSign) -> String {
+    match sign.note(field) {
+        "" => field.label().to_string(),
+        note => format!("{} ({note})", field.label()),
+    }
+}
+
+/// What clicks on the results canvas do for the query line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryPick {
+    Off,
+    /// Each click adds a corner; a double click or Enter ends the line.
+    Line,
+    /// A click takes the outline of the nearest excavation.
+    Outline,
+}
+
 pub struct ResultsWindows {
     pub show_query: bool,
     pub show_structures: bool,
@@ -50,12 +70,17 @@ pub struct ResultsWindows {
     pub diagram_kind: DiagramKind,
     pub diagram_scale: f32,
     pub show_principal_arrows: bool,
+    pub layers: Layers,
+    pub stress_sign: StressSign,
 
-    pub query_start: [f64; 2],
-    pub query_end: [f64; 2],
+    /// Corners of the query line.
+    pub query: Vec<[f64; 2]>,
     pub query_all_stages: bool,
-    pub picking_query_line: bool,
-    pub query_pick_first: Option<[f64; 2]>,
+    pub query_pick: QueryPick,
+    /// Corners picked so far.
+    pub query_draft: Vec<[f64; 2]>,
+    pub query_error: String,
+    pub data_tips: bool,
 
     pub show_bc_overlays: bool,
     pub interpret_playing: bool,
@@ -76,15 +101,54 @@ impl Default for ResultsWindows {
             diagram_kind: DiagramKind::MomentM,
             diagram_scale: 0.01,
             show_principal_arrows: false,
-            query_start: [0.0, 5.0],
-            query_end: [20.0, 5.0],
+            layers: Layers::default(),
+            stress_sign: StressSign::default(),
+            query: vec![[0.0, 5.0], [20.0, 5.0]],
             query_all_stages: true,
-            picking_query_line: false,
-            query_pick_first: None,
+            query_pick: QueryPick::Off,
+            query_draft: Vec::new(),
+            query_error: String::new(),
+            data_tips: true,
             show_bc_overlays: true,
             interpret_playing: false,
             interpret_timer: 0.0,
             queried_node: None,
+        }
+    }
+}
+
+impl ResultsWindows {
+    pub fn stop_query_pick(&mut self) {
+        self.query_pick = QueryPick::Off;
+        self.query_draft.clear();
+    }
+
+    /// Take the corners picked so far as the query line, if they make one.
+    pub fn finish_query(&mut self) {
+        let mut line = std::mem::take(&mut self.query_draft);
+        line.dedup();
+        if line.len() > 1 {
+            self.query = line;
+            self.show_query = true;
+        }
+        self.stop_query_pick();
+    }
+
+    /// Take the outline nearest to a place as the query line.
+    pub fn pick_outline(&mut self, outlines: Vec<Vec<[f64; 2]>>, at: [f64; 2]) {
+        let to_part = |w: &[[f64; 2]]| {
+            let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+            let from = [at[0] - w[0][0], at[1] - w[0][1]];
+            let t = (from[0] * d[0] + from[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-30);
+            let t = t.clamp(0.0, 1.0);
+            (from[0] - t * d[0]).hypot(from[1] - t * d[1])
+        };
+        let distance = |l: &Vec<[f64; 2]>| l.windows(2).map(to_part).fold(f64::INFINITY, f64::min);
+        let nearest = outlines.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        if let Some(line) = nearest {
+            self.query = line;
+            self.show_query = true;
+            self.stop_query_pick();
         }
     }
 }
@@ -243,6 +307,7 @@ pub fn paint_principal_arrows(
 pub fn show_query_window(
     ctx: &egui::Context,
     rw: &mut ResultsWindows,
+    cache: &mut PostCache,
     model: Option<&Model>,
     result: Option<&SolveResult>,
     selected_stage: usize,
@@ -252,82 +317,88 @@ pub fn show_query_window(
         return;
     }
     let mut open = rw.show_query;
+    let (source, factor) = rw.stress_sign.source(field);
+    let label = field_label(field, rw.stress_sign);
     egui::Window::new("Query Line Profile (Multi-Stage)")
         .open(&mut open)
         .default_size([480.0, 340.0])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut rw.query_start[0]).prefix("x0: "));
-                ui.add(egui::DragValue::new(&mut rw.query_start[1]).prefix("y0: "));
-                ui.add(egui::DragValue::new(&mut rw.query_end[0]).prefix("x1: "));
-                ui.add(egui::DragValue::new(&mut rw.query_end[1]).prefix("y1: "));
-            });
-            ui.horizontal(|ui| {
+                let mut pick = |ui: &mut egui::Ui, mode, text: &str, hint: &str| {
+                    let mut on = rw.query_pick == mode;
+                    if ui.toggle_value(&mut on, text).on_hover_text(hint).clicked() {
+                        rw.stop_query_pick();
+                        rw.query_pick = if on { mode } else { QueryPick::Off };
+                    }
+                };
+                pick(ui, QueryPick::Line, "Pick Line", "Click the corners; double-click or Enter ends the line");
+                pick(ui, QueryPick::Outline, "Pick Excavation", "Click near an excavation or tunnel to follow its outline");
                 ui.checkbox(&mut rw.query_all_stages, "Overlay all stages");
-                if ui
-                    .toggle_value(&mut rw.picking_query_line, "Pick on Canvas")
-                    .clicked()
-                {
-                    rw.query_pick_first = None;
-                }
-                if let (Some(m), Some(r)) = (model, result) {
-                    if let Some(st) = r.stages.get(selected_stage) {
-                        if ui.button("Export CSV...").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("CSV", &["csv"])
-                                .save_file()
-                            {
-                                let prof = line_profile(
-                                    &m.mesh,
-                                    st,
-                                    field,
-                                    rw.query_start,
-                                    rw.query_end,
-                                    80,
-                                );
-                                let _ = tensolyth_io::export_query_profile_csv(
-                                    &path,
-                                    &prof,
-                                    field.label(),
-                                );
+            });
+            egui::CollapsingHeader::new(format!("Corners ({})", rw.query.len())).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    let mut removed = None;
+                    let several = rw.query.len() > 2;
+                    for (i, p) in rw.query.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut p[0]).speed(0.1).prefix("x: "));
+                            ui.add(egui::DragValue::new(&mut p[1]).speed(0.1).prefix("y: "));
+                            if several && ui.small_button("Remove").clicked() {
+                                removed = Some(i);
                             }
-                        }
+                        });
+                    }
+                    removed.map(|i| rw.query.remove(i));
+                });
+                if ui.small_button("Add Corner").clicked() {
+                    rw.query.extend(rw.query.last().copied().map(|p| [p[0] + 1.0, p[1]]));
+                }
+            });
+            let (Some(m), Some(r)) = (model, result) else {
+                ui.label("Solve a model to inspect Query Line profiles.");
+                return;
+            };
+            if r.stages.is_empty() {
+                return;
+            }
+            let selected = selected_stage.min(r.stages.len() - 1);
+            let stages: Vec<usize> =
+                if rw.query_all_stages { (0..r.stages.len()).collect() } else { vec![selected] };
+            let profiles = cache.profiles(&m.mesh, &r.stages, &stages, source, &rw.query);
+            if ui.button("Export CSV...").clicked() {
+                let shown = stages.iter().position(|&i| i == selected);
+                let dialog = rfd::FileDialog::new().add_filter("CSV", &["csv"]);
+                if let (Some(k), Some(path)) = (shown, dialog.save_file()) {
+                    let mut profile = profiles[k].clone();
+                    profile.values.iter_mut().for_each(|v| *v *= factor);
+                    if let Err(e) = tensolyth_io::export_query_profile_csv(&path, &profile, &label) {
+                        rw.query_error = e.to_string();
+                    } else {
+                        rw.query_error.clear();
                     }
                 }
-            });
-            if let (Some(m), Some(r)) = (model, result) {
-                Plot::new("multi_query_plot")
-                    .legend(Legend::default())
-                    .height(220.0)
-                    .show(ui, |plot_ui| {
-                        let indices: Vec<usize> = if rw.query_all_stages {
-                            (0..r.stages.len()).collect()
-                        } else {
-                            vec![selected_stage.min(r.stages.len().saturating_sub(1))]
-                        };
-                        for si in indices {
-                            let st = &r.stages[si];
-                            let prof = line_profile(
-                                &m.mesh,
-                                st,
-                                field,
-                                rw.query_start,
-                                rw.query_end,
-                                80,
-                            );
-                            let pts: PlotPoints = prof
-                                .s
-                                .iter()
-                                .zip(&prof.values)
-                                .filter(|(_, v)| v.is_finite())
-                                .map(|(&s, &v)| [s, v])
-                                .collect();
-                            plot_ui.line(Line::new(pts).name(format!("{}. {}", si + 1, st.name)));
-                        }
-                    });
-            } else {
-                ui.label("Solve a model to inspect Query Line profiles.");
             }
+            if !rw.query_error.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &rw.query_error);
+            }
+            Plot::new("multi_query_plot")
+                .legend(Legend::default())
+                .x_axis_label("Distance along the line [m]")
+                .y_axis_label(label.as_str())
+                .height(220.0)
+                .show(ui, |plot_ui| {
+                    for (&si, profile) in stages.iter().zip(profiles) {
+                        let name = format!("{}. {}", si + 1, r.stages[si].name);
+                        // Ground that is not there leaves a gap in the line.
+                        let points: PlotPoints = profile
+                            .s
+                            .iter()
+                            .zip(&profile.values)
+                            .map(|(&s, &v)| [s, v * factor])
+                            .collect();
+                        plot_ui.line(Line::new(points).name(name));
+                    }
+                });
         });
     rw.show_query = open;
 }
@@ -374,10 +445,7 @@ pub fn show_structures_window(
                         });
                 }
             }
-            for (tag, ax) in &st.bars {
-                let max_t = ax.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-                ui.label(format!("Bolt/Tendon '{tag}': {} segs, max |T| = {max_t:.2} kN/m", ax.len()));
-            }
+            show_bolt_chart(ui, &mut rw.layers, &bolt_profiles(m, st));
         });
     rw.show_structures = open;
 }
@@ -436,6 +504,7 @@ pub fn show_contact_window(
                     }
                 }
             });
+            show_interface_chart(ui, &mut rw.layers, &interface_profiles(&m.mesh, st));
             ui.separator();
             ui.strong("Interface Resultants (Current Stage)");
             for cr in &res {
@@ -488,6 +557,49 @@ pub fn show_contact_window(
     rw.show_contact = open;
 }
 
+/// A value at the queried node from stage to stage, with the selected one marked.
+fn show_history(ui: &mut egui::Ui, label: &str, values: &[f64], selected: usize) {
+    const LINE: Color32 = Color32::from_rgb(0x33, 0x8c, 0xed);
+    let at = |i: usize| [(i + 1) as f64, values[i]];
+    ui.separator();
+    ui.strong("Stage history");
+    Plot::new("stage_history")
+        .height(170.0)
+        .x_axis_label("Stage")
+        .y_axis_label(label.to_owned())
+        .x_grid_spacer(egui_plot::uniform_grid_spacer(|_| [1.0, 5.0, 10.0]))
+        .show(ui, |plot| {
+            let line: PlotPoints = (0..values.len()).map(at).collect();
+            plot.line(Line::new(line).color(LINE).width(2.0_f32));
+            let dots: Vec<_> = (0..values.len()).map(at).filter(|p| p[1].is_finite()).collect();
+            plot.points(Points::new(PlotPoints::from(dots)).color(LINE).radius(3.5_f32));
+            if values.get(selected).is_some_and(|v| v.is_finite()) {
+                let mark = Points::new(PlotPoints::from(vec![at(selected)]));
+                plot.points(mark.color(Color32::WHITE).radius(5.0_f32).filled(false));
+            }
+        });
+    ui.weak("Choose the value under Display Options. Displacements start again where a stage resets them.");
+}
+
+/// Displacement and excess pore pressure during a stage that takes time.
+fn show_course(ui: &mut egui::Ui, points: &[TimePoint]) {
+    const LINE: Color32 = Color32::from_rgb(0x33, 0x8c, 0xed);
+    ui.separator();
+    ui.strong("Course of the stage");
+    type Value = fn(&TimePoint) -> f64;
+    let charts: [(&str, Value); 2] = [
+        ("Largest |u| [mm]", |t| 1000.0 * t.max_disp),
+        ("Largest excess pore pressure [kPa]", |t| t.max_excess),
+    ];
+    for (label, value) in charts {
+        ui.label(label);
+        Plot::new(label).height(120.0).x_axis_label("Time in the stage [days]").show(ui, |plot| {
+            let line: PlotPoints = points.iter().map(|t| [t.time / 86_400.0, value(t)]).collect();
+            plot.line(Line::new(line).color(LINE).width(2.0_f32));
+        });
+    }
+}
+
 /// Independent RS2-style Interpret playback & node query window (uses cached SPR stresses!).
 pub fn show_interpret_window(
     ctx: &egui::Context,
@@ -496,6 +608,7 @@ pub fn show_interpret_window(
     result: Option<&SolveResult>,
     selected_stage: &mut usize,
     cached_spr: Option<&[Stress4]>,
+    history: Option<(&str, &[f64])>,
 ) {
     if !rw.show_interpret {
         return;
@@ -537,6 +650,9 @@ pub fn show_interpret_window(
             if let Some(st) = r.stages.get(*selected_stage) {
                 ui.strong(format!("Stage {}: {}", *selected_stage + 1, st.name));
                 ui.label(format!("Steps: {}, Iterations: {}", st.steps, st.iterations));
+                if !st.time_steps.is_empty() {
+                    show_course(ui, &st.time_steps);
+                }
                 if let Some(nid) = rw.queried_node {
                     if nid < m.mesh.nn() {
                         let c = m.mesh.coords[nid];
@@ -550,18 +666,30 @@ pub fn show_interpret_window(
                             }
                         };
                         let s = sigs[nid];
-                        let pr = principal_stresses(&s);
+                        let shown = |field| {
+                            let (source, factor) = rw.stress_sign.source(field);
+                            source.of_stress(&s).map_or(f64::NAN, |v| v * factor)
+                        };
                         ui.separator();
                         ui.strong(format!("Queried Node #{nid} ({:.3}, {:.3})", c[0], c[1]));
                         ui.monospace(format!("u = ({:.4e}, {:.4e}) m", u[0], u[1]));
                         ui.monospace(format!(
                             "sig = [{:.2}, {:.2}, {:.2}, {:.2}] kPa",
-                            s[0], s[1], s[2], s[3]
+                            shown(ScalarField::Sxx),
+                            shown(ScalarField::Syy),
+                            shown(ScalarField::Szz),
+                            shown(ScalarField::Txy)
                         ));
                         ui.monospace(format!(
                             "s1={:.2}, s3={:.2}, q={:.2} kPa",
-                            pr.s1, pr.s3, pr.von_mises
+                            shown(ScalarField::S1),
+                            shown(ScalarField::S3),
+                            shown(ScalarField::VonMises)
                         ));
+                        ui.weak(format!("Stresses: {}", rw.stress_sign.note(ScalarField::S1)));
+                        if let Some((label, values)) = history.filter(|h| h.1.len() > 1) {
+                            show_history(ui, label, values, *selected_stage);
+                        }
                     }
                 } else {
                     ui.weak("Double-click any node on the mesh canvas to inspect it here.");
@@ -670,57 +798,6 @@ pub fn paint_bcs_and_loads(
         paint_loads(painter, model, outlines, stage, |n| {
             world_to_screen(deformed_coord(n))
         });
-    }
-}
-
-/// Draw a smooth vertical Turbo colorbar with 5 numeric ticks.
-pub fn paint_colorbar(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    label: &str,
-    vmin: f64,
-    vmax: f64,
-    colormap: impl Fn(f64) -> Color32,
-) {
-    let box_rect = egui::Rect::from_min_size(
-        rect.right_top() + egui::vec2(-118.0, 28.0),
-        egui::vec2(106.0, 190.0),
-    );
-    painter.rect_filled(
-        box_rect,
-        4.0,
-        Color32::from_rgba_unmultiplied(15, 20, 28, 220),
-    );
-    painter.text(
-        box_rect.left_top() + egui::vec2(8.0, 6.0),
-        egui::Align2::LEFT_TOP,
-        label,
-        egui::FontId::proportional(11.0),
-        Color32::WHITE,
-    );
-    let bar_x = box_rect.left() + 10.0;
-    let bar_y0 = box_rect.top() + 26.0;
-    let bar_h = 150.0_f32;
-    let bar_w = 16.0_f32;
-    let steps = 32usize;
-    for i in 0..steps {
-        let t = 1.0 - (i as f64) / ((steps - 1) as f64);
-        let y0 = bar_y0 + (i as f32) * (bar_h / steps as f32);
-        let y1 = y0 + (bar_h / steps as f32) + 0.5;
-        let seg = egui::Rect::from_min_max(egui::pos2(bar_x, y0), egui::pos2(bar_x + bar_w, y1));
-        painter.rect_filled(seg, 0.0, colormap(t));
-    }
-    for k in 0..=4 {
-        let frac = (k as f64) / 4.0;
-        let val = vmax - frac * (vmax - vmin);
-        let y = bar_y0 + (frac as f32) * bar_h;
-        painter.text(
-            egui::pos2(bar_x + bar_w + 6.0, y),
-            egui::Align2::LEFT_CENTER,
-            format!("{val:.2e}"),
-            egui::FontId::monospace(9.5),
-            Color32::LIGHT_GRAY,
-        );
     }
 }
 

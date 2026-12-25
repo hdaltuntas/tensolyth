@@ -32,7 +32,22 @@
   - Composite shotcrete + steel-rib homogenization, with ribs off the middle of the shotcrete by `cover` and `rib_height` (parallel axis theorem) (`EA_eq`, `EI_eq`, shear area `A_s`, and `shotcrete_ea` / `shotcrete_ei` curing properties).
 - **CLI Coordinate Parser (`parse_cli_coord`) & DXF Exchange (`import_dxf`, `export_dxf`):**
   - Supports absolute `"x,y"`, relative Cartesian `"@dx,dy"`, and relative polar `"@L<angle_deg"` coordinate entry.
-  - Imports and exports 2D `LWPOLYLINE` and `LINE` DXF geometry.
+  - Imports `LINE`, `LWPOLYLINE` and `POLYLINE` with bulges, `ARC`, `CIRCLE`, and `SPLINE`. Curves become polylines that turn at most 10 degrees at a vertex. Single lines and arcs of one layer whose ends meet are joined. Whatever is left out is listed in the log.
+  - Layers name the object type in both directions. Other names may follow a separator, as in `EXTERNAL BOUNDARY` or `BOLTS-1`:
+
+    | Layer | Closed shape | Open shape |
+    |---|---|---|
+    | `EXTERNAL`, `MATERIAL`, `EXCAVATION` | Region | Split line |
+    | `VOID` | Void | Split line |
+    | `LINER`, `PILE`, `JOINT` | Closed line | Line |
+    | `LINER_IF_{ring}` | Liner with an interface on its right side | Same |
+    | `BOLT_{tag}` | - | End-anchored bolt from head to anchor; with a third point in between, a tieback grouted from there on |
+    | `BOND_{tag}` | - | Fully bonded bolt |
+    | `WATER` | - | Piezometric line, set in all stages |
+    | Any other | Region | Constraint line |
+
+  - Importing onto `EXCAVATION` does not excavate anything; that is up to the stages.
+- **Snapping & Editing (`snap.rs`, `edit.rs`):** `Drawing::snap_to_point` and `snap_to_edge` find object snaps, and `Drawing::move_handle` drags a vertex with everything attached to it. It returns an error instead of a drawing in which a polygon crosses itself.
 
 ## 2. Meshing & Structural Topology (`tensolyth-mesh`)
 

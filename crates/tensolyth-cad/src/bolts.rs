@@ -68,7 +68,7 @@ impl CadBolt {
         }
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let bonded = self.bonded_length;
         if self.kind == BoltKind::Tieback && !(0.0 < bonded && bonded < self.length()) {
             return Err(TensoLythError::Cad(format!(

@@ -148,7 +148,7 @@ impl Drawing {
     }
 
     /// Voids and polygons drawn inside other ones, such as pits and tunnels.
-    fn excavation_outlines(&self, faces: &[RegionFace]) -> BTreeSet<usize> {
+    pub(crate) fn excavation_outlines(&self, faces: &[RegionFace]) -> BTreeSet<usize> {
         let voids = (0..self.regions.len()).filter(|&i| self.regions[i].hole);
         let nested = faces.iter().filter(|f| {
             let mut others = self.regions.iter().enumerate().filter(|&(i, _)| i != f.source);

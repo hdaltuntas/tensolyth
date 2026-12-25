@@ -7,30 +7,37 @@
 
 pub mod bolts;
 pub mod boundary;
+pub mod dxf_exchange;
+pub mod edit;
+mod geom;
 pub mod meshing;
 pub mod natm;
 pub mod regions;
 mod sides;
+pub mod snap;
 pub mod transfer;
 pub mod tunnel;
 
 pub use bolts::*;
 pub use boundary::*;
+pub use dxf_exchange::*;
+pub use edit::*;
+pub use geom::is_simple_polygon;
 pub use meshing::*;
 pub use natm::*;
 pub use regions::*;
+pub use snap::*;
 pub use transfer::*;
 pub use tunnel::*;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
     add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
     unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
 };
-use tensolyth_model::{LinerSpec, Mesh};
+use tensolyth_model::{ConcreteSection, LinerSection, LinerSpec, Mesh, SteelSection};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CadRegion {
@@ -370,11 +377,28 @@ pub struct LiningSystem {
     pub rib_area: f64,
     pub rib_inertia: f64,
     pub rib_spacing: f64,
+    /// Compressive and tensile strength of the shotcrete [kPa].
+    #[serde(default = "default_shotcrete_strength")]
+    pub shotcrete_strength: [f64; 2],
+    #[serde(default = "default_steel_yield")]
+    pub steel_yield: f64,
+    /// Area of the rib web that carries shear [m2].
+    #[serde(default = "default_rib_shear_area")]
+    pub rib_shear_area: f64,
 }
 
 /// HEB 140, like the default area and inertia.
 fn default_rib_height() -> f64 {
     0.14
+}
+fn default_rib_shear_area() -> f64 {
+    0.0013
+}
+fn default_shotcrete_strength() -> [f64; 2] {
+    [25e3, 2.5e3]
+}
+fn default_steel_yield() -> f64 {
+    275e3
 }
 
 impl Default for LiningSystem {
@@ -391,6 +415,9 @@ impl Default for LiningSystem {
             rib_area: 0.004,
             rib_inertia: 1.5e-5,
             rib_spacing: 1.5,
+            shotcrete_strength: default_shotcrete_strength(),
+            steel_yield: default_steel_yield(),
+            rib_shear_area: default_rib_shear_area(),
         }
     }
 }
@@ -447,6 +474,26 @@ impl LiningSystem {
         let ei_tot = ei_sc + ei_st + ea_sc * ea_st / ea_tot * offset * offset;
         let a_eq = ea_tot / self.e_shotcrete;
         let i_eq = ei_tot / self.e_shotcrete;
+        let steel = SteelSection {
+            e: self.e_steel,
+            area: self.rib_area,
+            inertia: self.rib_inertia,
+            height: self.rib_height,
+            shear_area: self.rib_shear_area,
+            yield_strength: self.steel_yield,
+            spacing: self.rib_spacing,
+            offset,
+        };
+        let section = LinerSection {
+            concrete: Some(ConcreteSection {
+                thickness: t,
+                e: self.e_shotcrete,
+                compressive: self.shotcrete_strength[0],
+                tensile: self.shotcrete_strength[1],
+            }),
+            // Ribs without inertia or height cannot be checked in bending.
+            steel: [steel.area, steel.inertia, steel.height].iter().all(|&v| v > 0.0).then_some(steel),
+        };
         let spec = LinerSpec {
             name: self.name.clone(),
             e: self.e_shotcrete,
@@ -458,10 +505,17 @@ impl LiningSystem {
             shotcrete_ea: ea_sc,
             shotcrete_ei: ei_sc,
             initial_capacity_percent: 100.0,
+            section: Some(section),
+            permeable: false,
         };
         spec.validate()?;
         Ok(spec)
     }
+}
+
+fn number(text: &str, what: &str) -> Result<f64> {
+    let value = text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    value.ok_or_else(|| TensoLythError::Cad(format!("invalid {what} '{text}'")))
 }
 
 /// Parse CAD CLI coordinate string: `"x,y"`, `"@dx,dy"`, or `"@L<angle_deg"`.
@@ -470,26 +524,14 @@ pub fn parse_cli_coord(input: &str, last_pt: Option<[f64; 2]>) -> Result<[f64; 2
     if let Some(rest) = s.strip_prefix('@') {
         let base = last_pt.unwrap_or([0.0, 0.0]);
         if let Some((l_str, a_str)) = rest.split_once('<') {
-            let len: f64 = l_str
-                .trim()
-                .parse()
-                .map_err(|_| TensoLythError::Cad(format!("invalid polar length '{l_str}'")))?;
-            let ang: f64 = a_str
-                .trim()
-                .parse()
-                .map_err(|_| TensoLythError::Cad(format!("invalid polar angle '{a_str}'")))?;
+            let len = number(l_str, "polar length")?;
+            let ang = number(a_str, "polar angle")?;
             let rad = ang.to_radians();
             return Ok([base[0] + len * rad.cos(), base[1] + len * rad.sin()]);
         }
         if let Some((dx_s, dy_s)) = rest.split_once(',') {
-            let dx: f64 = dx_s
-                .trim()
-                .parse()
-                .map_err(|_| TensoLythError::Cad(format!("invalid dx '{dx_s}'")))?;
-            let dy: f64 = dy_s
-                .trim()
-                .parse()
-                .map_err(|_| TensoLythError::Cad(format!("invalid dy '{dy_s}'")))?;
+            let dx = number(dx_s, "dx")?;
+            let dy = number(dy_s, "dy")?;
             return Ok([base[0] + dx, base[1] + dy]);
         }
         return Err(TensoLythError::Cad(format!(
@@ -499,104 +541,9 @@ pub fn parse_cli_coord(input: &str, last_pt: Option<[f64; 2]>) -> Result<[f64; 2
     let (x_s, y_s) = s
         .split_once(',')
         .ok_or_else(|| TensoLythError::Cad(format!("invalid coordinate '{s}' (use x,y)")))?;
-    let x: f64 = x_s
-        .trim()
-        .parse()
-        .map_err(|_| TensoLythError::Cad(format!("invalid x '{x_s}'")))?;
-    let y: f64 = y_s
-        .trim()
-        .parse()
-        .map_err(|_| TensoLythError::Cad(format!("invalid y '{y_s}'")))?;
+    let x = number(x_s, "x")?;
+    let y = number(y_s, "y")?;
     Ok([x, y])
-}
-
-/// Import 2D polylines and lines from a DXF file into a `Drawing`.
-pub fn import_dxf(path: &Path, scale: f64) -> Result<Drawing> {
-    let dxf_draw = dxf::Drawing::load_file(path)
-        .map_err(|e| TensoLythError::Cad(format!("DXF load failed: {e}")))?;
-    let mut out = Drawing::new(1.0);
-    let mut reg_id = 1i32;
-
-    for (idx, ent) in dxf_draw.entities().enumerate() {
-        match &ent.specific {
-            dxf::entities::EntityType::LwPolyline(poly) => {
-                let pts: Vec<[f64; 2]> = poly
-                    .vertices
-                    .iter()
-                    .map(|v| [v.x * scale, v.y * scale])
-                    .collect();
-                if pts.len() >= 3 && poly.is_closed() {
-                    let rname = format!("dxf_region_{reg_id}");
-                    let edge_names = auto_classify_polygon_edges(&rname, &pts, false);
-                    out.regions.push(CadRegion {
-                        id: reg_id,
-                        name: rname,
-                        vertices: pts,
-                        hole: false,
-                        visible: true,
-                        edge_names,
-                    });
-                    reg_id += 1;
-                } else if pts.len() >= 2 {
-                    out.lines.push(CadLine {
-                        name: format!("dxf_line_{idx}"),
-                        vertices: pts,
-                        kind: CadLineKind::Constraint,
-                        add_interfaces: false,
-                        ring: None,
-                        visible: true,
-                    });
-                }
-            }
-            dxf::entities::EntityType::Line(line) => {
-                out.lines.push(CadLine {
-                    name: format!("dxf_line_{idx}"),
-                    vertices: vec![
-                        [line.p1.x * scale, line.p1.y * scale],
-                        [line.p2.x * scale, line.p2.y * scale],
-                    ],
-                    kind: CadLineKind::Constraint,
-                    add_interfaces: false,
-                    ring: None,
-                    visible: true,
-                });
-            }
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-/// Export a `Drawing` to a 2D DXF file.
-pub fn export_dxf(path: &Path, drawing: &Drawing) -> Result<()> {
-    let mut d = dxf::Drawing::new();
-    for r in &drawing.regions {
-        let mut lw = dxf::entities::LwPolyline::default();
-        for p in &r.vertices {
-            lw.vertices.push(dxf::LwPolylineVertex {
-                x: p[0],
-                y: p[1],
-                ..Default::default()
-            });
-        }
-        lw.set_is_closed(true);
-        d.add_entity(dxf::entities::Entity::new(
-            dxf::entities::EntityType::LwPolyline(lw),
-        ));
-    }
-    for l in &drawing.lines {
-        for w in l.vertices.windows(2) {
-            let line = dxf::entities::Line::new(
-                dxf::Point::new(w[0][0], w[0][1], 0.0),
-                dxf::Point::new(w[1][0], w[1][1], 0.0),
-            );
-            d.add_entity(dxf::entities::Entity::new(
-                dxf::entities::EntityType::Line(line),
-            ));
-        }
-    }
-    d.save_file(path)
-        .map_err(|e| TensoLythError::Cad(format!("DXF save failed: {e}")))
 }
 
 /// Auto-assign selectable per-edge boundary names (`bottom`, `left`, `right`, `top`, or

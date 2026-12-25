@@ -10,7 +10,7 @@
 use super::{
     equivalent_plastic_strain_principal, isotropic_elastic_d, isotropic_principal_d, mat4_vec,
     principal_tangent_from_active, reconstruct_from_principal, solve_small, spectral_decompose,
-    ConstitutiveModel, MaterialOutput,
+    mean_and_deviators, strength_ratio, ConstitutiveModel, MaterialOutput,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 
@@ -388,6 +388,15 @@ impl MohrCoulomb {
 }
 
 impl ConstitutiveModel for MohrCoulomb {
+    fn strength_factor(&self, sig: &Stress4, _q: &[f64]) -> Option<f64> {
+        let (p, d1, d3) = mean_and_deviators(sig);
+        let tol = 1e-7 * (p.abs() + d1 - d3).max(self.c).max(1.0);
+        let capacity = 2.0 * (self.c * self.cos_phi - p * self.sin_phi);
+        let shear = strength_ratio(capacity, (d1 - d3) + (d1 + d3) * self.sin_phi, tol);
+        let tension = self.sig_t.map(|st| strength_ratio(st - p, d1, tol));
+        Some(tension.map_or(shear, |t| t.min(shear)))
+    }
+
     fn n_internal(&self) -> usize {
         1
     }

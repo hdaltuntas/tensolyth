@@ -303,6 +303,8 @@ pub fn lined_tunnel() -> Result<Model> {
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
+            section: None,
+            permeable: false,
         },
     );
 
@@ -474,6 +476,8 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
+            section: None,
+            permeable: false,
         },
     );
     let mut bolts = BTreeMap::new();
