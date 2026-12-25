@@ -100,7 +100,7 @@ Laws 6-9 return to all of their yield surfaces together (`surfaces.rs`) and use 
   - Factorizes $\tilde{A}$ with `faer` COLAMD + supernodal/simplicial parallel sparse LU, caching `SymbolicLu<usize>` in `SymbolicCache` across Newton and Picard iterations whenever the sparsity pattern is unchanged.
   - Verifies numerical nonsingularity via a 3-step Hager-Higham 1-norm inverse condition estimator (`rcond_1 >= 1e-12`), returning `TensoLythError::SingularSystem` on singular or near-singular tangents.
 - **Incremental Staged Nonlinear Driver (`nonlinear.rs`, `static_solver.rs`):**
-  - After a load step fails, the next try shortens Newton steps that would raise the residual. Full steps can overshoot where friction alone holds a piece of ground, however small the load step is. The try ends at the second iteration that finds no smaller residual (`MOST_LOST`).
+  - After a load step fails, the next try shortens Newton steps that would raise the residual. Full steps can overshoot where friction alone holds a piece of ground, however small the load step is. In the trials of a strength reduction, the try ends at the second iteration that finds no smaller residual (`MOST_LOST_IN_TRIALS`).
   - Supports `NewtonRaphson`, `ModifiedNewton`, `Hybrid`, and `InitialStiffness` with adaptive step cutting/growth, dual relative force & current-step energy tolerances, displacement-control reaction force scaling, and post-correction residual verification.
   - Commits continuum, bolt, bond-slip, and interface plastic state variables incrementally at every accepted load substep `lam_k` and evaluates continuum blocks in parallel across CPU cores via `rayon`.
 - **Strength Reduction Factor (`srf.rs`):**

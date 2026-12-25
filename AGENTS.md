@@ -126,7 +126,7 @@ cargo run --release --bin tensolyth
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
    - `rayon` ile paralel hesaplanan eleman kuvvetleri ve rijitlik matrisleri global vektör/`SparseBuilder` içine **deterministik eleman sırasıyla** indirgenmelidir.
    - Aynı aşama ve `DofMap` içindeki Newton iterasyonlarında `SymbolicCache` (`SymbolicLu<usize>`) yeniden kullanılmalı ve Ruiz iki taraflı matris ölçeklemesi korunmalıdır.
-   - Başarısız bir yük adımından sonraki denemede Newton adımı, kalan kuvveti büyütüyorsa kısaltılır (`nonlinear.rs`, `failed`, `MOST_LOST`). Kaldırılırsa göçmeye yakın duvar ve tüneller bazı ağlarda çözülmez; bedeli, göçme sonrası denemeleri de olan SRF'nin yavaşlamasıdır.
+   - Başarısız bir yük adımından sonraki denemede Newton adımı, kalan kuvveti büyütüyorsa kısaltılır (`nonlinear.rs`, `failed`). Kaldırılırsa göçmeye yakın duvar ve tüneller bazı ağlarda çözülmez. Arama yalnızca SRF denemelerinde erken kesilir (`MOST_LOST_IN_TRIALS`); aşama çözümünde de kesmek, yuvarlama farkı kadar oynayan ağlarda takılmaya yol açtı.
 6. **Doğrulama Zorunluluğu:** Çözücüye, ağ üreticiye veya veri aktarımına dokunan her değişiklik mutlaka yeni bir birim veya doğrulama testiyle (`verification.rs` ya da ilgili crate içi `#[cfg(test)]`) desteklenmelidir.
 
 ---

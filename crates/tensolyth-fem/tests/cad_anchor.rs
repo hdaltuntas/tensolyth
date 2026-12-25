@@ -84,16 +84,22 @@ fn anchor_holds_the_wall_back() {
 }
 
 /// The anchor only shapes the mesh here, so the wall barely stands. Full Newton steps failed on
-/// about every fifth mesh.
+/// about every fifth mesh. Giving up the search for shorter ones early failed on some machines, and
+/// here where the coordinates differ by as little as rounding does (`shake`).
 #[test]
 fn wall_near_failure_is_solved_on_any_mesh() {
     let heads = std::thread::scope(|scope| {
-        let solve = |size: f64| {
+        let solve = |size: f64, shake: usize| {
             let (mut model, ground) = anchored_wall_of(size, 0.0);
+            for (n, c) in model.mesh.coords.iter_mut().enumerate().filter(|_| shake > 0) {
+                let share = ((n * 7919 + shake * 104_729) % 1000) as f64 / 1000.0 - 0.5;
+                c[1] *= 1.0 + 1e-13 * share;
+            }
             model.stages = vec![stage("wall", &WALL, None), stage("dig", &WALL, Some(&ground))];
             wall_head_movement(&model, &run_model(&model).unwrap().stages[1])
         };
-        let runs = [1.0, 1.1, 1.3, 1.5].map(|size| scope.spawn(move || solve(size)));
+        let walls = [(1.0, 0), (1.0, 16), (1.0, 24), (1.1, 0), (1.3, 0), (1.5, 0)];
+        let runs = walls.map(|(size, shake)| scope.spawn(move || solve(size, shake)));
         runs.map(|run| run.join().unwrap())
     });
     assert!(heads.iter().all(|u| (u / heads[0] - 1.0).abs() < 0.05), "{heads:?}");

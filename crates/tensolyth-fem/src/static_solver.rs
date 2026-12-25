@@ -16,7 +16,9 @@ use crate::elements::BlockGeometry;
 use crate::linsolve::SparseBuilder;
 use crate::loads::{add_body_forces, add_stage_loads, build_edge_interior_map};
 use crate::materials::{build_material, ConstitutiveModel};
-use crate::nonlinear::{solve_nonlinear, EvalResult, SolveProgress, TimeSteps};
+use crate::nonlinear::{
+    solve_nonlinear, EvalResult, SolveProgress, TimeSteps, MOST_LOST_IN_TRIALS,
+};
 use crate::overburden::Overburden;
 use crate::pore::{
     add_biot_pore_force, add_submerged_boundary_pressure, compute_nodal_pore,
@@ -148,6 +150,8 @@ pub(crate) struct KeptStrength<'a> {
 /// Internal mutable state carried across stages.
 #[derive(Clone)]
 pub(crate) struct SolverState {
+    /// The run is one trial of a strength reduction.
+    pub in_trial: bool,
     pub u: Vec<[f64; 2]>,
     pub rz: Vec<f64>,
     pub slip: Vec<f64>,
@@ -290,6 +294,8 @@ where
     let nn = mesh.nn();
 
     let mut state = SolverState {
+        // Only trials share their seepage results.
+        in_trial: cached_seepage.is_some(),
         u: vec![[0.0; 2]; nn],
         rz: vec![0.0; nn],
         slip: vec![0.0; nn],
@@ -1729,6 +1735,7 @@ where
         is_linear,
         cancel,
         time_steps.as_ref(),
+        if state.in_trial { MOST_LOST_IN_TRIALS } else { usize::MAX },
         |x_try, lam, want_k| {
             broken.begin_try(lam);
             let sub = sub_cell.borrow();

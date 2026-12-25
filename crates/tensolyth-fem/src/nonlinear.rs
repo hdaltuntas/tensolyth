@@ -44,15 +44,17 @@ pub struct TimeSteps {
 /// in ever so small steps, each of which converges.
 const MOST_PARTS: usize = 100;
 
-/// Iterations of a load step that may pass without any way to a smaller residual. Some steps recover
-/// from one, and more only delay the end of steps beyond failure.
-const MOST_LOST: usize = 1;
+/// Iterations of a load step in a strength reduction that may pass without any way to a smaller
+/// residual. Its last trials are beyond failure, where searching on only takes time. Elsewhere the
+/// search goes on, since about one wall in fifty close to failure ended too early with this limit.
+pub const MOST_LOST_IN_TRIALS: usize = 1;
 
 /// Solve a nonlinear incremental stage from `lam = 0` to `lam = 1` with adaptive step cutting.
 ///
 /// Target external force at load factor `lam` is `f_base + lam * (f_target - f_base)`.
 /// Prescribed Dirichlet DOFs ramp linearly from `u_base[d]` to `u_base[d] + du_prescribed[d]`.
-/// `eval` and `commit` get the load factor as well.
+/// `eval` and `commit` get the load factor as well. A load step is given up once more than
+/// `most_lost` iterations found no way to a smaller residual.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_nonlinear<F, C, P>(
     ndof: usize,
@@ -64,6 +66,7 @@ pub fn solve_nonlinear<F, C, P>(
     is_linear: bool,
     cancel: Option<&AtomicBool>,
     time: Option<&TimeSteps>,
+    most_lost: usize,
     mut eval: F,
     mut commit: C,
     mut on_progress: P,
@@ -363,7 +366,7 @@ where
                 }
                 u_try = from;
                 lost += usize::from(!found);
-                if lost > MOST_LOST {
+                if lost > most_lost {
                     break;
                 }
             }
