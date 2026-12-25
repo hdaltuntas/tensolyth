@@ -6,8 +6,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (25 Aralık 2026)
 
-- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2.1, P2.2, P2.3 ve P2.4. **Sıradaki iş: P2.5** (veri ipuçları ve kırıklı sorgu hattı, VTU/`.pvd`, sıkıştırılmış `.tlproj`, görsel ve rapor çıktıları).
-- **Doğrulama:** `cargo check` uyarısız, 168 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2'nin tamamı (P2.1–P2.5). **Sıradaki iş: P3.1** (2B kuple Biot konsolidasyon ve zamana bağlı sızma).
+- **Doğrulama:** `cargo check` uyarısız, 186 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -20,6 +20,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Bulon aderansı ve arayüzün plastik kayması eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir.
 - Kapasite zarfları kesitin göçmeye kadar elastik kaldığını varsayar; betonarmede donatının akmasından sonraki kapasiteyi göstermez. Kaplama Tasarımcısı dışındaki kaplamaların kesit ve dayanımları kapasite penceresinde girilir.
 - Debi kesiti, palplanş ucu gibi tekil noktalarda biterse debiyi eksik verir (denenen ağda %13). Kesiti duvardan uzakta, zeminin dışına taşırarak çizin.
+- Yeni `.tlproj` dosyalarının (sürüm 2) sonuçlarını eski TensoLyth sürümleri okuyamaz; eski dosyalar yeni sürümde açılır.
+- SVG ve DXF şekilleri deforme olmamış geometriyi gösterir; deforme görünüm yalnızca PNG'de vardır.
 - Akış okları ve debi yalnızca sızma koşullarıyla çözülen aşamalarda vardır.
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
@@ -241,16 +243,16 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - **Debi Kesiti (Discharge Section):** Kullanıcının çizdiği bir kesit doğrusu boyunca toplam sızma debisini ($Q$ [`m^3/s/m`]) sayısal olarak integre edip tuval üzerinde etiketle.
 
 ### P2.5 Gelişmiş Sorgulama (Query) ve Dışa Aktarım / Raporlama
-*Hedef dosyalar:* `crates/tensolyth-post/src/inspection.rs`, `crates/tensolyth-io/src/vtk.rs`, `crates/tensolyth-io/src/report.rs`, `crates/tensolyth-io/src/project_zip.rs`, `crates/tensolyth-cli/src/main.rs`
+*Dosyalar:* `crates/tensolyth-post/src/inspection.rs`, `surface.rs`, `palette.rs`; `crates/tensolyth-io/src/vtk_export.rs`, `result_blocks.rs`, `project_zip.rs`, `figure.rs`, `report.rs`; `crates/tensolyth-gui/src/data_tips.rs`, `snapshot.rs`; `crates/tensolyth-cli/src/main.rs`; testler `crates/tensolyth-io/tests/files.rs`
 
-- [ ] **Anlık Veri İpucu (Hover Data Tips) ve Çok Kırıklı Sorgu Hattı:**
+- [x] **Anlık Veri İpucu (Hover Data Tips) ve Çok Kırıklı Sorgu Hattı:**
   - Sonuç ekranında fare ağ veya yapı elemanı üzerinde beklediğinde anlık koordinat, malzeme adı, aktif kontur değeri, kiriş `N/V/M`, bulon `T` veya arayüz gerilmesini araç ipucu (tooltip) olarak göster.
   - İki noktalı düz `Query Line` aracını çok segmentli kırıklı çizgiye (polyline query) ve tek tıkla kazı/tünel çevresi boyunca sorgulamaya genişlet; tek bir noktanın tüm aşamalar boyunca değişimini çizen **Aşama Tarihçesi (Stage History Plot)** ekle.
-- [ ] **Tam Kapsamlı VTU / `.pvd`, Sıkıştırılmış `.tlproj` ve CLI Çıktıları:**
+- [x] **Tam Kapsamlı VTU / `.pvd`, Sıkıştırılmış `.tlproj` ve CLI Çıktıları:**
   - `export_vtu` çıktısına yapısal elemanları (`Beam2`, `Bar2`, `Bond4`, `Tendon3`, `Iface4`, `Iface6`), 6 bileşenli 3B gerilme tensörünü ve tüm aşamaları ParaView'da zaman serisi olarak açan `.pvd` koleksiyon dosyasını ekle; bulon/ankraj sonuçları için `export_bolts_csv` yaz.
   - `tensolyth-cli` içine `--stage <N>` / `--all-stages` VTU çıktısı ve `srf --vtu` kritik göçme mekanizması dışa aktarımını ekle.
   - 20.000+ elemanlı çok aşamalı modellerde `.tlproj` boyutunu ve açılış süresini küçültmek için büyük sonuç dizilerini (`results` ikili tensör blokları) JSON metni yerine sıkıştırılmış ikili (binary) bölüm olarak sakla (eski JSON `.tlproj` okuma uyumluluğunu koruyarak).
-- [ ] **Yüksek Çözünürlüklü Görsel ve RS2 `InfoViewer` Raporu:**
+- [x] **Yüksek Çözünürlüklü Görsel ve RS2 `InfoViewer` Raporu:**
   - Tuvali ölçek çubuğu, başlık bloğu ve renk lejantıyla birlikte yüksek çözünürlüklü `PNG` / `SVG` ve kontur çizgili `DXF` olarak dışa aktar.
   - `report.rs` HTML raporunu tüm malzeme tabloları, aşama sıralaması, yapısal kesit özellikleri, çözücü yakınsama özeti, aşama denge bütçeleri, ekstremum tabloları, gömülü SVG diyagramlar ve kritik SRF özetiyle tam bir **InfoViewer** mühendislik raporuna dönüştür.
 

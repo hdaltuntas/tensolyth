@@ -92,9 +92,11 @@ Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager 
 - **Groundwater:** For stages solved with seepage conditions: the water table (`p = 0`) with its triangle, flow vectors whose length goes with the root of the velocity, and equipotentials labelled with their head. `Discharge section` takes two clicks and shows the flow through the line between them with an arrow in its direction. Every element crossed by the line counts, so end the line outside the ground to catch the whole flow.
 - **Yield symbols:**
   - Plastic elements distinguish **shear yielding (`✕`)** from **tensile / apex yielding (`○`)**.
+- **Data tips (`data_tips.rs`):** Rest the pointer on the ground for its coordinates, region, material, and contour value, and on a support for `N/V/M`, bolt force, or interface stresses. `Data tips` turns them off.
+- **Exports (`File` menu):** VTU of the stage, PVD of all stages, CSV tables, HTML report, SVG and DXF of the contour, and a PNG of the canvas at three times the screen resolution with title block and scale bar (`snapshot.rs`). The status text tells if a file could not be written.
 - **Interactive Inspection Windows:**
-  - **Interpret Window:** Stage playback animation and double-click nodal stress/displacement readout.
-  - **Query Line Profile:** Interactive 2-point canvas picker, multi-stage `egui_plot` comparison charts, and CSV export.
+  - **Interpret Window:** Stage playback animation and double-click nodal stress/displacement readout, with a stage history of the value on the canvas at that node.
+  - **Query Line Profile:** `Pick Line` takes corners until a double click or `Enter`; `Pick Excavation` takes the outline of the nearest excavation or tunnel with one click. One curve for each stage, and CSV export.
   - **Structural Forces:** Arc-length `N-V-M` liner charts, and axial force and grout bond along one chosen bolt with their limits.
   - **Support Capacity (`capacity_window.rs`):** Forces of a liner in the selected stage against its M-N and V-N envelopes for safety factors of 1.0, 1.2, 1.5, and 2.0, for the concrete or the steel in it. Linings from the Lining Designer bring their section along; for others, enter it in the window. Changing strengths does not discard results, and the window warns if the section does not have the stiffness the liner was solved with.
   - **Contact & Equilibrium Audits:** Tractions, gap, and slip along one chosen interface, per-stage interface normal/shear resultant forces, gap/slip counts, and global vertical force-balance verification.

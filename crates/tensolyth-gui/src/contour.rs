@@ -4,99 +4,20 @@
 //! A vertex carries its value as a texture coordinate into a one-dimensional palette, so colours
 //! and band limits are right inside an element too, which mixing vertex colours would not give.
 
-use crate::stage_canvas::corner_count;
 use crate::PostCache;
 use eframe::egui;
 use egui::epaint::{Mesh as Triangles, Vertex};
 use egui::{Color32, Pos2, Shape, Stroke, TextureHandle, TextureOptions};
-use std::collections::{BTreeSet, HashMap};
-use tensolyth_core::ElemType;
+use std::collections::HashMap;
 use tensolyth_fem::StageResult;
 use tensolyth_model::Mesh;
-use tensolyth_post::{ScalarField, StressSign};
+use tensolyth_post::{
+    crossing, level_crossings, scale_number as number, widen, OnSide, ScalarField, StressSign, Surface,
+};
+pub use tensolyth_post::{Palette, Range};
 
 /// Texels of a palette without bands.
 const SMOOTH: usize = 256;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Palette {
-    Turbo,
-    Viridis,
-    Coolwarm,
-    Blues,
-    Jet,
-}
-
-impl Palette {
-    pub const ALL: [Self; 5] = [
-        Self::Turbo,
-        Self::Viridis,
-        Self::Coolwarm,
-        Self::Blues,
-        Self::Jet,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Turbo => "Turbo",
-            Self::Viridis => "Viridis",
-            Self::Coolwarm => "Coolwarm",
-            Self::Blues => "Blues",
-            Self::Jet => "Jet (classic RS2)",
-        }
-    }
-
-    /// Colour at `t` from 0 (lowest value) to 1.
-    pub fn color(self, t: f64) -> Color32 {
-        let t = t.clamp(0.0, 1.0);
-        let rgb = |c: [f64; 3]| {
-            let [r, g, b] = c.map(|v| (255.0 * v.clamp(0.0, 1.0)).round() as u8);
-            Color32::from_rgb(r, g, b)
-        };
-        match self {
-            // Polynomial fit published with the palette (Mikhailov, Google, 2019).
-            Self::Turbo => rgb([
-                [0.13572138, 4.6153926, -42.66032258, 132.13108234, -152.94239396, 59.28637943],
-                [0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604],
-                [0.1066733, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973],
-            ]
-            .map(|c| c.iter().rev().fold(0.0, |sum, k| sum * t + k))),
-            Self::Jet => rgb([3.0, 2.0, 1.0].map(|c| 1.5 - (4.0 * t - c).abs())),
-            Self::Viridis => between(
-                &[
-                    0x440154, 0x482878, 0x3e4989, 0x31688e, 0x26828e, 0x1f9e89, 0x35b779, 0x6ece58,
-                    0xb5de2b, 0xfde725,
-                ],
-                t,
-            ),
-            Self::Coolwarm => between(
-                &[
-                    0x3b4cc0, 0x5977e3, 0x7b9ff9, 0xaac7fd, 0xdddddd, 0xf7b799, 0xee8468, 0xd65244,
-                    0xb40426,
-                ],
-                t,
-            ),
-            Self::Blues => between(
-                &[
-                    0xf7fbff, 0xdeebf7, 0xc6dbef, 0x9ecae1, 0x6baed6, 0x4292c6, 0x2171b5, 0x08519c,
-                    0x08306b,
-                ],
-                t,
-            ),
-        }
-    }
-}
-
-/// Colour between evenly spaced `0xRRGGBB` stops.
-fn between(stops: &[u32], t: f64) -> Color32 {
-    let x = t * (stops.len() - 1) as f64;
-    let i = (x as usize).min(stops.len() - 2);
-    let mix = |shift: u32| {
-        let c = |s: u32| f64::from((s >> shift) & 0xff);
-        (c(stops[i]) + (x - i as f64) * (c(stops[i + 1]) - c(stops[i]))).round() as u8
-    };
-    Color32::from_rgb(mix(16), mix(8), mix(0))
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
@@ -113,8 +34,6 @@ pub enum RangeMode {
     AllStages,
     Custom,
 }
-
-pub type Range = (f64, f64);
 
 /// How contours are drawn.
 pub struct ContourSettings {
@@ -218,7 +137,7 @@ impl ContourSettings {
             }
         }
         let n = bands.unwrap_or(SMOOTH);
-        let pixels = (0..n).map(|i| palette.color(i as f64 / (n - 1) as f64)).collect();
+        let pixels = (0..n).map(|i| color(palette, i as f64 / (n - 1) as f64)).collect();
         let image = egui::ColorImage { size: [n, 1], pixels };
         let options = match bands {
             Some(_) => TextureOptions::NEAREST,
@@ -227,6 +146,11 @@ impl ContourSettings {
         let texture = ctx.load_texture("contour palette", image, options);
         self.texture = Some((palette, bands, texture.clone()));
         texture
+    }
+
+    /// Forget the palette on the GPU, which belongs to one window.
+    pub fn drop_texture(&mut self) {
+        self.texture = None;
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, field: ScalarField, sign: StressSign) {
@@ -279,105 +203,27 @@ impl ContourSettings {
     }
 }
 
-/// Put a range in order and give the range of a uniform field some width.
-fn widen((a, b): Range) -> Range {
-    let (lo, hi) = (a.min(b), a.max(b));
-    let size = lo.abs().max(hi.abs());
-    if size == 0.0 {
-        (0.0, 1.0)
-    } else if hi - lo > 1e-9 * size {
-        (lo, hi)
-    } else {
-        (lo - 0.5 * size, hi + 0.5 * size)
-    }
+/// The active elements on the screen.
+pub struct Faces(Surface);
+
+/// A place inside one of the triangles.
+pub struct Spot {
+    pub region: i32,
+    corners: [usize; 3],
+    weights: [f64; 3],
 }
 
-/// Triangles and edges of the active elements.
-///
-/// Vertices are the nodes of the mesh followed by the centers of its quadrilaterals.
-pub struct Faces {
-    pub regions: Vec<i32>,
-    triangles: Vec<([usize; 3], i32)>,
-    centers: Vec<Vec<usize>>,
-    /// Nodes along each edge.
-    edges: Vec<Vec<usize>>,
+impl std::ops::Deref for Faces {
+    type Target = Surface;
+
+    fn deref(&self) -> &Surface {
+        &self.0
+    }
 }
 
 impl Faces {
-    /// Regions of the mesh that are active, for telling whether faces still fit.
-    pub fn active(mesh: &Mesh, active: impl Fn(i32) -> bool) -> Vec<i32> {
-        let regions = mesh.continuum_blocks().filter_map(|(_, b)| b.region);
-        let set: BTreeSet<i32> = regions.filter(|&r| active(r)).collect();
-        set.into_iter().collect()
-    }
-
     pub fn new(mesh: &Mesh, regions: Vec<i32>) -> Self {
-        let mut triangles = Vec::new();
-        let mut centers = Vec::new();
-        let mut edges = BTreeSet::new();
-        for (_, b) in mesh.continuum_blocks() {
-            let Some(region) = b.region.filter(|r| regions.contains(r)) else { continue };
-            let nc = corner_count(b.etype);
-            for e in 0..b.ne() {
-                let el = b.elem(e);
-                // Nodes around the element, with those on its edges in between.
-                let ring: Vec<usize> = if b.etype.is_quadratic() {
-                    (0..nc).flat_map(|i| [el[i], el[nc + i]]).collect()
-                } else {
-                    el[..nc].to_vec()
-                };
-                let next = |i: usize| ring[(i + 1) % ring.len()];
-                match b.etype {
-                    ElemType::T6 => {
-                        let [a, ab, b, bc, c, ca] = ring[..] else { continue };
-                        let parts = [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]];
-                        triangles.extend(parts.map(|t| (t, region)));
-                    }
-                    ElemType::Q4 | ElemType::Q8 => {
-                        let center = mesh.nn() + centers.len();
-                        centers.push(el.to_vec());
-                        let fan = (0..ring.len()).map(|i| ([center, ring[i], next(i)], region));
-                        triangles.extend(fan);
-                    }
-                    _ => triangles.push(([ring[0], ring[1], ring[2]], region)),
-                }
-                let step = ring.len() / nc;
-                edges.extend((0..nc).map(|i| {
-                    let mut edge: Vec<usize> =
-                        (0..=step).map(|k| ring[(i * step + k) % ring.len()]).collect();
-                    // Elements on both sides give the same edge.
-                    if edge[0] > edge[step] {
-                        edge.reverse();
-                    }
-                    edge
-                }));
-            }
-        }
-        Self {
-            regions,
-            triangles,
-            centers,
-            edges: edges.into_iter().collect(),
-        }
-    }
-
-    /// Append what the shape functions give at the centers of the quadrilaterals.
-    fn with_centers<T: Copy>(&self, nodal: &[T], sum: impl Fn(&[(T, f64)]) -> T) -> Vec<T> {
-        let mut all = nodal.to_vec();
-        all.extend(self.centers.iter().map(|el| {
-            let weight = |i: usize| match (el.len(), i) {
-                (4, _) => 0.25,
-                (_, 0..=3) => -0.25,
-                _ => 0.5,
-            };
-            let terms: Vec<_> = el.iter().enumerate().map(|(i, &n)| (nodal[n], weight(i))).collect();
-            sum(&terms)
-        }));
-        all
-    }
-
-    pub fn nodes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.edges.iter().flatten().copied()
+        Self(Surface::new(mesh, regions))
     }
 
     /// Lines where nodal values pass the given levels, each with the index of its level.
@@ -387,24 +233,43 @@ impl Faces {
         nodes: &[Pos2],
         levels: &[f64],
     ) -> Vec<(usize, [Pos2; 2])> {
-        let at = self.with_centers(nodes, |terms| {
-            let sum = terms.iter().fold(egui::Vec2::ZERO, |s, (p, w)| s + p.to_vec2() * *w as f32);
-            sum.to_pos2()
-        });
-        let values = self.with_centers(nodal, |terms| terms.iter().map(|(v, w)| v * w).sum());
+        let at = self.place(nodes);
+        let values = self.values(nodal);
         let mut lines = Vec::new();
         for (t, _) in &self.triangles {
-            let v = t.map(|n| values[n]);
-            if v.iter().any(|v| !v.is_finite()) {
-                continue;
-            }
-            for (k, &level) in levels.iter().enumerate() {
-                if let Some(ends) = crossing(v, level) {
-                    lines.push((k, ends.map(|(i, j, s)| at[t[i]].lerp(at[t[j]], s as f32))));
-                }
+            for (k, ends) in level_crossings(t.map(|n| values[n]), levels) {
+                lines.push((k, ends.map(|(i, j, s)| at[t[i]].lerp(at[t[j]], s as f32))));
             }
         }
         lines
+    }
+
+    /// The ground below a point on the screen.
+    pub fn find(&self, p: Pos2, nodes: &[Pos2]) -> Option<Spot> {
+        let at = self.place(nodes);
+        self.triangles.iter().find_map(|&(t, region)| {
+            let [a, b, c] = t.map(|n| at[n]);
+            let cross = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
+            let area = cross(b - a, c - a);
+            let w = [cross(b - p, c - p), cross(c - p, a - p), cross(a - p, b - p)];
+            let w = w.map(|w| f64::from(w / area));
+            let inside = area != 0.0 && w.iter().all(|&w| w >= -1e-4);
+            inside.then_some(Spot { region, corners: t, weights: w })
+        })
+    }
+
+    /// Nodal values at a place in the ground.
+    pub fn value(&self, spot: &Spot, nodal: &[f64]) -> f64 {
+        let values = self.values(nodal);
+        (0..3).map(|i| spot.weights[i] * values[spot.corners[i]]).sum()
+    }
+
+    /// Places of all vertices, with the centers of quadrilaterals.
+    fn place(&self, nodes: &[Pos2]) -> Vec<Pos2> {
+        self.with_centers(nodes, |terms| {
+            let sum = terms.iter().fold(egui::Vec2::ZERO, |s, (p, w)| s + p.to_vec2() * *w as f32);
+            sum.to_pos2()
+        })
     }
 
     /// Draw the elements at the given places of the nodes on the screen. Without a contour, or
@@ -417,13 +282,8 @@ impl Faces {
         region_color: impl Fn(i32) -> Color32,
         show_edges: bool,
     ) {
-        let at = self.with_centers(nodes, |terms| {
-            let sum = terms.iter().fold(egui::Vec2::ZERO, |s, (p, w)| s + p.to_vec2() * *w as f32);
-            sum.to_pos2()
-        });
-        let values = contour.map(|c| {
-            self.with_centers(&c.values, |terms| terms.iter().map(|(v, w)| v * w).sum())
-        });
+        let at = self.place(nodes);
+        let values = contour.map(|c| self.values(&c.values));
         let has_values = |t: &[usize; 3]| {
             values.as_ref().is_some_and(|v| t.iter().all(|&n| v[n].is_finite()))
         };
@@ -481,23 +341,9 @@ impl Faces {
     }
 }
 
-/// A place on the side of a triangle: from one corner to another, and how far.
-type OnSide = (usize, usize, f64);
-
-/// Where a triangle with these values at its corners passes a level.
-fn crossing(v: [f64; 3], level: f64) -> Option<[OnSide; 2]> {
-    let mut ends = Vec::with_capacity(2);
-    for (i, j) in [(0, 1), (1, 2), (2, 0)] {
-        if (v[i] >= level) != (v[j] >= level) {
-            ends.push((i, j, (level - v[i]) / (v[j] - v[i])));
-        }
-    }
-    ends.try_into().ok()
-}
-
 /// The contour of one stage, ready to be drawn.
 pub struct Contour {
-    values: Vec<f64>,
+    pub values: Vec<f64>,
     pub range: Range,
     levels: usize,
     fill: Fill,
@@ -526,7 +372,7 @@ impl Contour {
     fn line_stroke(&self, k: usize) -> Stroke {
         match self.fill {
             Fill::Off => {
-                let color = self.palette.color(k as f64 / self.levels as f64);
+                let color = color(self.palette, k as f64 / self.levels as f64);
                 Stroke::new(1.6_f32, color)
             }
             _ => Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(10, 15, 20, 210)),
@@ -607,19 +453,10 @@ impl Contour {
     }
 }
 
-/// A value of the scale with the digits that its range calls for.
-fn number(value: f64, (lo, hi): Range) -> String {
-    let size = lo.abs().max(hi.abs());
-    if !(0.1..1e5).contains(&size) {
-        return format!("{value:.2e}");
-    }
-    let decimals = (3.0 - (hi - lo).log10().floor()).clamp(0.0, 6.0) as usize;
-    let text = format!("{value:.decimals$}");
-    // Rounding must not leave a "-0.00".
-    match text.strip_prefix('-') {
-        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.into(),
-        _ => text,
-    }
+/// Colour of a palette at `t` from 0 to 1.
+fn color(palette: Palette, t: f64) -> Color32 {
+    let [r, g, b] = palette.color(t);
+    Color32::from_rgb(r, g, b)
 }
 
 #[cfg(test)]
@@ -647,14 +484,14 @@ mod tests {
         };
         for i in 0..50 {
             let (a, b) = (i as f64 / 50.0, (i + 1) as f64 / 50.0);
-            assert!(light(Palette::Viridis.color(a)) < light(Palette::Viridis.color(b)));
-            assert!(light(Palette::Blues.color(a)) > light(Palette::Blues.color(b)));
+            assert!(light(color(Palette::Viridis, a)) < light(color(Palette::Viridis, b)));
+            assert!(light(color(Palette::Blues, a)) > light(color(Palette::Blues, b)));
         }
-        assert_eq!(Palette::Viridis.color(0.0), Color32::from_rgb(0x44, 0x01, 0x54));
-        assert_eq!(Palette::Coolwarm.color(0.5), Color32::from_rgb(0xdd, 0xdd, 0xdd));
-        assert_eq!(Palette::Blues.color(7.0), Color32::from_rgb(0x08, 0x30, 0x6b));
+        assert_eq!(color(Palette::Viridis, 0.0), Color32::from_rgb(0x44, 0x01, 0x54));
+        assert_eq!(color(Palette::Coolwarm, 0.5), Color32::from_rgb(0xdd, 0xdd, 0xdd));
+        assert_eq!(color(Palette::Blues, 7.0), Color32::from_rgb(0x08, 0x30, 0x6b));
         for p in [Palette::Turbo, Palette::Jet] {
-            let (lo, mid, hi) = (p.color(0.1), p.color(0.5), p.color(0.9));
+            let (lo, mid, hi) = (color(p, 0.1), color(p, 0.5), color(p, 0.9));
             assert!(lo.b() > lo.r() && mid.g() > mid.r() && hi.r() > hi.b(), "{p:?}");
         }
     }
@@ -665,7 +502,7 @@ mod tests {
             let mut d = Drawing::new(2.0);
                         d.add_rectangle("soil", 1, 0.0, 0.0, 6.0, 4.0);
             let mesh = d.to_mesh(shape.into()).unwrap();
-            let faces = Faces::new(&mesh, Faces::active(&mesh, |_| true));
+            let faces = Faces::new(&mesh, Surface::active(&mesh, |_| true));
             let at = |p: [f64; 2]| egui::pos2(p[0] as f32, p[1] as f32);
             let nodes: Vec<Pos2> = mesh.coords.iter().map(|&p| at(p)).collect();
             let at = faces.with_centers(&nodes, |t| {

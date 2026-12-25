@@ -5,11 +5,13 @@ mod cad_tools;
 mod canvas_edit;
 mod capacity_window;
 mod contour;
+mod data_tips;
 mod editors;
 mod history;
 mod project_file;
 mod result_layers;
 mod results_tools;
+mod snapshot;
 mod srf_window;
 mod stage_bar;
 mod stage_canvas;
@@ -40,7 +42,7 @@ use result_layers::{
 use results_tools::{
     paint_bcs_and_loads, paint_beam_diagrams, paint_principal_arrows,
     paint_rulers, show_balance_audit_window, show_contact_window, show_interpret_window,
-    show_mesh_quality_window, show_query_window, show_structures_window, DiagramKind,
+    show_mesh_quality_window, show_query_window, show_structures_window, field_label, DiagramKind, QueryPick,
     ResultsWindows,
 };
 use srf_window::SrfState;
@@ -65,7 +67,8 @@ use tensolyth_fem::{
     ConsolidationResult, DrainageBoundary, SolveResult, SrfProgress, SrfResult, StageResult,
 };
 use tensolyth_io::{
-    export_beams_csv, export_html_report, export_nodes_csv, export_vtu, load_model_json,
+    export_beams_csv, export_bolts_csv, export_contour_dxf, export_html_report, export_nodes_csv,
+    export_pvd, export_svg, export_vtu, load_model_json, Figure,
     load_project_bundle, save_project_bundle, ProjectBundle, TLPROJ_SCHEMA_VERSION,
 };
 use tensolyth_mesh::{mesh_quality, MeshQuality};
@@ -73,9 +76,9 @@ use tensolyth_model::{
     Fixity, InitialStress, MaterialSpec, Mesh, Model, PointLoad, SolverSettings, Stage, WaterCondition,
 };
 use tensolyth_post::{
-    bolt_profiles, discharge, flow_vectors, gravity_equilibrium_budget, interface_profiles,
-    nodal_scalar_field, pressure_head, spr_stress, spr_total_stress, EquilibriumBudget, FlowVector,
-    ScalarField, StressSign,
+    bolt_profiles, discharge, excavation_outlines, flow_vectors, gravity_equilibrium_budget, interface_profiles,
+    nodal_scalar_field, polyline_profile, pressure_head, spr_stress, spr_total_stress,
+    EquilibriumBudget, FlowVector, LineProfile, ScalarField, StressSign, Surface,
 };
 use workflow::{show_workflow_bar, WorkflowStatus, WorkflowStep};
 
@@ -84,6 +87,8 @@ struct NodalField {
     values: Vec<f64>,
     range: Option<Range>,
 }
+
+type ProfileKey = (Vec<[f64; 2]>, Vec<usize>, ScalarField);
 
 /// Frame-level post-processing cache eliminating 60 Hz redundant SPR least-squares,
 /// mesh quality scans, and multi-stage equilibrium budget integrations.
@@ -97,6 +102,8 @@ struct PostCache {
     flow: BTreeMap<usize, Vec<FlowVector>>,
     /// Discharge through a line in a stage.
     discharge: Option<(usize, [[f64; 2]; 2], Option<f64>)>,
+    /// Values along a line in some stages, with what they are of.
+    profiles: Option<(ProfileKey, Vec<LineProfile>)>,
     outlines: Option<MeshOutlines>,
     faces: Option<Faces>,
     cad_geometry: Option<CadGeometry>,
@@ -112,6 +119,7 @@ impl PostCache {
         self.budgets = None;
         self.flow.clear();
         self.discharge = None;
+        self.profiles = None;
     }
 
     fn clear_all(&mut self) {
@@ -155,6 +163,29 @@ impl PostCache {
     }
 }
 
+impl PostCache {
+    /// Values of a field along a line in each of the given stages.
+    fn profiles(
+        &mut self,
+        mesh: &Mesh,
+        stages: &[StageResult],
+        shown: &[usize],
+        field: ScalarField,
+        line: &[[f64; 2]],
+    ) -> &[LineProfile] {
+        let key: ProfileKey = (line.to_vec(), shown.to_vec(), field);
+        if self.profiles.as_ref().is_none_or(|(k, _)| *k != key) {
+            let of_stage = |&i: &usize| {
+                let nodal = &self.field(mesh, stages, i, field).values;
+                polyline_profile(mesh, &stages[i], nodal, line, 200)
+            };
+            let profiles = shown.iter().map(of_stage).collect();
+            self.profiles = Some((key, profiles));
+        }
+        self.profiles.as_ref().map_or(&[], |(_, p)| p)
+    }
+}
+
 enum WorkerMsg {
     Progress(SolveProgress),
     Done(tensolyth_core::Result<SolveResult>),
@@ -188,6 +219,8 @@ struct TensoLythApp {
     srf: SrfState,
     selected_stage: usize,
     selected_field: ScalarField,
+    /// Range of the colour scale on the canvas.
+    shown_range: Option<Range>,
     contour: ContourSettings,
     deform_scale: f32,
     show_mesh_edges: bool,
@@ -238,6 +271,7 @@ impl Default for TensoLythApp {
             srf: SrfState::default(),
             selected_stage: 0,
             selected_field: ScalarField::DispMag,
+            shown_range: None,
             contour: ContourSettings::default(),
             deform_scale: 10.0,
             show_mesh_edges: true,
@@ -989,7 +1023,730 @@ impl eframe::App for TensoLythApp {
     }
 }
 
+/// Files with results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Export {
+    Vtu,
+    Pvd,
+    Nodes,
+    Beams,
+    Bolts,
+    Png,
+    Svg,
+    Dxf,
+    Html,
+}
+
+impl Export {
+    const ALL: [Self; 9] = [
+        Self::Vtu,
+        Self::Pvd,
+        Self::Nodes,
+        Self::Beams,
+        Self::Bolts,
+        Self::Png,
+        Self::Svg,
+        Self::Dxf,
+        Self::Html,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Vtu => "Export VTU (ParaView)...",
+            Self::Pvd => "Export All Stages (ParaView PVD)...",
+            Self::Nodes => "Export Nodes CSV...",
+            Self::Beams => "Export Beams CSV...",
+            Self::Bolts => "Export Bolts CSV...",
+            Self::Png => "Export Picture (PNG)...",
+            Self::Svg => "Export Contour Drawing (SVG)...",
+            Self::Dxf => "Export Contour Lines (DXF)...",
+            Self::Html => "Export HTML Report...",
+        }
+    }
+
+    /// Name and extension of the file type.
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Vtu => ("VTU", "vtu"),
+            Self::Pvd => ("ParaView collection", "pvd"),
+            Self::Nodes | Self::Beams | Self::Bolts => ("CSV", "csv"),
+            Self::Png => ("PNG", "png"),
+            Self::Svg => ("SVG", "svg"),
+            Self::Dxf => ("DXF", "dxf"),
+            Self::Html => ("HTML", "html"),
+        }
+    }
+}
+
+const QUERY: egui::Color32 = egui::Color32::from_rgb(255, 80, 220);
+
+/// Pixels of an exported picture for each point of the canvas.
+const PICTURE_SCALE: f32 = 3.0;
+/// Height of the title block below an exported picture, in points.
+const TITLE_BLOCK: f32 = 46.0;
+
 impl TensoLythApp {
+    /// Write results to a file and tell how it went.
+    fn export(&mut self, kind: Export, path: &std::path::Path) {
+        self.status_text = match self.write_export(kind, path) {
+            Ok(()) => format!("Exported {}", path.display()),
+            Err(e) => format!("Export failed: {e}"),
+        };
+        self.solve_log.push(self.status_text.clone());
+    }
+
+    fn write_export(&mut self, kind: Export, path: &std::path::Path) -> tensolyth_core::Result<()> {
+        if kind == Export::Png {
+            return self.picture(PICTURE_SCALE).save_png(path);
+        }
+        let missing = || tensolyth_core::TensoLythError::Model("there are no results to export".into());
+        let figure = self.figure();
+        let model = self.model.as_ref().ok_or_else(missing)?;
+        let (shown, stage) = self.shown_results();
+        let result = shown.ok_or_else(missing)?;
+        let st = result.stages.get(stage).ok_or_else(missing)?;
+        match kind {
+            Export::Vtu => export_vtu(path, &model.mesh, st),
+            Export::Pvd => export_pvd(path, &model.mesh, result).map(|_| ()),
+            Export::Nodes => export_nodes_csv(path, &model.mesh, st),
+            Export::Beams => export_beams_csv(path, st),
+            Export::Bolts => export_bolts_csv(path, model, st),
+            Export::Svg => export_svg(path, model, st, &figure),
+            Export::Dxf => export_contour_dxf(path, model, st, &figure),
+            Export::Html => {
+                // The report is about the stages as they were solved, if they were.
+                let result = self.result.as_ref().unwrap_or(result);
+                export_html_report(path, model, result, self.srf_result.as_ref())
+            }
+            Export::Png => Ok(()),
+        }
+    }
+
+    /// The contour on the canvas as a drawing.
+    fn figure(&self) -> Figure {
+        let (field, sign) = (self.selected_field, self.results_win.stress_sign);
+        let palette = match field {
+            ScalarField::Pore | ScalarField::ExcessPore | ScalarField::Head => {
+                self.contour.water_palette
+            }
+            _ => self.contour.palette,
+        };
+        let smooth = self.contour.fill == contour::Fill::Smooth && !self.contour.lines;
+        Figure {
+            sign,
+            palette,
+            levels: if smooth { 20 } else { self.contour.levels },
+            range: self.shown_range,
+            ..Figure::new(self.project_name(), field)
+        }
+    }
+
+    /// The canvas as it is, with a title block, drawn with `scale` pixels to a point.
+    fn picture(&mut self, scale: f32) -> snapshot::Picture {
+        let canvas = self.canvas;
+        let size = canvas.size() + egui::vec2(0.0, TITLE_BLOCK);
+        self.contour.drop_texture();
+        let picture = snapshot::render(size, scale, |ctx| {
+            egui::TopBottomPanel::bottom("title_block")
+                .exact_height(TITLE_BLOCK)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| self.paint_title_block(ui));
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| self.show_canvas(ctx, ui));
+        });
+        self.contour.drop_texture();
+        self.canvas = canvas;
+        picture
+    }
+
+    fn paint_title_block(&self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, egui::Color32::WHITE);
+        let ink = egui::Color32::from_rgb(15, 23, 42);
+        let text = |at: egui::Pos2, align, text: String, size: f32| {
+            painter.text(at, align, text, egui::FontId::proportional(size), ink);
+        };
+        let (shown, stage) = self.shown_results();
+        let name = shown.and_then(|r| r.stages.get(stage)).map_or("", |s| s.name.as_str());
+        let left = rect.left_center() + egui::vec2(12.0, 0.0);
+        text(left, egui::Align2::LEFT_BOTTOM, self.project_name(), 15.0);
+        let label = field_label(self.selected_field, self.results_win.stress_sign);
+        let mut below = format!("{name} | {label}");
+        if self.deform_scale > 0.0 {
+            below += &format!(" | displacements x{:.0}", self.deform_scale);
+        }
+        text(left + egui::vec2(0.0, 3.0), egui::Align2::LEFT_TOP, below, 11.0);
+
+        let length = tensolyth_io::round_length(160.0 / self.view_scale);
+        let end = rect.right_center() + egui::vec2(-14.0, 8.0);
+        let start = end - egui::vec2((length * self.view_scale) as f32, 0.0);
+        let stroke = egui::Stroke::new(1.5_f32, ink);
+        painter.line_segment([start, end], stroke);
+        for p in [start, end] {
+            painter.line_segment([p, p - egui::vec2(0.0, 6.0)], stroke);
+        }
+        let middle = start.lerp(end, 0.5) - egui::vec2(0.0, 4.0);
+        text(middle, egui::Align2::CENTER_BOTTOM, format!("{length} m"), 11.0);
+    }
+
+    /// The canvas in the middle: the drawing or the results.
+    fn show_canvas(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        self.canvas = rect;
+        if self.need_fit {
+            self.fit_bounds(rect);
+        }
+
+        let assigning = self.assign.tool.is_some() && !self.solving;
+        let drafting = !self.cad.draft_pts.is_empty();
+        if assigning {
+            self.assign_on_canvas(rect, &response);
+        }
+        self.edit_on_canvas(rect, &response);
+        if response.secondary_clicked() {
+            let at = response.interact_pointer_pos();
+            let at = at.filter(|_| !drafting && !self.solving);
+            let region = at.and_then(|p| self.region_at(self.screen_to_world(rect, p)));
+            self.assign.menu_region = region;
+        }
+        if let Some(region) = self.assign.menu_region {
+            let mut command = None;
+            if let Some(ref model) = self.model {
+                response.context_menu(|ui| {
+                    command = region_menu(ui, model, region, self.selected_stage);
+                });
+            }
+            if let Some(command) = command {
+                self.assign_to_regions(&[region], &command);
+            }
+        }
+
+        // Middle-button or Shift+Drag or Select-mode background drag pans the camera.
+        let pan_drag = response.dragged_by(egui::PointerButton::Middle)
+            || (response.dragged_by(egui::PointerButton::Primary)
+                && !assigning
+                && (self.mode == WorkspaceMode::MeshAndResults
+                    || (self.cad.tool == CadTool::SelectDrag
+                        && self.cad.drag.is_none())));
+        if pan_drag {
+            let delta = response.drag_delta();
+            self.view_center[0] -= (delta.x as f64) / self.view_scale;
+            self.view_center[1] += (delta.y as f64) / self.view_scale;
+        }
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll.abs() > 0.0 && response.hovered() {
+            let anchor_pos = response.hover_pos().unwrap_or_else(|| rect.center());
+            let w_before = self.screen_to_world(rect, anchor_pos);
+            let factor = (1.0 + scroll as f64 * 0.002).clamp(0.5, 2.0);
+            self.view_scale = (self.view_scale * factor).clamp(1e-3, 1e6);
+            let w_after = self.screen_to_world(rect, anchor_pos);
+            self.view_center[0] += w_before[0] - w_after[0];
+            self.view_center[1] += w_before[1] - w_after[1];
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 22, 28));
+
+        // Background grid in CAD mode.
+        if self.mode == WorkspaceMode::Cad && self.cad.grid && self.cad.grid_step > 0.0 {
+            let w_min = self.screen_to_world(rect, rect.left_bottom());
+            let w_max = self.screen_to_world(rect, rect.right_top());
+            let step = self.cad.grid_step;
+            let gx0 = (w_min[0] / step).floor() as i64;
+            let gx1 = (w_max[0] / step).ceil() as i64;
+            let gy0 = (w_min[1] / step).floor() as i64;
+            let gy1 = (w_max[1] / step).ceil() as i64;
+            if (gx1 - gx0) < 120 && (gy1 - gy0) < 120 {
+                let gcol = egui::Color32::from_rgba_unmultiplied(60, 72, 90, 80);
+                for gx in gx0..=gx1 {
+                    let x = gx as f64 * step;
+                    painter.line_segment(
+                        [
+                            self.world_to_screen(rect, [x, w_min[1]]),
+                            self.world_to_screen(rect, [x, w_max[1]]),
+                        ],
+                        egui::Stroke::new(0.5_f32, gcol),
+                    );
+                }
+                for gy in gy0..=gy1 {
+                    let y = gy as f64 * step;
+                    painter.line_segment(
+                        [
+                            self.world_to_screen(rect, [w_min[0], y]),
+                            self.world_to_screen(rect, [w_max[0], y]),
+                        ],
+                        egui::Stroke::new(0.5_f32, gcol),
+                    );
+                }
+            }
+        }
+
+        if self.mode == WorkspaceMode::Cad {
+            // Interactive CAD mouse actions.
+            let pointer = response.interact_pointer_pos();
+            let drafts = self.cad.tool != CadTool::SelectDrag && !assigning && !self.solving;
+            if let Some(pos) = pointer.filter(|_| drafts) {
+                let raw = self.screen_to_world(rect, pos);
+                if response.clicked_by(egui::PointerButton::Primary) {
+                    let to = self.cad.snap(raw, &self.drawing, self.view_scale).at;
+                    self.cad.push_point(to, &mut self.drawing);
+                } else if response.clicked_by(egui::PointerButton::Secondary) && drafting {
+                    self.finish_draft();
+                }
+            }
+
+            // Render CAD regions, lines, bolts, refinement zones, and live draft preview, as
+            // they are in the selected stage.
+            let model = self.model.as_ref();
+            let stage = model.and_then(|m| m.stages.get(self.selected_stage));
+            let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
+            let geometry = self.post_cache.cad_geometry.as_ref();
+            if let Some(g) = geometry {
+                paint_cad_regions(&painter, &g.drawing, &g.faces, model, stage, to_screen);
+            }
+            for r in &self.drawing.regions {
+                if !r.visible || r.vertices.len() < 3 {
+                    continue;
+                }
+                let pts: Vec<egui::Pos2> = r
+                    .vertices
+                    .iter()
+                    .map(|&p| self.world_to_screen(rect, p))
+                    .collect();
+                let stroke_col = if r.hole {
+                    egui::Color32::LIGHT_RED
+                } else {
+                    egui::Color32::LIGHT_BLUE
+                };
+                painter.add(egui::Shape::closed_line(
+                    pts.clone(),
+                    egui::Stroke::new(2.0_f32, stroke_col),
+                ));
+                for pt in pts {
+                    painter.circle_filled(pt, 3.0_f32, egui::Color32::WHITE);
+                }
+            }
+            paint_cad_supports(&painter, &self.drawing, model, stage, to_screen);
+            // Restraints and loads belong to mesh nodes, so they are only known while the mesh
+            // matches the drawing.
+            let show_bcs = self.results_win.show_bc_overlays
+                && self.mesh_from_drawing
+                && !self.mesh_outdated;
+            if let (Some(model), Some(outlines), true) =
+                (model, &self.post_cache.outlines, show_bcs)
+            {
+                paint_bcs_and_loads(
+                    &painter,
+                    model,
+                    outlines,
+                    self.selected_stage,
+                    None,
+                    0.0,
+                    to_screen,
+                );
+            }
+            let extent = x_range(self.drawing.regions.iter().flat_map(|r| &r.vertices));
+            if let (Some(stage), Some(extent)) = (stage, extent) {
+                paint_piezo_line(&painter, &stage.water, extent, to_screen);
+            }
+            if let (Some(stage), CadTool::SelectDrag, false) = (stage, self.cad.tool, assigning) {
+                paint_piezo_handles(&painter, &stage.water, to_screen);
+            }
+            if let Some(g) = geometry {
+                paint_cad_labels(&painter, &g.drawing, &g.faces, model, stage, to_screen);
+                paint_picks(&painter, &g.segments, &self.assign.picked, to_screen);
+            }
+            for z in &self.drawing.refinement_zones {
+                let c = self.world_to_screen(rect, z.center);
+                let r_px = (z.radius * self.view_scale) as f32;
+                painter.circle_stroke(
+                    c,
+                    r_px,
+                    egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(200, 130, 255)),
+                );
+            }
+            if !self.cad.draft_pts.is_empty() {
+                let mut pts: Vec<egui::Pos2> = self
+                    .cad
+                    .draft_pts
+                    .iter()
+                    .map(|&p| self.world_to_screen(rect, p))
+                    .collect();
+                if let Some(hp) = response.hover_pos() {
+                    let raw = self.screen_to_world(rect, hp);
+                    let s = self.cad.snap(raw, &self.drawing, self.view_scale);
+                    pts.push(self.world_to_screen(rect, s.at));
+                }
+                painter.add(egui::Shape::line(
+                    pts,
+                    egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(255, 190, 80)),
+                ));
+            }
+            self.paint_editing(&painter, rect, response.hover_pos());
+        } else if let Some(ref model) = self.model {
+            // A click that ends a tool does not select a bolt as well.
+            let mouse_taken = assigning
+                || self.srf.picking_area
+                || self.results_win.query_pick != QueryPick::Off
+                || self.results_win.layers.picking_section;
+            // Interactive Query Line picking on the Results canvas.
+            if assigning {
+                // The assignment tool has the mouse.
+            } else if self.srf.picking_area {
+                if response.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(pos) = response.interact_pointer_pos() {
+                        let at = self.screen_to_world(rect, pos);
+                        self.srf.pick_area_corner(at);
+                    }
+                }
+            } else if self.results_win.query_pick != QueryPick::Off {
+                let at = response.interact_pointer_pos();
+                let clicked = response.clicked_by(egui::PointerButton::Primary);
+                if response.double_clicked() && !self.results_win.query_draft.is_empty() {
+                    // The first of the two clicks has set the last corner.
+                    self.results_win.finish_query();
+                } else if let Some(at) = at.filter(|_| clicked) {
+                    let at = self.screen_to_world(rect, at);
+                    if self.results_win.query_pick == QueryPick::Line {
+                        self.results_win.query_draft.push(at);
+                    } else {
+                        let regions = model.mesh.regions();
+                        let stage = model.stages.get(self.selected_stage);
+                        let active = regions.into_iter().filter(|&r| is_active(stage, r)).collect();
+                        let outlines = excavation_outlines(&model.mesh, &active);
+                        self.results_win.pick_outline(outlines, at);
+                    }
+                }
+            } else if self.results_win.layers.picking_section {
+                let at = response.interact_pointer_pos();
+                if let Some(at) = at.filter(|_| response.clicked_by(egui::PointerButton::Primary)) {
+                    let at = self.screen_to_world(rect, at);
+                    self.results_win.layers.pick_section(at);
+                }
+            } else if response.double_clicked() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let w = self.screen_to_world(rect, pos);
+                    if let Some((nid, _)) = model.mesh.coords.iter().enumerate().min_by(|(_, a), (_, b)| {
+                        (a[0] - w[0])
+                            .hypot(a[1] - w[1])
+                            .total_cmp(&(b[0] - w[0]).hypot(b[1] - w[1]))
+                    }) {
+                        self.results_win.queried_node = Some(nid);
+                        self.results_win.show_interpret = true;
+                    }
+                }
+            }
+
+            let mut picked_bolt = None;
+            // As in `shown_results`, which would borrow all of `self`.
+            let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
+            let (shown, shown_stage) = if self.post_cache.critical {
+                (critical, 0)
+            } else {
+                (self.result.as_ref(), self.selected_stage)
+            };
+            let stage_opt = shown.and_then(|r| r.stages.get(shown_stage));
+
+            let contour = shown.filter(|_| stage_opt.is_some()).and_then(|r| {
+                self.contour.prepare(
+                    ui.ctx(),
+                    &mut self.post_cache,
+                    &model.mesh,
+                    &r.stages,
+                    shown_stage,
+                    (self.selected_field, self.results_win.stress_sign),
+                )
+            });
+
+            let stage_cfg = model.stages.get(self.selected_stage);
+            let active = Surface::active(&model.mesh, |reg| match stage_opt {
+                Some(st) => st.active_regions.contains(&reg),
+                None => is_active(stage_cfg, reg),
+            });
+            if self.post_cache.faces.as_ref().is_none_or(|f| f.regions != active) {
+                self.post_cache.faces = Some(Faces::new(&model.mesh, active));
+            }
+
+            if let Some(st) = stage_opt.filter(|st| st.head.is_some()) {
+                // The critical state belongs to the selected stage of the model too.
+                let (cache, stage) = (&mut self.post_cache, self.selected_stage);
+                if self.results_win.layers.vectors {
+                    cache.flow.entry(stage).or_insert_with(|| flow_vectors(model, stage, st));
+                }
+                if let Some(line) = self.results_win.layers.section {
+                    if cache.discharge.is_none_or(|(s, l, _)| (s, l) != (stage, line)) {
+                        cache.discharge = Some((stage, line, discharge(model, stage, st, line)));
+                    }
+                }
+            }
+
+            let node_pos = |nid: usize| -> egui::Pos2 {
+                let mut p = model.mesh.coords[nid];
+                if let Some(st) = stage_opt {
+                    let u = st.u[nid];
+                    if u[0].is_finite() && u[1].is_finite() {
+                        p[0] += u[0] * (self.deform_scale as f64);
+                        p[1] += u[1] * (self.deform_scale as f64);
+                    }
+                }
+                self.world_to_screen(rect, p)
+            };
+
+            let nodes: Vec<egui::Pos2> = (0..model.mesh.nn()).map(node_pos).collect();
+            if let Some(faces) = &self.post_cache.faces {
+                let color = |reg| region_color(model, stage_cfg, reg);
+                faces.paint(&painter, &nodes, contour.as_ref(), color, self.show_mesh_edges);
+            }
+
+            let ground = self.post_cache.outlines.as_ref();
+            if let (Some(st), Some(outlines), true) = (stage_opt, ground, self.deform_scale > 0.0) {
+                let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
+                paint_undeformed(&painter, outlines, &st.active_regions, to_screen);
+            }
+
+            // Without results, show how the stage is set up.
+            let setup = match stage_opt {
+                Some(_) => None,
+                None => self.post_cache.outlines.as_ref(),
+            };
+            let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
+            if let Some(outlines) = setup {
+                paint_mesh_ghosts(&painter, &model.mesh, outlines, stage_cfg, to_screen);
+            }
+            paint_mesh_supports(&painter, &model.mesh, stage_cfg, node_pos);
+            if let (Some(stage), Some(extent)) = (stage_cfg, x_range(&model.mesh.coords)) {
+                paint_piezo_line(&painter, &stage.water, extent, to_screen);
+            }
+            if let Some(outlines) = setup {
+                paint_mesh_labels(&painter, model, outlines, stage_cfg, to_screen);
+            }
+
+            let water = self.post_cache.faces.as_ref().zip(stage_opt);
+            if let Some((faces, st)) = water.filter(|(_, st)| st.head.is_some()) {
+                let layers = &self.results_win.layers;
+                if let Some(head) = st.head.as_ref().filter(|_| layers.equipotentials) {
+                    paint_equipotentials(&painter, faces, head, &nodes, layers.levels);
+                }
+                if let Some(vectors) = self.post_cache.flow.get(&self.selected_stage) {
+                    if layers.vectors {
+                        paint_flow(&painter, rect, vectors, node_pos);
+                    }
+                }
+                if let Some(water) = pressure_head(model, st).filter(|_| layers.water_table) {
+                    paint_water_table(&painter, faces, &water, &nodes);
+                }
+                let q = self.post_cache.discharge;
+                if let Some((_, line, q)) = q.filter(|q| layers.section == Some(q.1)) {
+                    paint_section(&painter, line.map(to_screen), q, model.analysis);
+                }
+            }
+            let start = self.results_win.layers.section_start.zip(response.hover_pos());
+            if let Some((from, to)) = start.filter(|_| self.results_win.layers.picking_section) {
+                let stroke = egui::Stroke::new(2.0_f32, result_layers::SECTION);
+                painter.line_segment([to_screen(from), to], stroke);
+            }
+
+            if let Some(st) = stage_opt {
+                let bolts = bolt_profiles(model, st);
+                paint_bolts(&painter, &bolts, &self.results_win.layers, node_pos);
+                if self.results_win.layers.interfaces != InterfaceDiagram::Off {
+                    let profiles = interface_profiles(&model.mesh, st);
+                    paint_interfaces(&painter, &profiles, &self.results_win.layers, node_pos);
+                }
+                let at = response.interact_pointer_pos();
+                let at = at.filter(|_| !mouse_taken && response.clicked_by(egui::PointerButton::Primary));
+                if let Some(bolt) = at.and_then(|p| bolt_at(&bolts, p, node_pos)) {
+                    picked_bolt = Some(bolt);
+                }
+                // Filled N-V-M structural diagrams on deformed mesh.
+                paint_beam_diagrams(
+                    &painter,
+                    model,
+                    st,
+                    self.results_win.diagram_kind,
+                    self.results_win.diagram_scale as f64,
+                    self.deform_scale as f64,
+                    |p| self.world_to_screen(rect, p),
+                );
+                // In-plane principal stress arrows (on deformed mesh).
+                if self.results_win.show_principal_arrows {
+                    paint_principal_arrows(
+                        &painter,
+                        model,
+                        st,
+                        self.deform_scale as f64,
+                        |p| self.world_to_screen(rect, p),
+                    );
+                }
+                // RS2-style plastic markers on deformed mesh: `X` for Shear yield, `O` for Tension/Apex yield.
+                if self.show_plastic_pts {
+                    for (bi, b) in model.mesh.continuum_blocks() {
+                        if let Some(reg) = b.region {
+                            if !st.active_regions.contains(&reg) {
+                                continue;
+                            }
+                        }
+                        let flags = &st.plastic[bi];
+                        if b.ne() == 0 || flags.is_empty() {
+                            continue;
+                        }
+                        let ngp = flags.len() / b.ne();
+                        let nc = if matches!(b.etype, ElemType::Q4 | ElemType::Q8) {
+                            4
+                        } else {
+                            3
+                        };
+                        for e in 0..b.ne() {
+                            let mut has_shear = false;
+                            let mut has_tension = false;
+                            for g in 0..ngp {
+                                match flags[e * ngp + g] {
+                                    PlasticFlag::Elastic => {}
+                                    PlasticFlag::Shear => has_shear = true,
+                                    PlasticFlag::Tension | PlasticFlag::Apex => {
+                                        has_tension = true
+                                    }
+                                }
+                            }
+                            if has_shear || has_tension {
+                                let el = b.elem(e);
+                                let mut sx = 0.0_f32;
+                                let mut sy = 0.0_f32;
+                                for &n in &el[..nc] {
+                                    let sp = node_pos(n);
+                                    sx += sp.x;
+                                    sy += sp.y;
+                                }
+                                let pt = egui::pos2(sx / (nc as f32), sy / (nc as f32));
+                                if has_shear {
+                                    let d = 3.2_f32;
+                                    let st_x = egui::Stroke::new(
+                                        1.4_f32,
+                                        egui::Color32::from_rgb(255, 75, 65),
+                                    );
+                                    painter.line_segment(
+                                        [pt + egui::vec2(-d, -d), pt + egui::vec2(d, d)],
+                                        st_x,
+                                    );
+                                    painter.line_segment(
+                                        [pt + egui::vec2(-d, d), pt + egui::vec2(d, -d)],
+                                        st_x,
+                                    );
+                                }
+                                if has_tension {
+                                    painter.circle_stroke(
+                                        pt,
+                                        3.6_f32,
+                                        egui::Stroke::new(
+                                            1.3_f32,
+                                            egui::Color32::from_rgb(255, 120, 245),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                // The query line while its window is open, and the one being picked.
+                let stroke = egui::Stroke::new(2.0_f32, QUERY);
+                let line = |points: &[[f64; 2]]| points.iter().map(|&p| to_screen(p)).collect::<Vec<_>>();
+                if self.results_win.show_query {
+                    painter.add(egui::Shape::line(line(&self.results_win.query), stroke));
+                }
+                let mut draft = line(&self.results_win.query_draft);
+                if !draft.is_empty() {
+                    draft.extend(response.hover_pos());
+                    painter.add(egui::Shape::line(draft, stroke));
+                }
+            }
+
+            // Visual fixities & stage loads overlay (visible BOTH before and after solving!).
+            if let (Some(outlines), true) =
+                (&self.post_cache.outlines, self.results_win.show_bc_overlays)
+            {
+                paint_bcs_and_loads(
+                    &painter,
+                    model,
+                    outlines,
+                    self.selected_stage,
+                    stage_opt,
+                    self.deform_scale as f64,
+                    |p| self.world_to_screen(rect, p),
+                );
+            }
+
+            let picked = self.srf.first_corner.zip(response.hover_pos());
+            if let Some((from, to)) = picked.filter(|_| self.srf.picking_area) {
+                paint_window(&painter, self.world_to_screen(rect, from), to);
+            } else if let Some([a, b]) = self.srf.options.search_area.filter(|_| self.srf.open) {
+                let corner = |p| self.world_to_screen(rect, p);
+                paint_window(&painter, corner(a), corner(b));
+            }
+
+            if let Some(contour) = &contour {
+                let field = self.selected_field;
+                let note = self.results_win.stress_sign.note(field);
+                contour.paint_legend(&painter, rect, field.label(), note);
+            } else if stage_opt.is_some() {
+                painter.text(
+                    rect.right_top() + egui::vec2(-12.0, 28.0),
+                    egui::Align2::RIGHT_TOP,
+                    format!("No values: {}", self.selected_field.label()),
+                    egui::FontId::proportional(11.0),
+                    egui::Color32::LIGHT_GRAY,
+                );
+            }
+            self.shown_range = contour.as_ref().map(|c| c.range);
+            let rests = ctx.input(|i| i.pointer.time_since_last_movement()) >= data_tips::REST;
+            let tips = self.results_win.data_tips && !mouse_taken && !response.dragged();
+            if let Some(p) = response.hover_pos().filter(|_| tips) {
+                if let Some(faces) = self.post_cache.faces.as_ref().filter(|_| rests) {
+                    let label = field_label(self.selected_field, self.results_win.stress_sign);
+                    let field = contour.as_ref().map(|c| (label.as_str(), c.values.as_slice()));
+                    let stage = (self.selected_stage, stage_opt);
+                    let lines = data_tips::describe(model, stage, faces, &nodes, field, p);
+                    if !lines.is_empty() {
+                        data_tips::show(ctx, response.layer_id, &lines);
+                    }
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f32(data_tips::REST));
+                }
+            }
+            if picked_bolt.is_some() {
+                self.results_win.layers.bolt = picked_bolt;
+                self.results_win.show_structures = true;
+            }
+        }
+
+        if let (Some(from), Some(to)) =
+            (self.assign.window_from, response.interact_pointer_pos())
+        {
+            paint_window(&painter, self.world_to_screen(rect, from), to);
+        }
+
+        // World coordinate rulers along top & left viewport edges.
+        paint_rulers(
+            &painter,
+            rect,
+            |pos| self.screen_to_world(rect, pos),
+            |pt| self.world_to_screen(rect, pt),
+        );
+
+        if let Some(pos) = response.hover_pos() {
+            let w = self.screen_to_world(rect, pos);
+            painter.text(
+                rect.left_bottom() + egui::vec2(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("x = {:.3} m, y = {:.3} m", w[0], w[1]),
+                egui::FontId::monospace(11.0),
+                egui::Color32::LIGHT_GRAY,
+            );
+        }
+    }
+
     fn show(&mut self, ctx: &egui::Context) {
         self.poll_worker();
 
@@ -1015,6 +1772,8 @@ impl TensoLythApp {
             });
             if finish && !self.cad.draft_pts.is_empty() {
                 self.finish_draft();
+            } else if finish && !self.results_win.query_draft.is_empty() {
+                self.results_win.finish_query();
             } else if delete {
                 self.delete_selected();
             }
@@ -1039,8 +1798,7 @@ impl TensoLythApp {
                 self.cad.cli_error.clear();
                 self.stop_editing();
                 self.assign.stop();
-                self.results_win.picking_query_line = false;
-                self.results_win.query_pick_first = None;
+                self.results_win.stop_query_pick();
                 self.results_win.layers.stop_picking();
                 self.srf.stop_picking();
             }
@@ -1096,66 +1854,18 @@ impl TensoLythApp {
                     ui.separator();
                     let can_export =
                         self.model.is_some() && self.shown_results().0.is_some() && !self.mesh_outdated;
-                    if ui
-                        .add_enabled(can_export, egui::Button::new("Export VTU (ParaView)..."))
-                        .clicked()
-                    {
-                        ui.close_menu();
-                        if let (Some(ref m), Some(ref r), Some(path)) = (
-                            &self.model,
-                            self.shown_results().0,
-                            rfd::FileDialog::new().add_filter("VTU", &["vtu"]).save_file(),
-                        ) {
-                            if let Some(st) = r.stages.get(self.shown_results().1) {
-                                let _ = export_vtu(&path, &m.mesh, st);
+                    ui.add_enabled_ui(can_export, |ui| {
+                        for kind in Export::ALL {
+                            if ui.button(kind.label()).clicked() {
+                                ui.close_menu();
+                                let (filter, ext) = kind.file();
+                                let dialog = rfd::FileDialog::new().add_filter(filter, &[ext]);
+                                if let Some(path) = dialog.save_file() {
+                                    self.export(kind, &path);
+                                }
                             }
                         }
-                    }
-                    if ui
-                        .add_enabled(can_export, egui::Button::new("Export Nodes CSV..."))
-                        .clicked()
-                    {
-                        ui.close_menu();
-                        if let (Some(ref m), Some(ref r), Some(path)) = (
-                            &self.model,
-                            self.shown_results().0,
-                            rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file(),
-                        ) {
-                            if let Some(st) = r.stages.get(self.shown_results().1) {
-                                let _ = export_nodes_csv(&path, &m.mesh, st);
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(can_export, egui::Button::new("Export Beams CSV..."))
-                        .clicked()
-                    {
-                        ui.close_menu();
-                        if let (Some(r), Some(path)) = (
-                            self.shown_results().0,
-                            rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file(),
-                        ) {
-                            if let Some(st) = r.stages.get(self.shown_results().1) {
-                                let _ = export_beams_csv(&path, st);
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            can_export && self.result.is_some(),
-                            egui::Button::new("Export HTML Report..."),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
-                        if let (Some(ref m), Some(ref r), Some(path)) = (
-                            &self.model,
-                            &self.result,
-                            rfd::FileDialog::new().add_filter("HTML", &["html"]).save_file(),
-                        ) {
-                            let _ = export_html_report(&path, m, r);
-                        }
-                    }
+                    });
                 });
 
                 ui.menu_button("Examples", |ui| {
@@ -1699,6 +2409,8 @@ impl TensoLythApp {
                         );
                     }
                     self.results_win.layers.show(ui, seepage);
+                    ui.checkbox(&mut self.results_win.data_tips, "Data tips")
+                        .on_hover_text("Rest the pointer on the ground or a support to see its values");
                     ui.checkbox(&mut self.show_mesh_edges, "Show mesh edges");
                     ui.checkbox(&mut self.show_plastic_pts, "Show plastic GPs");
                     ui.checkbox(&mut self.results_win.show_bc_overlays, "Show fixities & loads");
@@ -1760,537 +2472,7 @@ impl TensoLythApp {
         self.sync_result_cache();
 
         // Central Interactive Canvas.
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let (rect, response) =
-                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            self.canvas = rect;
-            if self.need_fit {
-                self.fit_bounds(rect);
-            }
-
-            let assigning = self.assign.tool.is_some() && !self.solving;
-            let drafting = !self.cad.draft_pts.is_empty();
-            if assigning {
-                self.assign_on_canvas(rect, &response);
-            }
-            self.edit_on_canvas(rect, &response);
-            if response.secondary_clicked() {
-                let at = response.interact_pointer_pos();
-                let at = at.filter(|_| !drafting && !self.solving);
-                let region = at.and_then(|p| self.region_at(self.screen_to_world(rect, p)));
-                self.assign.menu_region = region;
-            }
-            if let Some(region) = self.assign.menu_region {
-                let mut command = None;
-                if let Some(ref model) = self.model {
-                    response.context_menu(|ui| {
-                        command = region_menu(ui, model, region, self.selected_stage);
-                    });
-                }
-                if let Some(command) = command {
-                    self.assign_to_regions(&[region], &command);
-                }
-            }
-
-            // Middle-button or Shift+Drag or Select-mode background drag pans the camera.
-            let pan_drag = response.dragged_by(egui::PointerButton::Middle)
-                || (response.dragged_by(egui::PointerButton::Primary)
-                    && !assigning
-                    && (self.mode == WorkspaceMode::MeshAndResults
-                        || (self.cad.tool == CadTool::SelectDrag
-                            && self.cad.drag.is_none())));
-            if pan_drag {
-                let delta = response.drag_delta();
-                self.view_center[0] -= (delta.x as f64) / self.view_scale;
-                self.view_center[1] += (delta.y as f64) / self.view_scale;
-            }
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.0 && response.hovered() {
-                let anchor_pos = response.hover_pos().unwrap_or_else(|| rect.center());
-                let w_before = self.screen_to_world(rect, anchor_pos);
-                let factor = (1.0 + scroll as f64 * 0.002).clamp(0.5, 2.0);
-                self.view_scale = (self.view_scale * factor).clamp(1e-3, 1e6);
-                let w_after = self.screen_to_world(rect, anchor_pos);
-                self.view_center[0] += w_before[0] - w_after[0];
-                self.view_center[1] += w_before[1] - w_after[1];
-            }
-
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 22, 28));
-
-            // Background grid in CAD mode.
-            if self.mode == WorkspaceMode::Cad && self.cad.grid && self.cad.grid_step > 0.0 {
-                let w_min = self.screen_to_world(rect, rect.left_bottom());
-                let w_max = self.screen_to_world(rect, rect.right_top());
-                let step = self.cad.grid_step;
-                let gx0 = (w_min[0] / step).floor() as i64;
-                let gx1 = (w_max[0] / step).ceil() as i64;
-                let gy0 = (w_min[1] / step).floor() as i64;
-                let gy1 = (w_max[1] / step).ceil() as i64;
-                if (gx1 - gx0) < 120 && (gy1 - gy0) < 120 {
-                    let gcol = egui::Color32::from_rgba_unmultiplied(60, 72, 90, 80);
-                    for gx in gx0..=gx1 {
-                        let x = gx as f64 * step;
-                        painter.line_segment(
-                            [
-                                self.world_to_screen(rect, [x, w_min[1]]),
-                                self.world_to_screen(rect, [x, w_max[1]]),
-                            ],
-                            egui::Stroke::new(0.5_f32, gcol),
-                        );
-                    }
-                    for gy in gy0..=gy1 {
-                        let y = gy as f64 * step;
-                        painter.line_segment(
-                            [
-                                self.world_to_screen(rect, [w_min[0], y]),
-                                self.world_to_screen(rect, [w_max[0], y]),
-                            ],
-                            egui::Stroke::new(0.5_f32, gcol),
-                        );
-                    }
-                }
-            }
-
-            if self.mode == WorkspaceMode::Cad {
-                // Interactive CAD mouse actions.
-                let pointer = response.interact_pointer_pos();
-                let drafts = self.cad.tool != CadTool::SelectDrag && !assigning && !self.solving;
-                if let Some(pos) = pointer.filter(|_| drafts) {
-                    let raw = self.screen_to_world(rect, pos);
-                    if response.clicked_by(egui::PointerButton::Primary) {
-                        let to = self.cad.snap(raw, &self.drawing, self.view_scale).at;
-                        self.cad.push_point(to, &mut self.drawing);
-                    } else if response.clicked_by(egui::PointerButton::Secondary) && drafting {
-                        self.finish_draft();
-                    }
-                }
-
-                // Render CAD regions, lines, bolts, refinement zones, and live draft preview, as
-                // they are in the selected stage.
-                let model = self.model.as_ref();
-                let stage = model.and_then(|m| m.stages.get(self.selected_stage));
-                let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
-                let geometry = self.post_cache.cad_geometry.as_ref();
-                if let Some(g) = geometry {
-                    paint_cad_regions(&painter, &g.drawing, &g.faces, model, stage, to_screen);
-                }
-                for r in &self.drawing.regions {
-                    if !r.visible || r.vertices.len() < 3 {
-                        continue;
-                    }
-                    let pts: Vec<egui::Pos2> = r
-                        .vertices
-                        .iter()
-                        .map(|&p| self.world_to_screen(rect, p))
-                        .collect();
-                    let stroke_col = if r.hole {
-                        egui::Color32::LIGHT_RED
-                    } else {
-                        egui::Color32::LIGHT_BLUE
-                    };
-                    painter.add(egui::Shape::closed_line(
-                        pts.clone(),
-                        egui::Stroke::new(2.0_f32, stroke_col),
-                    ));
-                    for pt in pts {
-                        painter.circle_filled(pt, 3.0_f32, egui::Color32::WHITE);
-                    }
-                }
-                paint_cad_supports(&painter, &self.drawing, model, stage, to_screen);
-                // Restraints and loads belong to mesh nodes, so they are only known while the mesh
-                // matches the drawing.
-                let show_bcs = self.results_win.show_bc_overlays
-                    && self.mesh_from_drawing
-                    && !self.mesh_outdated;
-                if let (Some(model), Some(outlines), true) =
-                    (model, &self.post_cache.outlines, show_bcs)
-                {
-                    paint_bcs_and_loads(
-                        &painter,
-                        model,
-                        outlines,
-                        self.selected_stage,
-                        None,
-                        0.0,
-                        to_screen,
-                    );
-                }
-                let extent = x_range(self.drawing.regions.iter().flat_map(|r| &r.vertices));
-                if let (Some(stage), Some(extent)) = (stage, extent) {
-                    paint_piezo_line(&painter, &stage.water, extent, to_screen);
-                }
-                if let (Some(stage), CadTool::SelectDrag, false) = (stage, self.cad.tool, assigning) {
-                    paint_piezo_handles(&painter, &stage.water, to_screen);
-                }
-                if let Some(g) = geometry {
-                    paint_cad_labels(&painter, &g.drawing, &g.faces, model, stage, to_screen);
-                    paint_picks(&painter, &g.segments, &self.assign.picked, to_screen);
-                }
-                for z in &self.drawing.refinement_zones {
-                    let c = self.world_to_screen(rect, z.center);
-                    let r_px = (z.radius * self.view_scale) as f32;
-                    painter.circle_stroke(
-                        c,
-                        r_px,
-                        egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(200, 130, 255)),
-                    );
-                }
-                if !self.cad.draft_pts.is_empty() {
-                    let mut pts: Vec<egui::Pos2> = self
-                        .cad
-                        .draft_pts
-                        .iter()
-                        .map(|&p| self.world_to_screen(rect, p))
-                        .collect();
-                    if let Some(hp) = response.hover_pos() {
-                        let raw = self.screen_to_world(rect, hp);
-                        let s = self.cad.snap(raw, &self.drawing, self.view_scale);
-                        pts.push(self.world_to_screen(rect, s.at));
-                    }
-                    painter.add(egui::Shape::line(
-                        pts,
-                        egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(255, 190, 80)),
-                    ));
-                }
-                self.paint_editing(&painter, rect, response.hover_pos());
-            } else if let Some(ref model) = self.model {
-                // A click that ends a tool does not select a bolt as well.
-                let mouse_taken = assigning
-                    || self.srf.picking_area
-                    || self.results_win.picking_query_line
-                    || self.results_win.layers.picking_section;
-                // Interactive Query Line picking on the Results canvas.
-                if assigning {
-                    // The assignment tool has the mouse.
-                } else if self.srf.picking_area {
-                    if response.clicked_by(egui::PointerButton::Primary) {
-                        if let Some(pos) = response.interact_pointer_pos() {
-                            let at = self.screen_to_world(rect, pos);
-                            self.srf.pick_area_corner(at);
-                        }
-                    }
-                } else if self.results_win.picking_query_line && response.clicked_by(egui::PointerButton::Primary) {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let w = self.screen_to_world(rect, pos);
-                        if let Some(first) = self.results_win.query_pick_first.take() {
-                            self.results_win.query_start = first;
-                            self.results_win.query_end = w;
-                            self.results_win.picking_query_line = false;
-                            self.results_win.show_query = true;
-                        } else {
-                            self.results_win.query_pick_first = Some(w);
-                        }
-                    }
-                } else if self.results_win.layers.picking_section {
-                    let at = response.interact_pointer_pos();
-                    if let Some(at) = at.filter(|_| response.clicked_by(egui::PointerButton::Primary)) {
-                        let at = self.screen_to_world(rect, at);
-                        self.results_win.layers.pick_section(at);
-                    }
-                } else if response.double_clicked() {
-                    if let Some(pos) = response.interact_pointer_pos() {
-                        let w = self.screen_to_world(rect, pos);
-                        if let Some((nid, _)) = model.mesh.coords.iter().enumerate().min_by(|(_, a), (_, b)| {
-                            (a[0] - w[0])
-                                .hypot(a[1] - w[1])
-                                .total_cmp(&(b[0] - w[0]).hypot(b[1] - w[1]))
-                        }) {
-                            self.results_win.queried_node = Some(nid);
-                            self.results_win.show_interpret = true;
-                        }
-                    }
-                }
-
-                let mut picked_bolt = None;
-                // As in `shown_results`, which would borrow all of `self`.
-                let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
-                let (shown, shown_stage) = if self.post_cache.critical {
-                    (critical, 0)
-                } else {
-                    (self.result.as_ref(), self.selected_stage)
-                };
-                let stage_opt = shown.and_then(|r| r.stages.get(shown_stage));
-
-                let contour = shown.filter(|_| stage_opt.is_some()).and_then(|r| {
-                    self.contour.prepare(
-                        ui.ctx(),
-                        &mut self.post_cache,
-                        &model.mesh,
-                        &r.stages,
-                        shown_stage,
-                        (self.selected_field, self.results_win.stress_sign),
-                    )
-                });
-
-                let stage_cfg = model.stages.get(self.selected_stage);
-                let active = Faces::active(&model.mesh, |reg| match stage_opt {
-                    Some(st) => st.active_regions.contains(&reg),
-                    None => is_active(stage_cfg, reg),
-                });
-                if self.post_cache.faces.as_ref().is_none_or(|f| f.regions != active) {
-                    self.post_cache.faces = Some(Faces::new(&model.mesh, active));
-                }
-
-                if let Some(st) = stage_opt.filter(|st| st.head.is_some()) {
-                    // The critical state belongs to the selected stage of the model too.
-                    let (cache, stage) = (&mut self.post_cache, self.selected_stage);
-                    if self.results_win.layers.vectors {
-                        cache.flow.entry(stage).or_insert_with(|| flow_vectors(model, stage, st));
-                    }
-                    if let Some(line) = self.results_win.layers.section {
-                        if cache.discharge.is_none_or(|(s, l, _)| (s, l) != (stage, line)) {
-                            cache.discharge = Some((stage, line, discharge(model, stage, st, line)));
-                        }
-                    }
-                }
-
-                let node_pos = |nid: usize| -> egui::Pos2 {
-                    let mut p = model.mesh.coords[nid];
-                    if let Some(st) = stage_opt {
-                        let u = st.u[nid];
-                        if u[0].is_finite() && u[1].is_finite() {
-                            p[0] += u[0] * (self.deform_scale as f64);
-                            p[1] += u[1] * (self.deform_scale as f64);
-                        }
-                    }
-                    self.world_to_screen(rect, p)
-                };
-
-                let nodes: Vec<egui::Pos2> = (0..model.mesh.nn()).map(node_pos).collect();
-                if let Some(faces) = &self.post_cache.faces {
-                    let color = |reg| region_color(model, stage_cfg, reg);
-                    faces.paint(&painter, &nodes, contour.as_ref(), color, self.show_mesh_edges);
-                }
-
-                let ground = self.post_cache.outlines.as_ref();
-                if let (Some(st), Some(outlines), true) = (stage_opt, ground, self.deform_scale > 0.0) {
-                    let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
-                    paint_undeformed(&painter, outlines, &st.active_regions, to_screen);
-                }
-
-                // Without results, show how the stage is set up.
-                let setup = match stage_opt {
-                    Some(_) => None,
-                    None => self.post_cache.outlines.as_ref(),
-                };
-                let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
-                if let Some(outlines) = setup {
-                    paint_mesh_ghosts(&painter, &model.mesh, outlines, stage_cfg, to_screen);
-                }
-                paint_mesh_supports(&painter, &model.mesh, stage_cfg, node_pos);
-                if let (Some(stage), Some(extent)) = (stage_cfg, x_range(&model.mesh.coords)) {
-                    paint_piezo_line(&painter, &stage.water, extent, to_screen);
-                }
-                if let Some(outlines) = setup {
-                    paint_mesh_labels(&painter, model, outlines, stage_cfg, to_screen);
-                }
-
-                let water = self.post_cache.faces.as_ref().zip(stage_opt);
-                if let Some((faces, st)) = water.filter(|(_, st)| st.head.is_some()) {
-                    let layers = &self.results_win.layers;
-                    if let Some(head) = st.head.as_ref().filter(|_| layers.equipotentials) {
-                        paint_equipotentials(&painter, faces, head, &nodes, layers.levels);
-                    }
-                    if let Some(vectors) = self.post_cache.flow.get(&self.selected_stage) {
-                        if layers.vectors {
-                            paint_flow(&painter, rect, vectors, node_pos);
-                        }
-                    }
-                    if let Some(water) = pressure_head(model, st).filter(|_| layers.water_table) {
-                        paint_water_table(&painter, faces, &water, &nodes);
-                    }
-                    let q = self.post_cache.discharge;
-                    if let Some((_, line, q)) = q.filter(|q| layers.section == Some(q.1)) {
-                        paint_section(&painter, line.map(to_screen), q, model.analysis);
-                    }
-                }
-                let start = self.results_win.layers.section_start.zip(response.hover_pos());
-                if let Some((from, to)) = start.filter(|_| self.results_win.layers.picking_section) {
-                    let stroke = egui::Stroke::new(2.0_f32, result_layers::SECTION);
-                    painter.line_segment([to_screen(from), to], stroke);
-                }
-
-                if let Some(st) = stage_opt {
-                    let bolts = bolt_profiles(model, st);
-                    paint_bolts(&painter, &bolts, &self.results_win.layers, node_pos);
-                    if self.results_win.layers.interfaces != InterfaceDiagram::Off {
-                        let profiles = interface_profiles(&model.mesh, st);
-                        paint_interfaces(&painter, &profiles, &self.results_win.layers, node_pos);
-                    }
-                    let at = response.interact_pointer_pos();
-                    let at = at.filter(|_| !mouse_taken && response.clicked_by(egui::PointerButton::Primary));
-                    if let Some(bolt) = at.and_then(|p| bolt_at(&bolts, p, node_pos)) {
-                        picked_bolt = Some(bolt);
-                    }
-                    // Filled N-V-M structural diagrams on deformed mesh.
-                    paint_beam_diagrams(
-                        &painter,
-                        model,
-                        st,
-                        self.results_win.diagram_kind,
-                        self.results_win.diagram_scale as f64,
-                        self.deform_scale as f64,
-                        |p| self.world_to_screen(rect, p),
-                    );
-                    // In-plane principal stress arrows (on deformed mesh).
-                    if self.results_win.show_principal_arrows {
-                        paint_principal_arrows(
-                            &painter,
-                            model,
-                            st,
-                            self.deform_scale as f64,
-                            |p| self.world_to_screen(rect, p),
-                        );
-                    }
-                    // RS2-style plastic markers on deformed mesh: `X` for Shear yield, `O` for Tension/Apex yield.
-                    if self.show_plastic_pts {
-                        for (bi, b) in model.mesh.continuum_blocks() {
-                            if let Some(reg) = b.region {
-                                if !st.active_regions.contains(&reg) {
-                                    continue;
-                                }
-                            }
-                            let flags = &st.plastic[bi];
-                            if b.ne() == 0 || flags.is_empty() {
-                                continue;
-                            }
-                            let ngp = flags.len() / b.ne();
-                            let nc = if matches!(b.etype, ElemType::Q4 | ElemType::Q8) {
-                                4
-                            } else {
-                                3
-                            };
-                            for e in 0..b.ne() {
-                                let mut has_shear = false;
-                                let mut has_tension = false;
-                                for g in 0..ngp {
-                                    match flags[e * ngp + g] {
-                                        PlasticFlag::Elastic => {}
-                                        PlasticFlag::Shear => has_shear = true,
-                                        PlasticFlag::Tension | PlasticFlag::Apex => {
-                                            has_tension = true
-                                        }
-                                    }
-                                }
-                                if has_shear || has_tension {
-                                    let el = b.elem(e);
-                                    let mut sx = 0.0_f32;
-                                    let mut sy = 0.0_f32;
-                                    for &n in &el[..nc] {
-                                        let sp = node_pos(n);
-                                        sx += sp.x;
-                                        sy += sp.y;
-                                    }
-                                    let pt = egui::pos2(sx / (nc as f32), sy / (nc as f32));
-                                    if has_shear {
-                                        let d = 3.2_f32;
-                                        let st_x = egui::Stroke::new(
-                                            1.4_f32,
-                                            egui::Color32::from_rgb(255, 75, 65),
-                                        );
-                                        painter.line_segment(
-                                            [pt + egui::vec2(-d, -d), pt + egui::vec2(d, d)],
-                                            st_x,
-                                        );
-                                        painter.line_segment(
-                                            [pt + egui::vec2(-d, d), pt + egui::vec2(d, -d)],
-                                            st_x,
-                                        );
-                                    }
-                                    if has_tension {
-                                        painter.circle_stroke(
-                                            pt,
-                                            3.6_f32,
-                                            egui::Stroke::new(
-                                                1.3_f32,
-                                                egui::Color32::from_rgb(255, 120, 245),
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Draw active Query Line overlay when Query window is open.
-                    if self.results_win.show_query {
-                        painter.line_segment(
-                            [
-                                self.world_to_screen(rect, self.results_win.query_start),
-                                self.world_to_screen(rect, self.results_win.query_end),
-                            ],
-                            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 80, 220)),
-                        );
-                    }
-                }
-
-                // Visual fixities & stage loads overlay (visible BOTH before and after solving!).
-                if let (Some(outlines), true) =
-                    (&self.post_cache.outlines, self.results_win.show_bc_overlays)
-                {
-                    paint_bcs_and_loads(
-                        &painter,
-                        model,
-                        outlines,
-                        self.selected_stage,
-                        stage_opt,
-                        self.deform_scale as f64,
-                        |p| self.world_to_screen(rect, p),
-                    );
-                }
-
-                let picked = self.srf.first_corner.zip(response.hover_pos());
-                if let Some((from, to)) = picked.filter(|_| self.srf.picking_area) {
-                    paint_window(&painter, self.world_to_screen(rect, from), to);
-                } else if let Some([a, b]) = self.srf.options.search_area.filter(|_| self.srf.open) {
-                    let corner = |p| self.world_to_screen(rect, p);
-                    paint_window(&painter, corner(a), corner(b));
-                }
-
-                if let Some(contour) = &contour {
-                    let field = self.selected_field;
-                    let note = self.results_win.stress_sign.note(field);
-                    contour.paint_legend(&painter, rect, field.label(), note);
-                } else if stage_opt.is_some() {
-                    painter.text(
-                        rect.right_top() + egui::vec2(-12.0, 28.0),
-                        egui::Align2::RIGHT_TOP,
-                        format!("No values: {}", self.selected_field.label()),
-                        egui::FontId::proportional(11.0),
-                        egui::Color32::LIGHT_GRAY,
-                    );
-                }
-                if picked_bolt.is_some() {
-                    self.results_win.layers.bolt = picked_bolt;
-                    self.results_win.show_structures = true;
-                }
-            }
-
-            if let (Some(from), Some(to)) =
-                (self.assign.window_from, response.interact_pointer_pos())
-            {
-                paint_window(&painter, self.world_to_screen(rect, from), to);
-            }
-
-            // World coordinate rulers along top & left viewport edges.
-            paint_rulers(
-                &painter,
-                rect,
-                |pos| self.screen_to_world(rect, pos),
-                |pt| self.world_to_screen(rect, pt),
-            );
-
-            if let Some(pos) = response.hover_pos() {
-                let w = self.screen_to_world(rect, pos);
-                painter.text(
-                    rect.left_bottom() + egui::vec2(8.0, -8.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    format!("x = {:.3} m, y = {:.3} m", w[0], w[1]),
-                    egui::FontId::monospace(11.0),
-                    egui::Color32::LIGHT_GRAY,
-                );
-            }
-        });
+        egui::CentralPanel::default().show(ctx, |ui| self.show_canvas(ctx, ui));
 
         // Floating Designer & Editor Windows (locked while solving; pre-mutation CAD undo preserved!).
         if !self.solving {
@@ -2378,6 +2560,7 @@ impl TensoLythApp {
         show_query_window(
             ctx,
             &mut self.results_win,
+            &mut self.post_cache,
             self.model.as_ref(),
             shown,
             shown_stage,
@@ -2398,6 +2581,16 @@ impl TensoLythApp {
             _ => Vec::new(),
         };
         self.capacity.show(ctx, self.model.as_mut(), &up_to_shown, self.solving);
+        // The value on the canvas at the queried node in every stage.
+        let queried = self.results_win.queried_node.filter(|_| self.results_win.show_interpret);
+        let (source, factor) = self.results_win.stress_sign.source(self.selected_field);
+        let history: Vec<f64> = match (&self.model, shown, queried) {
+            (Some(m), Some(r), Some(node)) if node < m.mesh.nn() => (0..r.stages.len())
+                .map(|i| factor * self.post_cache.field(&m.mesh, &r.stages, i, source).values[node])
+                .collect(),
+            _ => Vec::new(),
+        };
+        let label = field_label(self.selected_field, self.results_win.stress_sign);
         let cached_spr = self
             .post_cache
             .spr_by_stage
@@ -2415,6 +2608,7 @@ impl TensoLythApp {
             shown,
             interpret_stage,
             cached_spr,
+            Some((&label, &history)),
         );
         show_mesh_quality_window(
             ctx,

@@ -140,6 +140,14 @@ pub struct SupportCapacity {
     pub points: Vec<CapacityPoint>,
 }
 
+impl SupportCapacity {
+    /// Smallest safety factors, for M-N and for V-N.
+    pub fn smallest(&self) -> [f64; 2] {
+        let least = |f: fn(&CapacityPoint) -> f64| self.points.iter().map(f).fold(f64::INFINITY, f64::min);
+        [least(|p| p.factor_mn), least(|p| p.factor_vn)]
+    }
+}
+
 /// Share of the section forces `[n, v, m]` that goes to one part. Steel off the middle may be
 /// closer to either face, which `side` (1 or -1) decides.
 fn share(section: &LinerSection, part: SectionPart, cured: f64, side: f64, f: [f64; 3]) -> [f64; 3] {

@@ -38,7 +38,7 @@ impl TensoLythApp {
         self.project.unsaved_results = false;
     }
 
-    fn project_name(&self) -> String {
+    pub(crate) fn project_name(&self) -> String {
         let name = self.project.path.as_ref().and_then(|p| p.file_stem());
         name.map_or("Untitled".into(), |n| n.to_string_lossy().into_owned())
     }

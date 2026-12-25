@@ -8,12 +8,14 @@ use std::io::{Read, Write};
 use std::path::Path;
 use tensolyth_cad::Drawing;
 use tensolyth_core::{Result, TensoLythError};
+use crate::result_blocks::{decode, encode, without_arrays};
 use tensolyth_fem::{SolveResult, SrfResult};
 use tensolyth_model::Model;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-pub const TLPROJ_SCHEMA_VERSION: u32 = 1;
+/// Version 2 keeps the large arrays of results in binary members.
+pub const TLPROJ_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectManifest {
@@ -107,7 +109,7 @@ pub fn load_model_json(path: &Path) -> Result<Model> {
 }
 
 /// Save a full `ProjectBundle` (`manifest.json`, optional `drawing.json`, `model.json`,
-/// `results.json`, and `srf.json`) atomically to a `.tlproj` archive.
+/// `results.json`, and `srf.json`, the last two with a `.bin` for their arrays) atomically to a `.tlproj` archive.
 pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
     if bundle.drawing.is_none() && bundle.model.is_none() {
         return Err(TensoLythError::Io(
@@ -131,55 +133,39 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
 
         let manifest = ProjectManifest {
             app: "TensoLyth".into(),
-            schema_version: if bundle.schema_version == 0 {
-                TLPROJ_SCHEMA_VERSION
-            } else {
-                bundle.schema_version
-            },
+            schema_version: TLPROJ_SCHEMA_VERSION,
             mesh_outdated: bundle.mesh_outdated,
             drawing_unrelated: bundle.drawing_unrelated,
         };
-        zip.start_file("manifest.json", opts)
-            .map_err(|e| TensoLythError::Io(format!("zip start manifest.json: {e}")))?;
-        let man_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|e| TensoLythError::Io(format!("serialize manifest: {e}")))?;
-        zip.write_all(&man_bytes)
-            .map_err(|e| TensoLythError::Io(format!("write manifest.json: {e}")))?;
-
-        if let Some(ref drawing) = bundle.drawing {
-            zip.start_file("drawing.json", opts)
-                .map_err(|e| TensoLythError::Io(format!("zip start drawing.json: {e}")))?;
-            let d_bytes = serde_json::to_vec_pretty(drawing)
-                .map_err(|e| TensoLythError::Io(format!("serialize drawing: {e}")))?;
-            zip.write_all(&d_bytes)
-                .map_err(|e| TensoLythError::Io(format!("write drawing.json: {e}")))?;
+        let mut add = |name: &str, bytes: serde_json::Result<Vec<u8>>| -> Result<()> {
+            let failed = |e: String| TensoLythError::Io(format!("write {name}: {e}"));
+            let bytes = bytes.map_err(|e| failed(e.to_string()))?;
+            zip.start_file(name, opts).map_err(|e| failed(e.to_string()))?;
+            zip.write_all(&bytes).map_err(|e| failed(e.to_string()))
+        };
+        add("manifest.json", serde_json::to_vec_pretty(&manifest))?;
+        if let Some(drawing) = &bundle.drawing {
+            add("drawing.json", serde_json::to_vec_pretty(drawing))?;
         }
-
-        if let Some(ref model) = bundle.model {
-            zip.start_file("model.json", opts)
-                .map_err(|e| TensoLythError::Io(format!("zip start model.json: {e}")))?;
-            let m_bytes = serde_json::to_vec_pretty(model)
-                .map_err(|e| TensoLythError::Io(format!("serialize model: {e}")))?;
-            zip.write_all(&m_bytes)
-                .map_err(|e| TensoLythError::Io(format!("write model.json: {e}")))?;
+        if let Some(model) = &bundle.model {
+            add("model.json", serde_json::to_vec_pretty(model))?;
         }
-
-        if let Some(ref res) = bundle.result {
-            zip.start_file("results.json", opts)
-                .map_err(|e| TensoLythError::Io(format!("zip start results.json: {e}")))?;
-            let r_bytes = serde_json::to_vec(res)
-                .map_err(|e| TensoLythError::Io(format!("serialize results: {e}")))?;
-            zip.write_all(&r_bytes)
-                .map_err(|e| TensoLythError::Io(format!("write results.json: {e}")))?;
+        if let Some(result) = &bundle.result {
+            add("results.json", serde_json::to_vec(&without_arrays(result)))?;
+            add("results.bin", Ok(encode(result)))?;
         }
-
-        if let Some(ref srf) = bundle.srf_result {
-            zip.start_file("srf.json", opts)
-                .map_err(|e| TensoLythError::Io(format!("zip start srf.json: {e}")))?;
-            let s_bytes = serde_json::to_vec(srf)
-                .map_err(|e| TensoLythError::Io(format!("serialize srf: {e}")))?;
-            zip.write_all(&s_bytes)
-                .map_err(|e| TensoLythError::Io(format!("write srf.json: {e}")))?;
+        if let Some(srf) = &bundle.srf_result {
+            let small = SrfResult {
+                factor: srf.factor,
+                bracket: srf.bracket,
+                trials: srf.trials.clone(),
+                critical: srf.critical.as_ref().map(without_arrays),
+                options: srf.options.clone(),
+            };
+            add("srf.json", serde_json::to_vec(&small))?;
+            if let Some(critical) = &srf.critical {
+                add("srf.bin", Ok(encode(critical)))?;
+            }
         }
 
         zip.finish()
@@ -197,6 +183,10 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
         return Err(TensoLythError::Io(format!("atomic rename failed: {e}")));
     }
     Ok(())
+}
+
+fn parse<T: serde::de::DeserializeOwned>(name: &str, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(|e| TensoLythError::Io(format!("parse {name}: {e}")))
 }
 
 /// Load and validate a full `ProjectBundle` from a `.tlproj` archive.
@@ -219,85 +209,55 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
         }
     }
 
-    let manifest = if seen.contains("manifest.json") {
-        let mut f = archive
-            .by_name("manifest.json")
-            .map_err(|e| TensoLythError::Io(format!("open manifest.json: {e}")))?;
-        let mut s = String::new();
-        f.read_to_string(&mut s)
-            .map_err(|e| TensoLythError::Io(format!("read manifest.json: {e}")))?;
-        let m: ProjectManifest = serde_json::from_str(&s)
-            .map_err(|e| TensoLythError::Io(format!("parse manifest.json: {e}")))?;
-        m
-    } else {
-        ProjectManifest {
-            schema_version: 1,
-            ..Default::default()
+    let mut read = |name: &str| -> Result<Option<Vec<u8>>> {
+        if !seen.contains(name) {
+            return Ok(None);
         }
+        let failed = |e: String| TensoLythError::Io(format!("read {name}: {e}"));
+        let mut member = archive.by_name(name).map_err(|e| failed(e.to_string()))?;
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).map_err(|e| failed(e.to_string()))?;
+        Ok(Some(bytes))
     };
 
-    let drawing = if seen.contains("drawing.json") {
-        let mut df = archive
-            .by_name("drawing.json")
-            .map_err(|e| TensoLythError::Io(format!("open drawing.json: {e}")))?;
-        let mut s = String::new();
-        df.read_to_string(&mut s)
-            .map_err(|e| TensoLythError::Io(format!("read drawing.json: {e}")))?;
-        let d: Drawing = serde_json::from_str(&s)
-            .map_err(|e| TensoLythError::Io(format!("parse drawing.json: {e}")))?;
-        Some(d)
-    } else {
-        None
+    let manifest: ProjectManifest = match read("manifest.json")? {
+        Some(bytes) => parse("manifest.json", &bytes)?,
+        None => ProjectManifest { schema_version: 1, ..Default::default() },
     };
+    if manifest.schema_version > TLPROJ_SCHEMA_VERSION {
+        return Err(TensoLythError::Io(format!(
+            "the project was saved by a newer version of TensoLyth (file version {}, this version \
+             reads up to {TLPROJ_SCHEMA_VERSION})",
+            manifest.schema_version
+        )));
+    }
 
-    let model = if seen.contains("model.json") {
-        let mut mf = archive
-            .by_name("model.json")
-            .map_err(|e| TensoLythError::Io(format!("open model.json: {e}")))?;
-        let mut s = String::new();
-        mf.read_to_string(&mut s)
-            .map_err(|e| TensoLythError::Io(format!("read model.json: {e}")))?;
-        let m: Model = serde_json::from_str(&s)
-            .map_err(|e| TensoLythError::Io(format!("parse model.json: {e}")))?;
+    let drawing: Option<Drawing> =
+        read("drawing.json")?.map(|b| parse("drawing.json", &b)).transpose()?;
+    let model: Option<Model> = read("model.json")?.map(|b| parse("model.json", &b)).transpose()?;
+    if let Some(m) = &model {
         m.validate()?;
-        Some(m)
-    } else {
-        None
-    };
+    }
 
-    let result = if seen.contains("results.json") {
-        let mut rf = archive
-            .by_name("results.json")
-            .map_err(|e| TensoLythError::Io(format!("open results.json: {e}")))?;
-        let mut s = String::new();
-        rf.read_to_string(&mut s)
-            .map_err(|e| TensoLythError::Io(format!("read results.json: {e}")))?;
-        let res: SolveResult = serde_json::from_str(&s)
-            .map_err(|e| TensoLythError::Io(format!("parse results.json: {e}")))?;
-        if let Some(ref m) = model {
-            validate_solve_result(m, &res)?;
-        }
-        Some(res)
-    } else {
-        None
-    };
-
-    let srf_result = if seen.contains("srf.json") {
-        let mut sf = archive
-            .by_name("srf.json")
-            .map_err(|e| TensoLythError::Io(format!("open srf.json: {e}")))?;
-        let mut s = String::new();
-        sf.read_to_string(&mut s)
-            .map_err(|e| TensoLythError::Io(format!("read srf.json: {e}")))?;
-        let srf: SrfResult = serde_json::from_str(&s)
-            .map_err(|e| TensoLythError::Io(format!("parse srf.json: {e}")))?;
-        if let (Some(m), Some(critical)) = (&model, &srf.critical) {
-            validate_solve_result(m, critical)?;
-        }
-        Some(srf)
-    } else {
-        None
-    };
+    // Older files have everything in the JSON members.
+    let mut result: Option<SolveResult> =
+        read("results.json")?.map(|b| parse("results.json", &b)).transpose()?;
+    if let (Some(r), Some(bytes)) = (&mut result, read("results.bin")?) {
+        decode(&bytes, r)?;
+    }
+    if let (Some(m), Some(r)) = (&model, &result) {
+        validate_solve_result(m, r)?;
+    }
+    let mut srf_result: Option<SrfResult> =
+        read("srf.json")?.map(|b| parse("srf.json", &b)).transpose()?;
+    let critical = srf_result.as_mut().and_then(|s| s.critical.as_mut());
+    if let (Some(r), Some(bytes)) = (critical, read("srf.bin")?) {
+        decode(&bytes, r)?;
+    }
+    let critical = srf_result.as_ref().and_then(|s| s.critical.as_ref());
+    if let (Some(m), Some(r)) = (&model, critical) {
+        validate_solve_result(m, r)?;
+    }
 
     Ok(ProjectBundle {
         schema_version: manifest.schema_version,
@@ -310,7 +270,7 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
     })
 }
 
-/// Save a TensoLyth project archive (`.tlproj`) containing `model.json` and optional `results.json`.
+/// Save a TensoLyth project archive (`.tlproj`) containing a model and optional results.
 pub fn save_project(path: &Path, model: &Model, result: Option<&SolveResult>) -> Result<()> {
     save_project_bundle(
         path,

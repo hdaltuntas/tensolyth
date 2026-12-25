@@ -9,16 +9,17 @@
 
 use crate::result_layers::{show_bolt_chart, show_interface_chart, Layers};
 use crate::stage_canvas::{paint_loads, MeshOutlines};
+use crate::PostCache;
 use egui::Color32;
-use egui_plot::{Legend, Line, Plot, PlotPoints};
+use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use tensolyth_core::{ElemType, Stress4};
 use tensolyth_fem::{SolveResult, StageResult};
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::Model;
 use tensolyth_post::{
     beam_force_profile, bolt_profiles, compute_contact_resultants, extract_contact_history,
-    extract_contact_results, gravity_equilibrium_budget, interface_profiles, line_profile, principal_stresses,
-    spr_stress, EquilibriumBudget, ScalarField, StressSign,
+    extract_contact_results, gravity_equilibrium_budget, interface_profiles, principal_stresses, spr_stress,
+    EquilibriumBudget, ScalarField, StressSign,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,24 @@ impl DiagramKind {
     }
 }
 
+/// Name of a field with the sign convention it is shown in.
+pub fn field_label(field: ScalarField, sign: StressSign) -> String {
+    match sign.note(field) {
+        "" => field.label().to_string(),
+        note => format!("{} ({note})", field.label()),
+    }
+}
+
+/// What clicks on the results canvas do for the query line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryPick {
+    Off,
+    /// Each click adds a corner; a double click or Enter ends the line.
+    Line,
+    /// A click takes the outline of the nearest excavation.
+    Outline,
+}
+
 pub struct ResultsWindows {
     pub show_query: bool,
     pub show_structures: bool,
@@ -54,11 +73,14 @@ pub struct ResultsWindows {
     pub layers: Layers,
     pub stress_sign: StressSign,
 
-    pub query_start: [f64; 2],
-    pub query_end: [f64; 2],
+    /// Corners of the query line.
+    pub query: Vec<[f64; 2]>,
     pub query_all_stages: bool,
-    pub picking_query_line: bool,
-    pub query_pick_first: Option<[f64; 2]>,
+    pub query_pick: QueryPick,
+    /// Corners picked so far.
+    pub query_draft: Vec<[f64; 2]>,
+    pub query_error: String,
+    pub data_tips: bool,
 
     pub show_bc_overlays: bool,
     pub interpret_playing: bool,
@@ -81,15 +103,52 @@ impl Default for ResultsWindows {
             show_principal_arrows: false,
             layers: Layers::default(),
             stress_sign: StressSign::default(),
-            query_start: [0.0, 5.0],
-            query_end: [20.0, 5.0],
+            query: vec![[0.0, 5.0], [20.0, 5.0]],
             query_all_stages: true,
-            picking_query_line: false,
-            query_pick_first: None,
+            query_pick: QueryPick::Off,
+            query_draft: Vec::new(),
+            query_error: String::new(),
+            data_tips: true,
             show_bc_overlays: true,
             interpret_playing: false,
             interpret_timer: 0.0,
             queried_node: None,
+        }
+    }
+}
+
+impl ResultsWindows {
+    pub fn stop_query_pick(&mut self) {
+        self.query_pick = QueryPick::Off;
+        self.query_draft.clear();
+    }
+
+    /// Take the corners picked so far as the query line, if they make one.
+    pub fn finish_query(&mut self) {
+        let mut line = std::mem::take(&mut self.query_draft);
+        line.dedup();
+        if line.len() > 1 {
+            self.query = line;
+            self.show_query = true;
+        }
+        self.stop_query_pick();
+    }
+
+    /// Take the outline nearest to a place as the query line.
+    pub fn pick_outline(&mut self, outlines: Vec<Vec<[f64; 2]>>, at: [f64; 2]) {
+        let to_part = |w: &[[f64; 2]]| {
+            let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+            let from = [at[0] - w[0][0], at[1] - w[0][1]];
+            let t = (from[0] * d[0] + from[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-30);
+            let t = t.clamp(0.0, 1.0);
+            (from[0] - t * d[0]).hypot(from[1] - t * d[1])
+        };
+        let distance = |l: &Vec<[f64; 2]>| l.windows(2).map(to_part).fold(f64::INFINITY, f64::min);
+        let nearest = outlines.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        if let Some(line) = nearest {
+            self.query = line;
+            self.show_query = true;
+            self.stop_query_pick();
         }
     }
 }
@@ -248,6 +307,7 @@ pub fn paint_principal_arrows(
 pub fn show_query_window(
     ctx: &egui::Context,
     rw: &mut ResultsWindows,
+    cache: &mut PostCache,
     model: Option<&Model>,
     result: Option<&SolveResult>,
     selected_stage: usize,
@@ -258,85 +318,87 @@ pub fn show_query_window(
     }
     let mut open = rw.show_query;
     let (source, factor) = rw.stress_sign.source(field);
-    let label = match rw.stress_sign.note(field) {
-        "" => field.label().to_string(),
-        note => format!("{} ({note})", field.label()),
-    };
+    let label = field_label(field, rw.stress_sign);
     egui::Window::new("Query Line Profile (Multi-Stage)")
         .open(&mut open)
         .default_size([480.0, 340.0])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut rw.query_start[0]).prefix("x0: "));
-                ui.add(egui::DragValue::new(&mut rw.query_start[1]).prefix("y0: "));
-                ui.add(egui::DragValue::new(&mut rw.query_end[0]).prefix("x1: "));
-                ui.add(egui::DragValue::new(&mut rw.query_end[1]).prefix("y1: "));
-            });
-            ui.horizontal(|ui| {
+                let mut pick = |ui: &mut egui::Ui, mode, text: &str, hint: &str| {
+                    let mut on = rw.query_pick == mode;
+                    if ui.toggle_value(&mut on, text).on_hover_text(hint).clicked() {
+                        rw.stop_query_pick();
+                        rw.query_pick = if on { mode } else { QueryPick::Off };
+                    }
+                };
+                pick(ui, QueryPick::Line, "Pick Line", "Click the corners; double-click or Enter ends the line");
+                pick(ui, QueryPick::Outline, "Pick Excavation", "Click near an excavation or tunnel to follow its outline");
                 ui.checkbox(&mut rw.query_all_stages, "Overlay all stages");
-                if ui
-                    .toggle_value(&mut rw.picking_query_line, "Pick on Canvas")
-                    .clicked()
-                {
-                    rw.query_pick_first = None;
-                }
-                if let (Some(m), Some(r)) = (model, result) {
-                    if let Some(st) = r.stages.get(selected_stage) {
-                        if ui.button("Export CSV...").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("CSV", &["csv"])
-                                .save_file()
-                            {
-                                let mut prof = line_profile(
-                                    &m.mesh,
-                                    st,
-                                    source,
-                                    rw.query_start,
-                                    rw.query_end,
-                                    80,
-                                );
-                                prof.values.iter_mut().for_each(|v| *v *= factor);
-                                let _ =
-                                    tensolyth_io::export_query_profile_csv(&path, &prof, &label);
+            });
+            egui::CollapsingHeader::new(format!("Corners ({})", rw.query.len())).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    let mut removed = None;
+                    let several = rw.query.len() > 2;
+                    for (i, p) in rw.query.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut p[0]).speed(0.1).prefix("x: "));
+                            ui.add(egui::DragValue::new(&mut p[1]).speed(0.1).prefix("y: "));
+                            if several && ui.small_button("Remove").clicked() {
+                                removed = Some(i);
                             }
-                        }
+                        });
+                    }
+                    removed.map(|i| rw.query.remove(i));
+                });
+                if ui.small_button("Add Corner").clicked() {
+                    rw.query.extend(rw.query.last().copied().map(|p| [p[0] + 1.0, p[1]]));
+                }
+            });
+            let (Some(m), Some(r)) = (model, result) else {
+                ui.label("Solve a model to inspect Query Line profiles.");
+                return;
+            };
+            if r.stages.is_empty() {
+                return;
+            }
+            let selected = selected_stage.min(r.stages.len() - 1);
+            let stages: Vec<usize> =
+                if rw.query_all_stages { (0..r.stages.len()).collect() } else { vec![selected] };
+            let profiles = cache.profiles(&m.mesh, &r.stages, &stages, source, &rw.query);
+            if ui.button("Export CSV...").clicked() {
+                let shown = stages.iter().position(|&i| i == selected);
+                let dialog = rfd::FileDialog::new().add_filter("CSV", &["csv"]);
+                if let (Some(k), Some(path)) = (shown, dialog.save_file()) {
+                    let mut profile = profiles[k].clone();
+                    profile.values.iter_mut().for_each(|v| *v *= factor);
+                    if let Err(e) = tensolyth_io::export_query_profile_csv(&path, &profile, &label) {
+                        rw.query_error = e.to_string();
+                    } else {
+                        rw.query_error.clear();
                     }
                 }
-            });
-            if let (Some(m), Some(r)) = (model, result) {
-                Plot::new("multi_query_plot")
-                    .legend(Legend::default())
-                    .y_axis_label(label.as_str())
-                    .height(220.0)
-                    .show(ui, |plot_ui| {
-                        let indices: Vec<usize> = if rw.query_all_stages {
-                            (0..r.stages.len()).collect()
-                        } else {
-                            vec![selected_stage.min(r.stages.len().saturating_sub(1))]
-                        };
-                        for si in indices {
-                            let st = &r.stages[si];
-                            let prof = line_profile(
-                                &m.mesh,
-                                st,
-                                source,
-                                rw.query_start,
-                                rw.query_end,
-                                80,
-                            );
-                            let pts: PlotPoints = prof
-                                .s
-                                .iter()
-                                .zip(&prof.values)
-                                .filter(|(_, v)| v.is_finite())
-                                .map(|(&s, &v)| [s, v * factor])
-                                .collect();
-                            plot_ui.line(Line::new(pts).name(format!("{}. {}", si + 1, st.name)));
-                        }
-                    });
-            } else {
-                ui.label("Solve a model to inspect Query Line profiles.");
             }
+            if !rw.query_error.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &rw.query_error);
+            }
+            Plot::new("multi_query_plot")
+                .legend(Legend::default())
+                .x_axis_label("Distance along the line [m]")
+                .y_axis_label(label.as_str())
+                .height(220.0)
+                .show(ui, |plot_ui| {
+                    for (&si, profile) in stages.iter().zip(profiles) {
+                        let name = format!("{}. {}", si + 1, r.stages[si].name);
+                        // Ground that is not there leaves a gap in the line.
+                        let points: PlotPoints = profile
+                            .s
+                            .iter()
+                            .zip(&profile.values)
+                            .map(|(&s, &v)| [s, v * factor])
+                            .collect();
+                        plot_ui.line(Line::new(points).name(name));
+                    }
+                });
         });
     rw.show_query = open;
 }
@@ -496,6 +558,30 @@ pub fn show_contact_window(
 }
 
 /// Independent RS2-style Interpret playback & node query window (uses cached SPR stresses!).
+/// A value at the queried node from stage to stage, with the selected one marked.
+fn show_history(ui: &mut egui::Ui, label: &str, values: &[f64], selected: usize) {
+    const LINE: Color32 = Color32::from_rgb(0x33, 0x8c, 0xed);
+    let at = |i: usize| [(i + 1) as f64, values[i]];
+    ui.separator();
+    ui.strong("Stage history");
+    Plot::new("stage_history")
+        .height(170.0)
+        .x_axis_label("Stage")
+        .y_axis_label(label.to_owned())
+        .x_grid_spacer(egui_plot::uniform_grid_spacer(|_| [1.0, 5.0, 10.0]))
+        .show(ui, |plot| {
+            let line: PlotPoints = (0..values.len()).map(at).collect();
+            plot.line(Line::new(line).color(LINE).width(2.0_f32));
+            let dots: Vec<_> = (0..values.len()).map(at).filter(|p| p[1].is_finite()).collect();
+            plot.points(Points::new(PlotPoints::from(dots)).color(LINE).radius(3.5_f32));
+            if values.get(selected).is_some_and(|v| v.is_finite()) {
+                let mark = Points::new(PlotPoints::from(vec![at(selected)]));
+                plot.points(mark.color(Color32::WHITE).radius(5.0_f32).filled(false));
+            }
+        });
+    ui.weak("Choose the value under Display Options. Displacements start again where a stage resets them.");
+}
+
 pub fn show_interpret_window(
     ctx: &egui::Context,
     rw: &mut ResultsWindows,
@@ -503,6 +589,7 @@ pub fn show_interpret_window(
     result: Option<&SolveResult>,
     selected_stage: &mut usize,
     cached_spr: Option<&[Stress4]>,
+    history: Option<(&str, &[f64])>,
 ) {
     if !rw.show_interpret {
         return;
@@ -578,6 +665,9 @@ pub fn show_interpret_window(
                             shown(ScalarField::VonMises)
                         ));
                         ui.weak(format!("Stresses: {}", rw.stress_sign.note(ScalarField::S1)));
+                        if let Some((label, values)) = history.filter(|h| h.1.len() > 1) {
+                            show_history(ui, label, values, *selected_stage);
+                        }
                     }
                 } else {
                     ui.weak("Double-click any node on the mesh canvas to inspect it here.");

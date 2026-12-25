@@ -156,7 +156,7 @@ pub fn interface_profiles(mesh: &Mesh, stage: &StageResult) -> Vec<InterfaceProf
 }
 
 /// Group pieces that lead from one node to another into unbroken runs, each in its order.
-pub(crate) fn chains(ends: &[[usize; 2]]) -> Vec<Vec<usize>> {
+pub fn chains(ends: &[[usize; 2]]) -> Vec<Vec<usize>> {
     let mut from: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, e) in ends.iter().enumerate() {
         from.entry(e[0]).or_default().push(i);

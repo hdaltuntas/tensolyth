@@ -12,8 +12,13 @@ tensolyth-model = { workspace = true }
 tensolyth-fem = { workspace = true }
 tensolyth-post = { workspace = true }
 tensolyth-cad = { workspace = true }
+tensolyth-mesh = { workspace = true }
+dxf = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 zip = { workspace = true }
 csv = { workspace = true }
 base64 = { workspace = true }
+
+[dev-dependencies]
+tensolyth-examples = { workspace = true }

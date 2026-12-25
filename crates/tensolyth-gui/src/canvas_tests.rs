@@ -1048,3 +1048,105 @@ fn interface_diagrams_show_pressure_and_opening() {
     w.frame(vec![]);
     assert!(w.says("Plastic slip") && !w.says("older version"));
 }
+
+#[test]
+fn query_line_takes_corners_and_outlines() {
+    let mut w = solved_example("lined_tunnel");
+    w.app.deform_scale = 0.0;
+    w.app.results_win.query_pick = QueryPick::Line;
+    w.click([-15.0, 10.0]);
+    w.click([0.0, 10.0]);
+    assert_eq!(w.app.results_win.query_draft.len(), 2);
+    w.double_click([15.0, 14.0]);
+    let query = w.app.results_win.query.clone();
+    assert_eq!((query.len(), w.app.results_win.query_pick), (3, QueryPick::Off));
+    assert!((query[1][0]).abs() < 0.1 && (query[1][1] - 10.0).abs() < 0.1);
+    assert!(w.app.results_win.show_query);
+    w.frame(vec![]);
+    let (_, profiles) = w.app.post_cache.profiles.as_ref().unwrap();
+    assert_eq!(profiles.len(), 2, "one for each stage");
+    assert!(profiles.iter().all(|p| p.values.iter().all(|v| v.is_finite())));
+
+    // Enter ends a line as well, and Esc gives one up.
+    w.app.results_win.show_query = false;
+    w.app.results_win.query_pick = QueryPick::Line;
+    w.click([-15.0, -10.0]);
+    w.click([15.0, -10.0]);
+    w.key(Key::Enter);
+    assert_eq!(w.app.results_win.query.len(), 2);
+    w.app.results_win.show_query = false;
+    w.app.results_win.query_pick = QueryPick::Line;
+    w.click([0.0, 15.0]);
+    w.key(Key::Escape);
+    assert!(w.app.results_win.query_draft.is_empty() && w.app.results_win.query.len() == 2);
+
+    w.app.results_win.query_pick = QueryPick::Outline;
+    w.click([0.0, 0.0]);
+    let around = &w.app.results_win.query;
+    assert!(around.len() > 20 && around[0] == around[around.len() - 1]);
+    w.frame(vec![]);
+    // Shared by a tunnel and the ground around it, so every point has a value.
+    let (_, profiles) = w.app.post_cache.profiles.as_ref().unwrap();
+    assert!(profiles[1].values.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn resting_pointer_tells_the_values_below() {
+    let mut w = solved_example("rs2_b5_embedded_tieback");
+    w.app.deform_scale = 0.0;
+    w.frame(vec![]);
+    let rest = |w: &mut Window, p| {
+        let at = w.screen(p);
+        w.frame(vec![Event::PointerMoved(at)]);
+        assert!(!w.says("Region "), "not while it moves");
+        w.time += 1.0;
+        w.frame(vec![]);
+        w.frame(vec![]);
+    };
+    rest(&mut w, [17.0, 3.0]);
+    assert!(w.says("Region ") && w.says("|u| [m]: "), "{:?}", w.texts());
+    let stage = w.app.result.as_ref().unwrap().stages.last().unwrap();
+    let part = bolt_profiles(w.model(), stage).remove(0).segments.remove(0);
+    let [a, b] = part.nodes.map(|n| w.model().mesh.coords[n]);
+    rest(&mut w, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]);
+    assert!(w.says(&format!("T = {:.1} of", part.axial)));
+    w.app.results_win.data_tips = false;
+    w.frame(vec![]);
+    assert!(!w.says("Region "));
+}
+
+#[test]
+fn node_history_runs_over_all_stages() {
+    let mut w = solved_example("lined_tunnel");
+    w.app.results_win.queried_node = Some(0);
+    w.app.results_win.show_interpret = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.says("Stage history"), "{:?}", w.texts());
+}
+
+#[test]
+fn exports_write_files_and_leave_the_window_alone() {
+    let mut w = solved_example("rs2_b5_embedded_tieback");
+    let (canvas, before) = (w.app.canvas, w.contour_meshes().len());
+    let picture = w.app.picture(2.0);
+    assert_eq!(picture.width, (2.0 * canvas.width()).round() as usize);
+    // Contours in many colours above, and a white title block below.
+    let colors: std::collections::HashSet<_> = picture.pixels.iter().collect();
+    assert!(colors.len() > 500);
+    assert_eq!(picture.pixels[picture.pixels.len() - 1], [255; 3]);
+    w.frame(vec![]);
+    assert_eq!((w.app.canvas, w.contour_meshes().len()), (canvas, before));
+
+    let dir = std::env::temp_dir().join(format!("tensolyth_exports_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for kind in Export::ALL {
+        let path = dir.join(format!("{kind:?}.{}", kind.file().1));
+        w.app.export(kind, &path);
+        assert!(w.app.status_text.starts_with("Exported"), "{}", w.app.status_text);
+        assert!(std::fs::metadata(&path).unwrap().len() > 100, "{kind:?}");
+    }
+    w.app.export(Export::Svg, &dir.join("missing").join("a.svg"));
+    assert!(w.app.status_text.starts_with("Export failed"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

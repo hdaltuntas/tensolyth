@@ -16,6 +16,7 @@ All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and 
 | **Result Diagrams & Capacity** | Equilibrium of a tieback from head to toe, interface pressure integrated along a wall, discharge through straight and slanted lines (`T3`, `T6`, `Q4`, `Q8`, axisymmetric, around a cutoff wall), M-N / V-N envelopes, and force shares of ribs and curing shotcrete | Exact uniform flow, Dupuit $k (h_1^2 - h_2^2) / 2L$ within 15 %, and shares that add up to the section forces |
 | **Groundwater & Undrained** | Dupuit earth-dam steady seepage, active-set seepage face ($h \le y$), staged inactive-interface head continuity, active pit ponded water, `UndrainedA` consolidation, `UndrainedC` total-stress balance, and 1D Terzaghi $U(T_{90}) = 0.90$ | Exact boundary heads, $h \le y$ on exit face, and zero excess pore after drained consolidation |
 | **Slope Stability & Persistence** | PLAXIS $\phi$-$c$ / Bishop slope SRF + gravity equilibrium budget + `.tlproj` full `ProjectBundle` (`Drawing` + `Model` + `SolveResult` + `SrfResult`) & VTU round-trip | Equilibrium imbalance `< 1e-3`, validated FoS bracket, and lossless CAD/model reload |
+| **Files & Exports** | Binary results, version 1, damaged, and newer `.tlproj` files, VTU/PVD contents, bolt table, SVG/DXF figures, HTML report, and excavation outlines | Results equal bit by bit, and clear errors for damaged or newer files |
 
 ## 2. Roadmap Toward Full Rocscience RS2 Parity
 
@@ -33,7 +34,7 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 - **SRF Critical Failure Mechanism & Curve (done):** Visualize the critical SRF shear band ($\gamma_{\max}$ maximum shear strain contour + deformed slip mechanism) and plot **SRF vs. Maximum Displacement** in Interpret.
 - **Strength Factor, Total Stress & Strain Contours (done):** Strength over stress for every plastic model, total stresses, strains, and the undeformed outline over deformed results.
 - **Support Capacity Envelopes & Groundwater Layers (done):** On-canvas bolt and interface diagrams with charts, **M-N / V-N liner support capacity plots**, phreatic surface ($p = 0$), Darcy flow vectors, equipotentials, and discharge sections.
-- **Queries, Exports & Reports:** Add hover data tips, polyline queries, multi-stage `.pvd` VTU collections, and comprehensive `InfoViewer` HTML/PNG reports.
+- **Queries, Exports & Reports (done):** Data tips, polyline and excavation queries, stage history, `.pvd` series with structural elements, binary results in `.tlproj`, PNG/SVG/DXF figures, and a full HTML report.
 
 ### Milestone P3 — Advanced Constitutive Laws, Coupled Biot Consolidation, & Meshing
 - **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage:** Time-dependent monolithic/staggered `T6P3` / `Q8P4` pore-pressure diffusion and rapid-drawdown transient groundwater flow.
