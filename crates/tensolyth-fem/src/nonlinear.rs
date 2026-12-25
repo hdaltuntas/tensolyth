@@ -32,10 +32,23 @@ pub struct NonlinearStats {
     pub final_rel_force: f64,
 }
 
+/// Time in a stage, which goes with the load factor.
+pub struct TimeSteps {
+    /// Load factors at the ends of the time steps, the last one being 1.
+    pub ends: Vec<f64>,
+    /// Prescribed unknowns from this one on change at once instead of with the load factor.
+    pub sudden_from: usize,
+}
+
+/// Most parts that a time step is cut into. Ground that fails while its water flows can keep moving
+/// in ever so small steps, each of which converges.
+const MOST_PARTS: usize = 100;
+
 /// Solve a nonlinear incremental stage from `lam = 0` to `lam = 1` with adaptive step cutting.
 ///
 /// Target external force at load factor `lam` is `f_base + lam * (f_target - f_base)`.
 /// Prescribed Dirichlet DOFs ramp linearly from `u_base[d]` to `u_base[d] + du_prescribed[d]`.
+/// `eval` and `commit` get the load factor as well.
 #[allow(clippy::too_many_arguments)]
 pub fn solve_nonlinear<F, C, P>(
     ndof: usize,
@@ -46,13 +59,14 @@ pub fn solve_nonlinear<F, C, P>(
     settings: &SolverSettings,
     is_linear: bool,
     cancel: Option<&AtomicBool>,
+    time: Option<&TimeSteps>,
     mut eval: F,
     mut commit: C,
     mut on_progress: P,
 ) -> Result<(Vec<f64>, Vec<f64>, NonlinearStats)>
 where
-    F: FnMut(&[f64], bool) -> Result<EvalResult>,
-    C: FnMut(&[f64]) -> Result<()>,
+    F: FnMut(&[f64], f64, bool) -> Result<EvalResult>,
+    C: FnMut(&[f64], f64) -> Result<()>,
     P: FnMut(f64, usize, f64),
 {
     if ndof == 0 {
@@ -134,12 +148,14 @@ where
 
     let mut u_comm = u_start.to_vec();
     let mut lam = 0.0_f64;
-    let mut dlam = if is_linear {
+    let mut dlam = if is_linear || time.is_some() {
         1.0
     } else {
         settings.dlam0.clamp(settings.dlam_min, 1.0)
     };
     let mut steps = 0usize;
+    // End of the current time step, and the parts of it so far.
+    let mut parts = (0.0, 0usize);
     let mut total_iters = 0usize;
     let mut final_rel = 0.0_f64;
     let mut cached_lu: Option<SparseLU> = None;
@@ -150,8 +166,21 @@ where
                 return Err(TensoLythError::Cancelled);
             }
         }
-        let dlam_try = dlam.min(1.0 - lam);
-        let lam_try = (lam + dlam_try).min(1.0);
+        let end = time.and_then(|t| t.ends.iter().copied().find(|&end| end > lam + 1e-12));
+        let end = end.unwrap_or(1.0).min(1.0);
+        if parts.0 != end {
+            parts = (end, 0);
+        }
+        parts.1 += 1;
+        if time.is_some() && parts.1 > MOST_PARTS {
+            return Err(TensoLythError::Convergence(format!(
+                "the ground keeps moving after {:.2} % of the time; if it should be stable, use \
+                 more time steps",
+                100.0 * lam
+            )));
+        }
+        let dlam_try = dlam.min(end - lam);
+        let lam_try = if dlam < end - lam { lam + dlam_try } else { end };
 
         let mut f_ext_try = vec![0.0; ndof];
         for d in 0..ndof {
@@ -161,7 +190,8 @@ where
         let mut u_try = u_comm.clone();
         for &(d, du) in fixed_dofs {
             if d < ndof {
-                u_try[d] = u_start[d] + lam_try * du;
+                let sudden = time.is_some_and(|t| d >= t.sudden_from);
+                u_try[d] = u_start[d] + if sudden { du } else { lam_try * du };
             }
         }
 
@@ -188,7 +218,7 @@ where
                 NonlinearMethod::InitialStiffness => cached_lu.is_none(),
             };
 
-            let ev = match eval(&u_try, want_k) {
+            let ev = match eval(&u_try, lam_try, want_k) {
                 Ok(e) => e,
                 Err(TensoLythError::MaterialIntegration(_)) => {
                     converged = false;
@@ -275,7 +305,7 @@ where
                 for (fi, &d) in free_dofs.iter().enumerate() {
                     u_cand[d] += ddu[fi];
                 }
-                if let Ok(ev_post) = eval(&u_cand, false) {
+                if let Ok(ev_post) = eval(&u_cand, lam_try, false) {
                     let post_r2: f64 = free_dofs
                         .iter()
                         .map(|&d| {
@@ -301,7 +331,7 @@ where
                     for (fi, &d) in free_dofs.iter().enumerate() {
                         u_ls[d] = u_try[d] + alpha * ddu[fi];
                     }
-                    if let Ok(ev_ls) = eval(&u_ls, false) {
+                    if let Ok(ev_ls) = eval(&u_ls, lam_try, false) {
                         let g_ls: f64 = free_dofs
                             .iter()
                             .enumerate()
@@ -321,7 +351,7 @@ where
 
             // For linear problems, one exact solve finishes the step.
             if is_linear {
-                let ev_check = eval(&u_try, false)?;
+                let ev_check = eval(&u_try, lam_try, false)?;
                 let mut r2 = 0.0;
                 for &d in &free_dofs {
                     let r = f_ext_try[d] - ev_check.f_int[d];
@@ -348,18 +378,24 @@ where
         }
 
         if converged {
-            commit(&u_try)?;
+            commit(&u_try, lam_try)?;
             u_comm = u_try;
             lam = lam_try;
             steps += 1;
             if !is_linear && step_iters <= settings.fast_iter {
-                dlam = (dlam * 1.5).min(settings.dlam_max);
+                let most = if time.is_some() { 1.0 } else { settings.dlam_max };
+                dlam = (dlam * 1.5).min(most);
             }
         } else {
             // Cut load step and retry from last committed state.
             cached_lu = None;
-            dlam *= 0.5;
-            if dlam < settings.dlam_min {
+            // The first time steps are short, so there the limit goes by their size.
+            let (tried, least) = match time {
+                Some(t) => (dlam_try, settings.dlam_min * t.ends[0].min(1.0)),
+                None => (dlam, settings.dlam_min),
+            };
+            dlam = 0.5 * tried;
+            if dlam < least {
                 return Err(TensoLythError::Convergence(format!(
                     "nonlinear solver did not converge at lam={lam:.4} (dlam={dlam:.2e} < dlam_min, rel={final_rel:.3e})"
                 )));
@@ -368,7 +404,7 @@ where
     }
 
     // Final internal force evaluation for reactions: R_react = f_int - f_ext.
-    let ev_final = eval(&u_comm, false)?;
+    let ev_final = eval(&u_comm, 1.0, false)?;
     let mut reactions = vec![0.0; ndof];
     for d in 0..ndof {
         if is_fixed[d] {

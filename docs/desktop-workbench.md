@@ -19,7 +19,7 @@ The top workflow bar guides modeling and analysis from draft geometry to post-pr
 
 The tabs below the canvas are visible in both `CAD Modeler` and `Mesh & Results` once a model exists. They select the one stage that the canvas, Stage Manager, and result windows all work on.
 
-- `+` adds a stage that continues from the last one: regions, supports, material overrides, loads, imposed displacements, water, and seismic coefficients carry over, because the solver reads them as totals in every stage. `load_split`, `Reset disp`, and `Drained` start fresh.
+- `+` adds a stage that continues from the last one: regions, supports, material overrides, loads, imposed displacements, water, and seismic coefficients carry over, because the solver reads them as totals in every stage. `load_split`, `Reset disp`, `Drained`, and `Takes time` start fresh.
 - Right-click a tab to rename, duplicate, move, or delete the stage. Everything except renaming discards solved results.
 
 Before solving, the canvas shows how the selected stage is set up: regions coloured and labelled by material (including overrides), excavated regions as dashed outlines, supports that are not installed yet faint, restraints and loads on the remaining ground, and the piezometric line. In CAD mode, regions drawn since the last mesh show the assignments they will inherit; restraints and loads belong to mesh nodes and reappear after meshing.
@@ -28,7 +28,9 @@ Before solving, the canvas shows how the selected stage is set up: regions colou
 
 `Rock Joint / Contact` draws a discontinuity between ground and ground. `Pile` can have an interface on both sides or on one, seen from its first point to its last. `Point Load` places a force by click or by coordinates in the stages in scope; it keeps its position when the mesh changes. Below the global mesh size, choose the element type and a finer mesh near excavations, supports, and joints.
 
-The Stage Manager sets K0, surface level, stress tensor, and water of the initial stresses, and the shotcrete stiffness per stage. K0 and the van Genuchten parameters of each material are in the Material Library.
+The Stage Manager sets K0, surface level, stress tensor, and water of the initial stresses, and the shotcrete stiffness per stage. K0, the van Genuchten parameters, the tilt of the permeability, water storage, and suction strength of each material are in the Material Library.
+
+`Takes time` in the Stage Manager gives a stage a duration in days, during which the excess pore pressures of undrained materials dissipate. `Transient seepage` also lets the heads of the stage change over that time; use it with drained materials, since undrained ones already delay the change. `+ Drain` and `+ Sealed` take a named boundary from the list next to them. The Interpret window charts the largest displacement and excess pore pressure over the time of the stage. `Lets water through` for liners and `Holds water back` for joints are under `Structure & Interface Properties`. For undrained stages on `T3` meshes, turn on `Pore pressures as unknowns when undrained` in the project settings.
 
 The tunnel designer can divide the excavation into heading, bench, and invert, line the perimeter with the section of the Lining Designer, and generate the excavation stages. Generating stages meshes the drawing and appends, for each part, one stage that excavates it and releases a share of the ground forces, and one that installs its lining and bolts. Shotcrete has the given fresh stiffness in the stage that installs it and full stiffness afterwards.
 

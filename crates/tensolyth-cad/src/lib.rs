@@ -506,6 +506,7 @@ impl LiningSystem {
             shotcrete_ei: ei_sc,
             initial_capacity_percent: 100.0,
             section: Some(section),
+            permeable: false,
         };
         spec.validate()?;
         Ok(spec)

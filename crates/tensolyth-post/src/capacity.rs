@@ -329,6 +329,7 @@ mod tests {
                 shotcrete_ei: 0.0,
                 initial_capacity_percent: 100.0,
                 section: None,
+                permeable: false,
             };
             let s = LinerSection::plain(&liner);
             s.validate().unwrap();

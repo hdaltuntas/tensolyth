@@ -9,10 +9,10 @@
 
 use crate::assembly::{active_beam_edges, beam_along, DofMap};
 use crate::elements::{edge_shape_1d, gauss_1d, BlockGeometry};
-use crate::seepage::{solve_seepage_staged, SeepageResult};
+use crate::seepage::{effective_saturation, solve_seepage_staged, SeepageResult, SeepageStage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tensolyth_core::{Analysis, Drainage, ElemType, Result, GAMMA_W};
-use tensolyth_model::{Fixity, MaterialSpec, Mesh, WaterCondition};
+use tensolyth_model::{Fixity, MaterialSpec, Mesh, Suction, WaterCondition};
 
 /// Evaluate steady pore water pressures at all continuum Gauss points (treating all interfaces as active).
 pub fn evaluate_water(
@@ -37,7 +37,28 @@ pub fn evaluate_water(
         &all_ifaces,
         region_mats,
         water,
+        SeepageStage::default(),
     )
+}
+
+/// Pore pressure that counts in the effective stress at the pressure head `psi` [m]. Above the
+/// water table it is zero, or minus the share of the suction that holds the ground together.
+fn pore_pressure(material: &MaterialSpec, psi: f64) -> f64 {
+    let p = GAMMA_W * psi;
+    if p >= 0.0 || !p.is_finite() {
+        return p.max(0.0);
+    }
+    match material.suction {
+        Suction::Ignored => 0.0,
+        Suction::Saturation { limit } => {
+            let [alpha, n, _] = material.vg;
+            -effective_saturation(psi, alpha, n) * limit.min(-p)
+        }
+        Suction::Angle { phi_b, limit } => {
+            let phi = material.friction_angle().unwrap_or(phi_b).max(phi_b);
+            -phi_b.to_radians().tan() / phi.to_radians().tan().max(1e-9) * limit.min(-p)
+        }
+    }
 }
 
 /// Evaluate steady pore water pressures at all continuum Gauss points for a specific stage's
@@ -50,6 +71,7 @@ pub fn evaluate_water_staged(
     active_structures: &BTreeSet<String>,
     region_mats: &BTreeMap<i32, &MaterialSpec>,
     water: &WaterCondition,
+    stage: SeepageStage,
 ) -> Result<(Vec<Vec<f64>>, Option<SeepageResult>)> {
     let mut gp_pore: Vec<Vec<f64>> = geoms
         .iter()
@@ -72,7 +94,7 @@ pub fn evaluate_water_staged(
                 for idx in 0..out.len() {
                     let [xg, yg] = geom.gp_xy[idx];
                     let h = water.head_at(xg);
-                    out[idx] = (GAMMA_W * (h - yg)).max(0.0);
+                    out[idx] = pore_pressure(region_mats[&reg], h - yg);
                 }
             }
             Ok((gp_pore, None))
@@ -92,6 +114,7 @@ pub fn evaluate_water_staged(
                 head_bcs,
                 flux_bcs,
                 seepage_faces,
+                stage,
             )?;
             for (bi, b) in mesh.continuum_blocks() {
                 let Some(reg) = b.region else { continue };
@@ -110,7 +133,7 @@ pub fn evaluate_water_staged(
                             hg += n[a] * seep.head[el[a]];
                         }
                         let yg = geom.gp_xy[idx][1];
-                        out[idx] = (GAMMA_W * (hg - yg)).max(0.0);
+                        out[idx] = pore_pressure(region_mats[&reg], hg - yg);
                     }
                 }
             }
@@ -315,6 +338,50 @@ fn collect_active_exposed_edges(
         .collect()
 }
 
+/// Per node, whether `ux` and `uy` are fixed.
+fn fixed_directions(mesh: &Mesh, fixities: &[Fixity]) -> Vec<[bool; 2]> {
+    let mut out = vec![[false; 2]; mesh.nn()];
+    for fx in fixities {
+        for &n in mesh.node_sets.get(&fx.node_set).into_iter().flatten() {
+            out[n][0] |= fx.ux;
+            out[n][1] |= fx.uy;
+        }
+    }
+    out
+}
+
+/// Whether an edge is where the model was cut out of the ground (`left`, `right`, `bottom`): it is
+/// fixed across its direction, unlike the slopes and pits that are free surfaces.
+fn is_far_field(mesh: &Mesh, edge: &[usize], fixed: &[[bool; 2]]) -> bool {
+    let (a, b) = (mesh.coords[edge[0]], mesh.coords[edge[1]]);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let length = d[0].hypot(d[1]);
+    let all = |k: usize| edge.iter().all(|&n| fixed[n][k]);
+    let steep = d[1].abs() > 0.9 * length;
+    let flat = d[0].abs() > 0.9 * length;
+    (all(0) && all(1)) || (steep && all(0)) || (flat && all(1))
+}
+
+/// Nodes of the free surfaces of a stage through which water can leave: not where the model was cut
+/// out of the ground, and not behind something watertight.
+pub(crate) fn free_surface_nodes(
+    mesh: &Mesh,
+    dm: &DofMap,
+    active_regions: &BTreeSet<i32>,
+    active_structures: &BTreeSet<String>,
+    tight: &BTreeSet<String>,
+    fixities: &[Fixity],
+) -> BTreeSet<usize> {
+    let fixed = fixed_directions(mesh, fixities);
+    let walls = active_beam_edges(mesh, tight);
+    collect_active_exposed_edges(mesh, dm, active_regions, active_structures)
+        .into_iter()
+        .map(|(edge, _)| edge)
+        .filter(|edge| !is_far_field(mesh, edge, &fixed) && !beam_along(&walls, edge))
+        .flatten()
+        .collect()
+}
+
 /// Add hydrostatic water pressure load on active submerged unrestrained exterior/excavation edges
 /// for both `WaterCondition::PiezoLine` and `WaterCondition::Seepage`.
 #[allow(clippy::too_many_arguments)]
@@ -334,19 +401,7 @@ pub fn add_submerged_boundary_pressure(
         return;
     }
 
-    // Build per-node fixity flags `[fix_ux, fix_uy]` to skip normal-restrained artificial far-field
-    // truncation walls (`left`, `right`, `bottom`) while loading all free submerged slopes & pits.
-    let mut node_fix = vec![[false, false]; mesh.nn()];
-    for fx in fixities {
-        if let Some(nodes) = mesh.node_sets.get(&fx.node_set) {
-            for &nid in nodes {
-                if nid < mesh.nn() {
-                    node_fix[nid][0] |= fx.ux;
-                    node_fix[nid][1] |= fx.uy;
-                }
-            }
-        }
-    }
+    let node_fix = fixed_directions(mesh, fixities);
 
     // In Seepage mode, only edges with prescribed HeadBC (reservoir/pond boundaries) carry known
     // external ponded water heads; internal atmospheric seepage faces have p = 0 (`h <= y`).
@@ -402,16 +457,8 @@ pub fn add_submerged_boundary_pressure(
         if dot > 0.0 {
             sign = -1.0;
         }
-        let nx_avg = sign * dy0 / chord;
-        let ny_avg = -sign * dx0 / chord;
 
-        // Skip artificial far-field truncation boundaries restrained in the normal direction.
-        let all_ux_fixed = edge.iter().all(|&nid| node_fix[nid][0]);
-        let all_uy_fixed = edge.iter().all(|&nid| node_fix[nid][1]);
-        if (all_ux_fixed && all_uy_fixed)
-            || (nx_avg.abs() > 0.9 && all_ux_fixed)
-            || (ny_avg.abs() > 0.9 && all_uy_fixed)
-        {
+        if is_far_field(mesh, &edge, &node_fix) {
             continue;
         }
 

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 use tensolyth_core::{Analysis, Drainage, Result, TensoLythError};
-use tensolyth_fem::{SolveResult, SrfResult, StageResult};
+use tensolyth_fem::{SolveResult, SrfResult, StageResult, TimePoint};
 use tensolyth_mesh::mesh_quality;
 use tensolyth_model::{InitialStressMode, Model, Stage, StageLoad, WaterCondition};
 use tensolyth_post::{
@@ -158,7 +158,10 @@ fn inputs(out: &mut String, model: &Model) {
             name.clone(), law, params,
             format!("{} / {}", number(m.gamma_unsat), number(m.gamma_sat)),
             drainage.into(),
-            format!("{} / {}", number(m.k_sat[0]), number(m.k_sat[1])),
+            match m.k_angle {
+                0.0 => format!("{} / {}", number(m.k_sat[0]), number(m.k_sat[1])),
+                tilt => format!("{} / {} at {}°", number(m.k_sat[0]), number(m.k_sat[1]), number(tilt)),
+            },
             list(used),
         ]
     }).collect();
@@ -232,6 +235,14 @@ fn inputs(out: &mut String, model: &Model) {
         if s.drained {
             notes.push("excess pore pressures dissipate".into());
         }
+        if let Some(t) = &s.time {
+            notes.push(format!("lasts {} days", number(t.duration / 86_400.0)));
+            if t.transient_seepage {
+                notes.push("transient seepage".into());
+            }
+        }
+        notes.extend(s.drains.iter().map(|d| format!("drain at {} (h = {} m)", d.node_set, number(d.head))));
+        notes.extend(s.sealed.iter().map(|set| format!("{set} is sealed")));
         if s.seismic_kh != 0.0 || s.seismic_kv != 0.0 {
             notes.push(format!("kh = {}, kv = {}", number(s.seismic_kh), number(s.seismic_kv)));
         }
@@ -270,6 +281,20 @@ fn solution(out: &mut String, model: &Model, result: &SolveResult) {
         "Weight and reaction differ by", "Yielding points"];
     table(out, "Convergence and balance", &head, &rows);
     out.push_str("<p class=\"note\">Reactions also carry loads, uplift, and seismic forces, so weight and reaction only agree in stages without them. Forces are per radian in axisymmetry.</p>\n");
+
+    for s in result.stages.iter().filter(|s| !s.time_steps.is_empty()) {
+        type Value = fn(&TimePoint) -> f64;
+        let charts: [(&str, &str, Value); 2] = [
+            ("largest displacement", "|u| [mm]", |t| 1000.0 * t.max_disp),
+            ("largest excess pore pressure", "p [kPa]", |t| t.max_excess),
+        ];
+        for (name, unit, value) in charts {
+            let points = s.time_steps.iter().map(|t| [t.time / 86_400.0, value(t)]).collect();
+            let series = Series { name: name.into(), color: BLUE, points, dots: false };
+            let title = format!("{}: {name}", s.name);
+            figure(out, &chart_svg(&title, "Time in the stage [days]", unit, &[series]), &title);
+        }
+    }
 
     let mut rows = Vec::new();
     for (i, s) in result.stages.iter().enumerate() {

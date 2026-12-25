@@ -176,6 +176,7 @@ fn test_timoshenko_beam_cantilever_deflection() {
         shotcrete_ei: 0.0,
         initial_capacity_percent: 100.0,
         section: None,
+        permeable: false,
     };
     let l = 4.0;
     let p_load = -10.0;
@@ -775,6 +776,7 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
             section: None,
+            permeable: false,
         },
     );
     let mut interfaces = BTreeMap::new();
@@ -900,6 +902,7 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
             sig_t: 0.0,
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
+            impermeable: false,
         },
     );
 

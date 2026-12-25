@@ -46,6 +46,8 @@ pub fn without_arrays(result: &SolveResult) -> SolveResult {
         active_structures: s.active_structures.clone(),
         steps: s.steps,
         iterations: s.iterations,
+        time: s.time,
+        time_steps: s.time_steps.clone(),
     };
     SolveResult { stages: result.stages.iter().map(stage).collect() }
 }

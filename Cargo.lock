@@ -4122,6 +4122,7 @@ dependencies = [
  "faer",
  "rayon",
  "serde",
+ "serde_json",
  "tensolyth-cad",
  "tensolyth-core",
  "tensolyth-examples",

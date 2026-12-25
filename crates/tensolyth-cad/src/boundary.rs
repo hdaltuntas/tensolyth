@@ -321,6 +321,8 @@ fn referenced_sets(model: &Model) -> HashSet<&str> {
             StageLoad::Edge(e) => Some(e.edge_set.as_str()),
             StageLoad::Point(_) => None,
         }));
+        out.extend(stage.drains.iter().map(|d| d.node_set.as_str()));
+        out.extend(stage.sealed.iter().map(String::as_str));
         of_water(&stage.water, &mut out);
     }
     out

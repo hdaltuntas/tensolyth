@@ -6,8 +6,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (25 Aralık 2026)
 
-- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2'nin tamamı (P2.1–P2.5). **Sıradaki iş: P3.1** (2B kuple Biot konsolidasyon ve zamana bağlı sızma).
-- **Doğrulama:** `cargo check` uyarısız, 186 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2'nin tamamı (P2.1–P2.5), P3.1. **Sıradaki iş: P3.2** (ileri zemin, kaya ve eklem bünye modelleri, eklem ağları).
+- **Doğrulama:** `cargo check` uyarısız, 200 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -23,6 +23,9 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Yeni `.tlproj` dosyalarının (sürüm 2) sonuçlarını eski TensoLyth sürümleri okuyamaz; eski dosyalar yeni sürümde açılır.
 - SVG ve DXF şekilleri deforme olmamış geometriyi gösterir; deforme görünüm yalnızca PNG'de vardır.
 - Akış okları ve debi yalnızca sızma koşullarıyla çözülen aşamalarda vardır.
+- Süreli aşamalarda yükler süre boyunca eşit artar; ani yük için önüne süresiz bir aşama koyun. Arayüzlerin kendi aşırı boşluk suyu basıncı yoktur, normal gerilmelerinin içindedir.
+- Zamana bağlı sızmada su yükleri deformasyondan etkilenmez; deformasyon da aşama sonundaki su yüklerini görür. Drenajlı malzemelerle kullanın: drenajsız malzemede aşırı basınç gecikmeyi zaten içerdiğinden gecikme iki kez sayılır; orada kararlı sızma seçin.
+- `T3` ağları drenajsız aşamalarda `mixed_undrained` açılmadan olması gerekenin çok altında oturma verir. Ayar kapalı gelir.
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
@@ -68,7 +71,7 @@ Her özellik veya hata düzeltmesinden sonra aşağıdaki üç kontrol **sıfır
 # 1. Tüm hedeflerde hızlı tip ve uyarı kontrolü
 cargo check --workspace --all-targets
 
-# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~40 sn sürer)
+# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~2 dk sürer)
 cargo test --workspace --release
 
 # 3. Geoteknik benchmark doğrulaması (8 örnek model)
@@ -101,6 +104,8 @@ cargo run --release --bin tensolyth
    - `NaN` taşıyabilen sonuç alanları JSON'dan `nan_json` ile okunmalıdır; `serde_json` `NaN`'ı `null` yazar ve geri okumaz.
    - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`).
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
+   - Süreli aşamada (`Stage::time`) aşırı boşluk suyu basıncı köşe düğümlerinde bilinmeyendir (`coupled.rs`) ve serbestlik dereceleri deplasmanlardan sonra gelir. Gauss noktalarındaki `excess_pore` bu alandan yazılır; iki yol aynı anda çalışmamalıdır.
+   - Göçen zemin çok küçük zaman adımlarıyla ilerlemeyi sürdürebilir; `MOST_PARTS` sınırı bunu göçme sayar.
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**
    - `rayon` ile paralel hesaplanan eleman kuvvetleri ve rijitlik matrisleri global vektör/`SparseBuilder` içine **deterministik eleman sırasıyla** indirgenmelidir.
    - Aynı aşama ve `DofMap` içindeki Newton iterasyonlarında `SymbolicCache` (`SymbolicLu<usize>`) yeniden kullanılmalı ve Ruiz iki taraflı matris ölçeklemesi korunmalıdır.
@@ -261,12 +266,12 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
 ## 7. Yapılacaklar — Faz P3: İleri Geomekanik, 2B Kuple Biot Konsolidasyon, Ağlama ve Test/CI
 
 ### P3.1 Gerçek 2B Kuple Biot Konsolidasyon (`u-p`) ve Zamana Bağlı (Transient) Sızma
-*Hedef dosyalar:* `crates/tensolyth-fem/src/consolidation.rs`, `crates/tensolyth-fem/src/seepage.rs`, `crates/tensolyth-fem/src/elements.rs`
+*Dosyalar:* `crates/tensolyth-fem/src/coupled.rs`, `seepage.rs`, `pore.rs`, `nonlinear.rs`, `static_solver.rs`; `crates/tensolyth-model/src/stages.rs` (`StageTime`), `materials.rs` (`Suction`); testler `crates/tensolyth-fem/tests/time_dependent.rs`
 
-- [ ] **2B Kuple Hidromekanik Biot Konsolidasyon Çözücüsü:**
+- [x] **2B Kuple Hidromekanik Biot Konsolidasyon Çözücüsü:**
   - Bağımsız 1B analitik Terzaghi hesaplayıcısının ötesine geçerek, aşamalara gerçek zaman süresi ($\Delta t$) ekle ve LBB kararlı karma deplasman–boşluk suyu basıncı elemanlarıyla (`T6P3` ve `Q8P4`) monolitik veya kararlı kademeli 2B Biot konsolidasyon denklemlerini çöz.
   - Drenajsız sıkışmazlık (`Undrained` $\nu \to 0.5$) altında `T3` için F-bar / düğüm bazlı karma hacimsel stabilizasyon ve `Q8` için azaltılmış $2 \times 2$ integrasyon seçeneği ekle.
-- [ ] **Zamana Bağlı (Transient) ve Anizotropik Doymamış Sızma:**
+- [x] **Zamana Bağlı (Transient) ve Anizotropik Doymamış Sızma:**
   - Özgül depolama ($S_s$) ve van Genuchten su tutma eğrisi türevi $C(\psi) = \partial\theta/\partial\psi$ ile zamana bağlı sızma (ani rezervuar su çekilmesi / rapid drawdown) çözücüsü ekle.
   - Eğik anizotropik permeabilite tensörü ($K_1, K_2, \theta$), doymamış matrik emme kayma dayanımı katkısı ($\phi^b$ veya Bishop $\chi$), kaplama/arayüzler için geçirgen/geçirimsiz (`impermeable liner`) bayrağı ve dren (`Drain`) sınır şartlarını ekle.
 

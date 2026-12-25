@@ -10,16 +10,17 @@
 //!   liner self-weight, and `UndrainedC` total-stress compatibility.
 
 use crate::assembly::DofMap;
+use crate::coupled::{corner_nodes, Coupling, Stiffness};
 use crate::elements::BlockGeometry;
 use crate::linsolve::SparseBuilder;
 use crate::loads::{add_body_forces, add_stage_loads, build_edge_interior_map};
 use crate::materials::{build_material, ConstitutiveModel};
-use crate::nonlinear::{solve_nonlinear, EvalResult, SolveProgress};
+use crate::nonlinear::{solve_nonlinear, EvalResult, SolveProgress, TimeSteps};
 use crate::pore::{
     add_biot_pore_force, add_submerged_boundary_pressure, compute_nodal_pore,
-    evaluate_water_staged,
+    evaluate_water_staged, free_surface_nodes,
 };
-use crate::seepage::SeepageResult;
+use crate::seepage::{SeepageResult, SeepageStage, Transient, WaterNodes};
 use crate::structural::{
     add_liner_body_forces, assemble_bars, assemble_beams, assemble_bonded_bars, assemble_interface,
     assemble_unbonded_tendons, BeamEndForces, InterfacePointResult,
@@ -30,7 +31,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use tensolyth_core::{Drainage, ElemType, PlasticFlag, Result, Strain4, Stress4};
-use tensolyth_model::{InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, Stage, WaterCondition};
+use tensolyth_model::{
+    InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, NonlinearMethod, Stage, WaterCondition,
+};
 
 /// Result of a single solved stage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +88,23 @@ pub struct StageResult {
     pub active_structures: BTreeSet<String>,
     pub steps: usize,
     pub iterations: usize,
+    /// Time from the start of the first stage to the end of this one [s].
+    #[serde(default)]
+    pub time: f64,
+    /// Course of the stage, if excess pore pressures dissipated over time.
+    #[serde(default)]
+    pub time_steps: Vec<TimePoint>,
+}
+
+/// State at the end of a time step.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TimePoint {
+    /// Since the start of the stage [s].
+    pub time: f64,
+    /// Largest displacement [m].
+    pub max_disp: f64,
+    /// Largest excess pore pressure in size [kPa].
+    pub max_excess: f64,
 }
 
 /// Complete multi-stage solve result.
@@ -147,6 +167,10 @@ pub(crate) struct SolverState {
     pub iface_exposed: BTreeMap<String, Vec<[f64; 2]>>,
     /// Interface elements that transmitted traction in the previous stage.
     pub iface_live: BTreeMap<String, Vec<bool>>,
+    /// Excess pore pressures at the nodes if the last stage had them as unknowns [kPa].
+    pub nodal_excess: Option<Vec<f64>>,
+    /// Time at the end of the last stage [s].
+    pub time: f64,
     pub prev_active_regions: BTreeSet<i32>,
     pub prev_region_mat: BTreeMap<i32, String>,
 }
@@ -284,6 +308,8 @@ where
         iface_plastic: BTreeMap::new(),
         iface_exposed: BTreeMap::new(),
         iface_live: BTreeMap::new(),
+        nodal_excess: None,
+        time: 0.0,
         prev_active_regions: BTreeSet::new(),
         prev_region_mat: BTreeMap::new(),
     };
@@ -304,6 +330,8 @@ where
         .map(|&r| (r, &model.materials[&model.region_material[&r]]))
         .collect();
 
+    let init_tight = model.watertight(&init_structs);
+    let init_seepage = SeepageStage { tight: Some(&init_tight), ..Default::default() };
     let (init_pore, init_seep) = if let Some(ref mut cache) = cached_seepage {
         if let Some(entry) = cache.get(&0) {
             entry.clone()
@@ -316,6 +344,7 @@ where
                 &init_structs,
                 &init_mats,
                 &model.initial.water,
+                init_seepage,
             )?;
             cache.insert(0, v.clone());
             v
@@ -329,6 +358,7 @@ where
             &init_structs,
             &init_mats,
             &model.initial.water,
+            init_seepage,
         )?
     };
     seep_out.insert(0, (init_pore.clone(), init_seep.clone()));
@@ -430,6 +460,29 @@ where
             .collect();
 
         let cache_key = si + 1;
+        let tight = model.watertight(&stage.active_structures);
+        let over_time = stage.time.as_ref().filter(|t| t.transient_seepage);
+        let schedule = over_time.map(|t| t.schedule()).unwrap_or_default();
+        let before: Vec<f64> = match (over_time, &seep_out[&si].1) {
+            (None, _) => Vec::new(),
+            (_, Some(steady)) => steady.head.clone(),
+            _ => {
+                let water = match si {
+                    0 => &model.initial.water,
+                    _ => &model.stages[si - 1].water,
+                };
+                mesh.coords.iter().map(|c| water.head_at(c[0])).collect()
+            }
+        };
+        let seepage = SeepageStage {
+            drains: &stage.drains,
+            tight: Some(&tight),
+            transient: over_time.map(|t| Transient {
+                start: &before,
+                duration: t.duration,
+                schedule: &schedule,
+            }),
+        };
         let (gp_pore, seep_res) = if let Some(ref mut cache) = cached_seepage {
             if let Some(entry) = cache.get(&cache_key) {
                 entry.clone()
@@ -442,6 +495,7 @@ where
                     &stage.active_structures,
                     &region_mats,
                     &stage.water,
+                    seepage,
                 )?;
                 cache.insert(cache_key, v.clone());
                 v
@@ -455,6 +509,7 @@ where
                 &stage.active_structures,
                 &region_mats,
                 &stage.water,
+                seepage,
             )?
         };
         seep_out.insert(cache_key, (gp_pore.clone(), seep_res.clone()));
@@ -717,6 +772,8 @@ struct ContinuumElemOut {
 #[derive(Clone)]
 struct SubstepState {
     u_base: Vec<f64>,
+    /// Load factor, which is also the share of the time that has passed.
+    lam: f64,
     sig: Vec<Vec<Stress4>>,
     q: Vec<Vec<Vec<f64>>>,
     flag: Vec<Vec<PlasticFlag>>,
@@ -921,8 +978,72 @@ where
         }
     }
 
+    // Pore pressures as unknowns: over time, or for stages without it if the settings say so.
+    let undrained = |reg: &i32| {
+        matches!(region_specs[reg].drainage, Drainage::UndrainedA | Drainage::UndrainedB)
+    };
+    let mixed = stage.time.is_some() || model.settings.mixed_undrained;
+    let coupling = if mixed && !stage.drained && active_regions.iter().any(undrained) {
+        let of_region = |bi: usize| mesh.blocks[bi].region.filter(|r| active_regions.contains(r));
+        let blocks: Vec<(usize, &MaterialSpec)> = mesh
+            .continuum_blocks()
+            .filter_map(|(bi, _)| Some((bi, region_specs[&of_region(bi).filter(undrained)?])))
+            .collect();
+        let tight = model.watertight(&active_structures);
+        let wet = blocks.iter().flat_map(|&(bi, _)| corner_nodes(&mesh.blocks[bi]));
+        let nodes = WaterNodes::new(mesh, wet, &active_structures, &tight);
+        let mut open = BTreeSet::new();
+        if stage.time.is_some() {
+            let set = |name: &String| mesh.node_sets.get(name).into_iter().flatten().copied();
+            open = free_surface_nodes(
+                mesh, &dm, &active_regions, &active_structures, &tight, &model.fixities,
+            );
+            for n in stage.sealed.iter().flat_map(set) {
+                open.remove(&n);
+            }
+            open.extend(stage.drains.iter().flat_map(|d| set(&d.node_set)));
+            if let WaterCondition::Seepage { head_bcs, seepage_faces, .. } = &stage.water {
+                open.extend(head_bcs.iter().flat_map(|h| set(&h.node_set)));
+                open.extend(seepage_faces.iter().flat_map(set));
+            }
+            // Drained ground takes up the water of the ground next to it.
+            for (bi, b) in mesh.continuum_blocks() {
+                let drains = |r: &i32| region_specs[r].drainage == Drainage::Drained;
+                if of_region(bi).is_some_and(|r| drains(&r)) {
+                    open.extend(&b.conn);
+                }
+            }
+        }
+        let stiffness = |bi: usize, e: usize| {
+            let first = e * geoms[bi].as_ref().map_or(1, |g| g.ngp);
+            let (sig, q) = (&state.sig[bi][first], &state.q[bi][first]);
+            let cmod = block_materials[&bi].of(e);
+            let spec = region_specs[&mesh.blocks[bi].region.unwrap_or_default()];
+            Stiffness {
+                water: spec.kw_n.unwrap_or(100.0 * cmod.bulk_modulus(sig, q)),
+                shear: cmod.elastic_tangent(sig, q)[3][3],
+            }
+        };
+        Some(Coupling::new(
+            mesh,
+            geoms,
+            dm.ndof,
+            &dm.u_dof,
+            blocks,
+            nodes,
+            stiffness,
+            &state.excess_pore,
+            state.nodal_excess.as_deref(),
+            &open,
+        )?)
+    } else {
+        None
+    };
+    let duration = stage.time.as_ref().map_or(0.0, |t| t.duration);
+    let ndof = dm.ndof + coupling.as_ref().map_or(0, Coupling::count);
+
     // Assemble external force vector f_target for this stage.
-    let mut f_target = vec![0.0; dm.ndof];
+    let mut f_target = vec![0.0; ndof];
     let interior_map = build_edge_interior_map(mesh, &active_regions);
     if use_gravity {
         add_body_forces(
@@ -978,10 +1099,15 @@ where
         );
     }
 
-    let u_start = dm.gather_u(&state.u, &state.rz, &state.slip);
+    let mut u_start = dm.gather_u(&state.u, &state.rz, &state.slip);
+    if let Some(c) = &coupling {
+        u_start.extend(c.initial());
+        c.write_points(mesh, geoms, &u_start, &mut state.excess_pore);
+    }
 
     let sub_cell = RefCell::new(SubstepState {
         u_base: u_start.clone(),
+        lam: 0.0,
         sig: state.sig.clone(),
         q: state.q.clone(),
         flag: state.flag.clone(),
@@ -992,13 +1118,14 @@ where
     });
 
     let eval_from_sub = |u_vec: &[f64],
+                         lam: f64,
                          want_k: bool,
                          want_commit: bool,
                          sub: &SubstepState|
      -> Result<(EvalResult, Option<SubstepCommitOut>)> {
-        let mut f_int = vec![0.0; dm.ndof];
+        let mut f_int = vec![0.0; ndof];
         let mut kb = if want_k {
-            Some(SparseBuilder::new(dm.ndof))
+            Some(SparseBuilder::new(ndof))
         } else {
             None
         };
@@ -1036,6 +1163,7 @@ where
             let materials = &block_materials[&bi];
             let spec = region_specs[&reg];
             let undrained_ab = !stage.drained
+                && coupling.is_none()
                 && matches!(spec.drainage, Drainage::UndrainedA | Drainage::UndrainedB);
             let ndof_e = 2 * geom.nen;
             let st_sig_b = &sub.sig[bi];
@@ -1196,6 +1324,14 @@ where
                         np[bi][idx] = p_v;
                     }
                 }
+            }
+        }
+
+        if let Some(c) = &coupling {
+            let dt = (lam - sub.lam) * duration;
+            c.assemble(u_vec, &du_vec, dt, &mut f_int, kb.as_mut());
+            if let Some(points) = &mut next_pe {
+                c.write_points(mesh, geoms, u_vec, points);
             }
         }
 
@@ -1402,7 +1538,7 @@ where
     };
 
     // Baseline internal force at u_start (before this stage's loading/excavation).
-    let (ev0, init_out) = eval_from_sub(&u_start, false, true, &sub_cell.borrow())?;
+    let (ev0, init_out) = eval_from_sub(&u_start, 0.0, false, true, &sub_cell.borrow())?;
     let f_base = ev0.f_int;
     let init_commit = init_out.unwrap();
     let mut stage_beams = init_commit.beams;
@@ -1410,8 +1546,8 @@ where
     let mut stage_ifaces = init_commit.ifaces;
 
     // Apply load_split: target force is f_base + load_split * (f_target - f_base).
-    let mut f_stage_target = vec![0.0; dm.ndof];
-    for d in 0..dm.ndof {
+    let mut f_stage_target = vec![0.0; ndof];
+    for d in 0..ndof {
         f_stage_target[d] = f_base[d] + stage.load_split * (f_target[d] - f_base[d]);
     }
 
@@ -1450,32 +1586,55 @@ where
             }
         }
     }
+    if let Some(c) = &coupling {
+        fixed_map.extend(c.prescribed());
+    }
     let fixed_dofs: Vec<(usize, f64)> = fixed_map.into_iter().collect();
 
+    let time_steps = coupling.as_ref().zip(stage.time.as_ref());
+    let time_steps = time_steps.map(|(_, t)| TimeSteps { ends: t.schedule(), sudden_from: dm.ndof });
+    let mut settings = model.settings.clone();
+    if coupling.is_some() {
+        // The matrix changes with the time step, so it cannot be kept.
+        settings.method = NonlinearMethod::NewtonRaphson;
+    }
+    let mut course = Vec::new();
+
     let (u_final, react_g, stats) = solve_nonlinear(
-        dm.ndof,
+        ndof,
         &u_start,
         &f_base,
         &f_stage_target,
         &fixed_dofs,
-        &model.settings,
+        &settings,
         is_linear,
         cancel,
-        |u_try, want_k| {
+        time_steps.as_ref(),
+        |u_try, lam, want_k| {
             let sub = sub_cell.borrow();
-            let (ev, _) = eval_from_sub(u_try, want_k, false, &sub)?;
+            let (ev, _) = eval_from_sub(u_try, lam, want_k, false, &sub)?;
             Ok(ev)
         },
-        |u_conv| {
+        |u_conv, lam| {
             let out = {
                 let sub = sub_cell.borrow();
-                let (_, Some(c_out)) = eval_from_sub(u_conv, false, true, &sub)? else {
+                let (_, Some(c_out)) = eval_from_sub(u_conv, lam, false, true, &sub)? else {
                     unreachable!()
                 };
                 c_out
             };
             let mut sub = sub_cell.borrow_mut();
+            if let Some(c) = coupling.as_ref().filter(|_| duration > 0.0) {
+                let moved = dm.u_dof.iter().filter(|d| d[0] != usize::MAX);
+                let moved = moved.map(|d| u_conv[d[0]].hypot(u_conv[d[1]]));
+                course.push(TimePoint {
+                    time: lam * duration,
+                    max_disp: moved.fold(0.0, f64::max),
+                    max_excess: c.largest(u_conv),
+                });
+            }
             sub.u_base = u_conv.to_vec();
+            sub.lam = lam;
             sub.sig = out.sig;
             sub.q = out.q;
             sub.flag = out.flag;
@@ -1518,6 +1677,8 @@ where
     state.q = final_sub.q;
     state.flag = final_sub.flag;
     state.excess_pore = final_sub.pe;
+    state.nodal_excess = coupling.as_ref().map(|c| c.nodal(mesh, &u_final));
+    state.time += duration;
     state.bar_n = final_sub.bar_n;
     state.bond_q = final_sub.bond_q;
     state.iface_plastic = final_sub.iface_plastic;
@@ -1615,6 +1776,8 @@ where
         active_structures,
         steps: stats.steps,
         iterations: stats.total_iters,
+        time: state.time,
+        time_steps: course,
     })
 }
 

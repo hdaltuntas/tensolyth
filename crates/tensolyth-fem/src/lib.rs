@@ -2,6 +2,7 @@
 
 pub mod assembly;
 pub mod consolidation;
+mod coupled;
 pub mod elements;
 pub mod linsolve;
 pub mod loads;

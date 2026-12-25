@@ -65,7 +65,9 @@ fn velocity(model: &Model, head: &[f64], el: &Seeping, (xi, eta): (f64, f64)) ->
     ];
     let [alpha, shape, least] = el.material.vg;
     let kr = van_genuchten_kr(h - y, alpha, shape, least);
-    [0, 1].map(|k| -kr * el.material.k_sat[k] * gradient[k])
+    let [kxx, kxy, kyy] = el.material.permeability();
+    let [gx, gy] = gradient;
+    [-kr * (kxx * gx + kxy * gy), -kr * (kxy * gx + kyy * gy)]
 }
 
 fn corner_count(etype: ElemType) -> usize {

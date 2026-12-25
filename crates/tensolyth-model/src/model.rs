@@ -5,7 +5,7 @@ use crate::materials::{BoltSpec, InterfaceLaw, InterfaceSpec, LinerSpec, Materia
 use crate::mesh::Mesh;
 use crate::stages::{InitialStress, InitialStressMode, NonlinearMethod, SolverSettings, Stage};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::{Analysis, Drainage, ElemType, Result, TensoLythError};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +40,16 @@ impl Model {
         let own = if earlier { 100.0 } else { liner.initial_capacity_percent };
         let set = self.stages.get(stage).and_then(|s| s.liner_capacity.get(tag));
         set.copied().unwrap_or(own)
+    }
+
+    /// Tags among the active structures that hold water back: liners and walls unless they are
+    /// permeable, and impermeable joints.
+    pub fn watertight(&self, active: &BTreeSet<String>) -> BTreeSet<String> {
+        let holds = |tag: &&String| {
+            self.liners.get(*tag).is_some_and(|l| !l.permeable)
+                || self.interfaces.get(*tag).is_some_and(|i| i.impermeable)
+        };
+        active.iter().filter(holds).cloned().collect()
     }
 
     /// Material of a region in a stage, including the override of the stage.
@@ -148,6 +158,27 @@ impl Model {
             Ok(())
         };
         check_water_sets(&self.initial.water, "initial")?;
+        let mut water_before = &self.initial.water;
+        for stage in &self.stages {
+            let transient = stage.time.as_ref().is_some_and(|t| t.transient_seepage);
+            if transient && matches!(water_before, WaterCondition::None) {
+                return Err(TensoLythError::Model(format!(
+                    "stage '{}': transient seepage starts from the heads before it, but there is no \
+                     water in the stage before",
+                    stage.name
+                )));
+            }
+            water_before = &stage.water;
+            let drains = stage.drains.iter().map(|d| &d.node_set);
+            if let Some(set) =
+                drains.chain(&stage.sealed).find(|s| !self.mesh.node_sets.contains_key(*s))
+            {
+                return Err(TensoLythError::Model(format!(
+                    "stage '{}': unknown node_set '{set}' for a drain or sealed surface",
+                    stage.name
+                )));
+            }
+        }
 
         // Check fixities and displacements reference existing node sets.
         for fx in &self.fixities {

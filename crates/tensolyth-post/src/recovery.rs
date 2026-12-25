@@ -165,6 +165,8 @@ pub fn spr_total_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
 fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> Vec<Stress4> {
     let nn = mesh.nn();
     let geoms_def = build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::Default);
+    // Q8 has 9 points in the other orders, so its 4 of the reduced one tell it apart.
+    let mut geoms_reduced: Option<Vec<Option<tensolyth_fem::BlockGeometry>>> = None;
     let mut geoms_high: Option<Vec<Option<tensolyth_fem::BlockGeometry>>> = None;
 
     // Group active continuum blocks by region so cross-region jumps are preserved.
@@ -198,6 +200,11 @@ fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> 
             // Automatically select Default vs High quadrature geometry matching `stage.stress[bi]`!
             let geom_opt = if geoms_def[bi].as_ref().is_some_and(|g| g.ngp == actual_ngp) {
                 geoms_def[bi].as_ref()
+            } else if b.etype == ElemType::Q8 {
+                let gr = geoms_reduced.get_or_insert_with(|| {
+                    build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::Reduced)
+                });
+                gr[bi].as_ref().filter(|g| g.ngp == actual_ngp)
             } else {
                 let gh = geoms_high.get_or_insert_with(|| {
                     build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::High)

@@ -8,7 +8,7 @@ use tensolyth_fem::materials::hoek_brown::hb_parameters;
 use tensolyth_model::{
     hoek_diederichs_ratio, BoltSpec, ConstitutiveParams, Displacement, DpMatch, EdgeLoad, Fixity,
     FluxBC, GaussOrder, HeadBC, InitialStressMode, InterfaceSpec, LinerSpec, MaterialSpec, Model,
-    NonlinearMethod, Stage, StageLoad, WaterCondition,
+    NonlinearMethod, Stage, StageLoad, StageTime, Suction, WaterCondition,
 };
 
 pub struct EditorWindows {
@@ -34,6 +34,7 @@ pub struct EditorWindows {
     pub new_flux_edge: String,
     pub new_flux_q: f64,
     pub new_sf_set: String,
+    pub new_drain_set: String,
     pub new_disp_set: String,
     pub new_disp_ux: String,
     pub new_disp_uy: String,
@@ -75,6 +76,7 @@ impl Default for EditorWindows {
             new_flux_edge: "top".into(),
             new_flux_q: 0.0,
             new_sf_set: "right".into(),
+            new_drain_set: "bottom".into(),
             new_disp_set: "top".into(),
             new_disp_ux: String::new(),
             new_disp_uy: "-0.01".into(),
@@ -380,6 +382,21 @@ pub fn show_material_editor(
                 .response
                 .on_hover_text("van Genuchten-Mualem parameters");
                 ui.horizontal(|ui| {
+                    ui.label("Water storage:");
+                    for (v, name, speed, range) in [
+                        (&mut mat.k_angle, "kx tilt [deg]: ", 1.0, -90.0..=90.0),
+                        (&mut mat.storage, "Ss [1/m]: ", 1e-5, 0.0..=1.0),
+                        (&mut mat.porosity, "porosity: ", 0.01, 0.01..=0.95),
+                        (&mut mat.residual_saturation, "residual: ", 0.01, 0.0..=0.95),
+                    ] {
+                        let drag = egui::DragValue::new(v).prefix(name).speed(speed).range(range);
+                        modified |= ui.add(drag.max_decimals(7)).changed();
+                    }
+                })
+                .response
+                .on_hover_text("Tilt of the permeability axes, and what transient seepage stores");
+                modified |= show_suction(ui, mat);
+                ui.horizontal(|ui| {
                     let own = mat.default_k0();
                     let label = "K0 (used by the K0 initial stresses)";
                     modified |= optional_value(ui, label, &mut mat.k0, own, 0.01, 0.05..=5.0);
@@ -603,7 +620,11 @@ pub fn show_stage_manager(
                 });
                 ui.horizontal(|ui| {
                     modified |= ui.checkbox(&mut st.reset_displacements, "Reset disp").changed();
-                    modified |= ui.checkbox(&mut st.drained, "Drained (consolidate)").changed();
+                    if ui.checkbox(&mut st.drained, "Drained (consolidate)").changed() {
+                        // Either everything dissipates at once, or it takes its time.
+                        st.time = None;
+                        modified = true;
+                    }
                     modified |= ui
                         .add(
                             egui::DragValue::new(&mut st.seismic_kh)
@@ -777,6 +798,7 @@ pub fn show_stage_manager(
                     }
                 });
                 modified |= show_seepage_conditions(ui, &mut st.water);
+                modified |= show_time(ui, st, &node_sets, &mut ed.new_drain_set);
 
                 // Per-stage Material Overrides.
                 ui.separator();
@@ -901,6 +923,121 @@ pub fn show_stage_manager(
         });
     ed.show_stages = open;
     modified
+}
+
+/// How suction strengthens a material. Returns `true` if changed.
+fn show_suction(ui: &mut egui::Ui, mat: &mut MaterialSpec) -> bool {
+    let mut changed = false;
+    let frictional = mat.friction_angle().is_some_and(|phi| phi > 0.0);
+    if !frictional && matches!(mat.suction, Suction::Angle { .. }) {
+        mat.suction = Suction::Ignored;
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Suction strength:");
+        let limit = match mat.suction {
+            Suction::Ignored => 100.0,
+            Suction::Saturation { limit } | Suction::Angle { limit, .. } => limit,
+        };
+        let phi_b = 0.5 * mat.friction_angle().unwrap_or(0.0);
+        let mut kinds = vec![
+            (Suction::Ignored, "None"),
+            (Suction::Saturation { limit }, "Bishop (saturation)"),
+        ];
+        if frictional {
+            kinds.push((Suction::Angle { phi_b, limit }, "phi_b"));
+        }
+        for (kind, name) in kinds {
+            let on = std::mem::discriminant(&kind) == std::mem::discriminant(&mat.suction);
+            if ui.selectable_label(on, name).clicked() && !on {
+                mat.suction = kind;
+                changed = true;
+            }
+        }
+        if let Suction::Angle { phi_b, .. } = &mut mat.suction {
+            let drag = egui::DragValue::new(phi_b).prefix("phi_b [deg]: ").speed(0.5);
+            changed |= ui.add(drag.range(0.0..=60.0)).changed();
+        }
+        if let Suction::Saturation { limit } | Suction::Angle { limit, .. } = &mut mat.suction {
+            let drag = egui::DragValue::new(limit).prefix("at most [kPa]: ");
+            changed |= ui.add(drag.range(0.0..=1e4)).changed();
+        }
+    });
+    changed
+}
+
+/// Duration, drains, and sealed surfaces of a stage. Returns `true` if changed.
+fn show_time(ui: &mut egui::Ui, st: &mut Stage, sets: &[String], picked: &mut String) -> bool {
+    const DAY: f64 = 86_400.0;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let mut lasts = st.time.is_some();
+        let hint = "Excess pore pressures of undrained materials dissipate by flow during the stage";
+        if ui.checkbox(&mut lasts, "Takes time").on_hover_text(hint).changed() {
+            st.time = lasts.then(|| StageTime::new(30.0 * DAY));
+            st.drained &= !lasts;
+            changed = true;
+        }
+        let Some(time) = &mut st.time else { return };
+        let mut days = time.duration / DAY;
+        let speed = 0.02 * days.max(0.01);
+        let drag = egui::DragValue::new(&mut days).suffix(" days").speed(speed);
+        if ui.add(drag.range(1e-6..=1e7).max_decimals(4)).changed() {
+            time.duration = days * DAY;
+            changed = true;
+        }
+        let drag = egui::DragValue::new(&mut time.steps).prefix("steps: ").range(1..=1000);
+        changed |= ui.add(drag).changed();
+        let seeps = matches!(st.water, WaterCondition::Seepage { .. });
+        if !seeps && time.transient_seepage {
+            time.transient_seepage = false;
+            changed = true;
+        }
+        let transient = egui::Checkbox::new(&mut time.transient_seepage, "Transient seepage");
+        let hint = "Heads start from the stage before instead of being steady at once. For drained \
+                    materials: in undrained ones it would count the delay twice";
+        changed |= ui.add_enabled(seeps, transient).on_hover_text(hint).changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Drains:");
+        egui::ComboBox::from_id_salt("drain_set").selected_text(picked.as_str()).show_ui(ui, |ui| {
+            for set in sets {
+                ui.selectable_value(picked, set.clone(), set);
+            }
+        });
+        let known = sets.contains(picked);
+        let hint = "The head does not rise above the given one here, and excess pressure leaves";
+        if ui.add_enabled(known, egui::Button::new("+ Drain")).on_hover_text(hint).clicked() {
+            st.drains.push(HeadBC { node_set: picked.clone(), head: 0.0 });
+            changed = true;
+        }
+        let hint = "Excess pressure does not leave through this free surface";
+        let button = ui.add_enabled(known, egui::Button::new("+ Sealed")).on_hover_text(hint);
+        if button.clicked() && !st.sealed.contains(picked) {
+            st.sealed.push(picked.clone());
+            changed = true;
+        }
+    });
+    st.drains.retain_mut(|d| {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} (drain)", d.node_set));
+            changed |= ui.add(egui::DragValue::new(&mut d.head).prefix("head: ").speed(0.1)).changed();
+            let gone = ui.small_button("x").clicked();
+            changed |= gone;
+            !gone
+        })
+        .inner
+    });
+    st.sealed.retain(|set| {
+        ui.horizontal(|ui| {
+            ui.label(format!("{set} (sealed)"));
+            let gone = ui.small_button("x").clicked();
+            changed |= gone;
+            !gone
+        })
+        .inner
+    });
+    changed
 }
 
 /// List the seepage conditions of a stage for editing and deleting. Returns `true` if changed.
@@ -1048,6 +1185,7 @@ pub fn show_structure_editor(
                         l.set_curing(cures);
                         modified = true;
                     }
+                    modified |= ui.checkbox(&mut l.permeable, "Lets water through").changed();
                     if cures {
                         let drag = egui::DragValue::new(&mut l.initial_capacity_percent)
                             .prefix("when installed [%]: ")
@@ -1072,6 +1210,7 @@ pub fn show_structure_editor(
                         shotcrete_ei: 0.0,
                         initial_capacity_percent: 100.0,
                         section: None,
+                        permeable: false,
                     },
                 );
                 modified = true;
@@ -1145,6 +1284,10 @@ pub fn show_structure_editor(
                 ui.horizontal(|ui| {
                     ui.label(format!("{tag} ({:?}):", iface.law));
                     modified |= ui
+                        .checkbox(&mut iface.impermeable, "Holds water back")
+                        .on_hover_text("Even without a wall along it")
+                        .changed();
+                    modified |= ui
                         .add(egui::DragValue::new(&mut iface.kn).prefix("kn: ").speed(1e4))
                         .changed();
                     if iface.law == tensolyth_model::InterfaceLaw::Goodman {
@@ -1215,9 +1358,17 @@ pub fn show_project_properties(
                     .selectable_value(&mut model.settings.gauss_order, GaussOrder::Default, "Default")
                     .changed();
                 modified |= ui
+                    .selectable_value(&mut model.settings.gauss_order, GaussOrder::Reduced, "Reduced")
+                    .on_hover_text("2 x 2 points in Q8, which then does not lock in undrained stages")
+                    .changed();
+                modified |= ui
                     .selectable_value(&mut model.settings.gauss_order, GaussOrder::High, "High")
                     .changed();
             });
+            modified |= ui
+                .checkbox(&mut model.settings.mixed_undrained, "Pore pressures as unknowns when undrained")
+                .on_hover_text("Needed for T3 meshes, which are far too stiff without it")
+                .changed();
             ui.separator();
             modified |= ui
                 .add(egui::DragValue::new(&mut model.settings.max_iter).prefix("max_iter: ").range(1..=200))

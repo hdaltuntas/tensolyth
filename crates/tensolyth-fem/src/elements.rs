@@ -37,7 +37,7 @@ pub fn gauss_1d(n: usize) -> Vec<(f64, f64)> {
 pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
     match etype {
         ElemType::T3 => match order {
-            GaussOrder::Default => vec![QuadPt {
+            GaussOrder::Reduced | GaussOrder::Default => vec![QuadPt {
                 xi: 1.0 / 3.0,
                 eta: 1.0 / 3.0,
                 w: 0.5,
@@ -54,7 +54,7 @@ pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
             }
         },
         ElemType::T6 => match order {
-            GaussOrder::Default => {
+            GaussOrder::Reduced | GaussOrder::Default => {
                 let a = 1.0 / 6.0;
                 let b = 2.0 / 3.0;
                 let w = 1.0 / 6.0;
@@ -84,7 +84,7 @@ pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
         },
         ElemType::Q4 => {
             let n = match order {
-                GaussOrder::Default => 2,
+                GaussOrder::Reduced | GaussOrder::Default => 2,
                 GaussOrder::High => 3,
             };
             let g = gauss_1d(n);
@@ -101,7 +101,7 @@ pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
             pts
         }
         ElemType::Q8 => {
-            let n = 3;
+            let n = if order == GaussOrder::Reduced { 2 } else { 3 };
             let g = gauss_1d(n);
             let mut pts = Vec::with_capacity(n * n);
             for &(xi, wx) in &g {

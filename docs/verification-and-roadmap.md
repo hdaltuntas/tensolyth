@@ -2,7 +2,7 @@
 
 ## 1. Built-In Verification & Regression Suite
 
-All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and crate unit-test modules, and execute in ~5 seconds under `--release`:
+All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and crate unit-test modules, and execute in about two minutes under `--release`:
 
 | Category | Verification Case | Reference / Target |
 |---|---|---|
@@ -15,6 +15,7 @@ All verification tests live in `crates/tensolyth-fem/tests/verification.rs` and 
 | **Interfaces & Contact** | Double-sided wall interface set preservation, welded buried sheet-pile toe topology, dilatant Goodman shear return & unloading history, and unilateral contact closing/opening | Positive-definite dilatant shear tangent, zero sub-toe continuum tearing, and contact resultant audit |
 | **Result Diagrams & Capacity** | Equilibrium of a tieback from head to toe, interface pressure integrated along a wall, discharge through straight and slanted lines (`T3`, `T6`, `Q4`, `Q8`, axisymmetric, around a cutoff wall), M-N / V-N envelopes, and force shares of ribs and curing shotcrete | Exact uniform flow, Dupuit $k (h_1^2 - h_2^2) / 2L$ within 15 %, and shares that add up to the section forces |
 | **Groundwater & Undrained** | Dupuit earth-dam steady seepage, active-set seepage face ($h \le y$), staged inactive-interface head continuity, active pit ponded water, `UndrainedA` consolidation, `UndrainedC` total-stress balance, and 1D Terzaghi $U(T_{90}) = 0.90$ | Exact boundary heads, $h \le y$ on exit face, and zero excess pore after drained consolidation |
+| **Consolidation & Transient Flow** (`tests/time_dependent.rs`) | Column drained at one or both ends (`T3`, `T6`, `Q4`, `Q8`), clay on sand, an excavation in clay, undrained strip load on irregular meshes, heads after a sudden change, a draining column, tilted permeability, drains, permeable walls, sealed joints, and suction in a vertical cut | Terzaghi settlement within 1.2 % and pressure within 1.5 % of the load, heads of the diffusion equation within 0.6 % of the drop, and long-term settlement and SRF equal to the drained analysis |
 | **Slope Stability & Persistence** | PLAXIS $\phi$-$c$ / Bishop slope SRF + gravity equilibrium budget + `.tlproj` full `ProjectBundle` (`Drawing` + `Model` + `SolveResult` + `SrfResult`) & VTU round-trip | Equilibrium imbalance `< 1e-3`, validated FoS bracket, and lossless CAD/model reload |
 | **Files & Exports** | Binary results, version 1, damaged, and newer `.tlproj` files, VTU/PVD contents, bolt table, SVG/DXF figures, HTML report, and excavation outlines | Results equal bit by bit, and clear errors for damaged or newer files |
 
@@ -37,6 +38,6 @@ With `P0` numerical, topological, solver (`faer` + `rayon`), and persistence def
 - **Queries, Exports & Reports (done):** Data tips, polyline and excavation queries, stage history, `.pvd` series with structural elements, binary results in `.tlproj`, PNG/SVG/DXF figures, and a full HTML report.
 
 ### Milestone P3 — Advanced Constitutive Laws, Coupled Biot Consolidation, & Meshing
-- **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage:** Time-dependent monolithic/staggered `T6P3` / `Q8P4` pore-pressure diffusion and rapid-drawdown transient groundwater flow.
+- **True 2D Coupled Biot Hydromechanical Consolidation (`u-p`) & Transient Seepage (done):** Monolithic `T6P3` / `Q8P4` and stabilized `T3` / `Q4` consolidation over the duration of a stage, transient unsaturated flow, tilted permeability, suction strength, drains, and permeable or sealed structures.
 - **Advanced Soil, Rock, & Joint Models:** Hardening Soil (`HS` / `HS-Small`), Soft Soil, Peak-to-Residual (strain-softening) Generalized Hoek-Brown & Mohr-Coulomb, Anisotropic / Jointed Rock (ubiquitous joints), Barton-Bandis rock joints, and stochastic Discrete Fracture Network (DFN) joint generators.
 - **Advanced Supports, Loads, & Quad/Mapped Meshing:** Elasto-plastic $M$-$N$ beam hinges, frictional bolts (Swellex/Split Set), tension-only geotextiles, mesh-independent crossing rock bolts, staged restraints & Winkler springs, trapezoidal/depth-varying loads, multi-material piezometric lines ($H_u, R_u$), inclined tectonic field stresses, quad-dominant (`Q4`/`Q8`) unstructured paving, and Laplacian/Winslow mesh smoothing.

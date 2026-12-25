@@ -7,7 +7,7 @@ TensoLyth supports 2D **Plane Strain** and **Axisymmetric** (`x = r`, `y = z`, i
 - **`T3`:** 3-node linear triangle (`1` GP default, `3` GPs under `GaussOrder::High`).
 - **`T6`:** 6-node quadratic triangle (`3` GPs default, `6` GPs under `GaussOrder::High`) — recommended default for plasticity and slope SRF.
 - **`Q4`:** 4-node bilinear quadrilateral with **Hughes B-bar** volumetric strain-projection (`2x2` default, `3x3` under `GaussOrder::High`) to prevent volumetric locking in undrained and low-dilation plastic flows.
-- **`Q8`:** 8-node serendipity quadratic quadrilateral (`3x3` Gauss quadrature).
+- **`Q8`:** 8-node serendipity quadratic quadrilateral (`3x3` Gauss quadrature, or `2x2` under `GaussOrder::Reduced`, which keeps it from locking in undrained stages).
 
 ## 2. Constitutive Models (`materials/*`)
 
@@ -23,15 +23,26 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
    - Borja & Lee (1990) implicit logarithmic pressure-dependent elasticity (`K(p) = ((1 + e0)/kappa) * (p + p_min)`) coupled with a local damped 3x3 Newton solver in `(p, pc, dlam)`.
    - Includes the exact Borja-Lee hypoelastic derivative `dg_tr / d(dv) = beta * g_tr` in both elastic and elasto-plastic consistent tangents and projects tensile shallow-crust states cleanly onto the zero-confinement origin (`PlasticFlag::Apex`).
 
-## 3. Drainage & Groundwater Coupling (`pore.rs`, `seepage.rs`)
+## 3. Drainage & Groundwater Coupling (`pore.rs`, `seepage.rs`, `coupled.rs`)
 
 - **Drainage Modes:**
   - `Drained`: Zero excess pore pressure; effective stress equals total stress plus steady pore pressure (`sig_tot = sig_eff - m * p`).
   - `UndrainedA` (Effective strength `c', phi'` + pore-water bulk stiffness `Kw / n`, defaulting to `100 * K_eff`) and `UndrainedB` (`phi = 0, c = su` + `Kw / n`): Accumulate incremental excess pore pressure `pe_new = pe_old - (Kw / n) * deps_v`, dissipated when a later stage sets `stage.drained = true`.
   - `UndrainedC`: Total-stress undrained analysis (`phi_u = 0, c = su, E_u, nu_u`); steady Biot pore forces are skipped automatically to prevent double counting.
-- **Steady Saturated-Unsaturated Seepage (`seepage.rs`):**
+- **Consolidation (`coupled.rs`, `Stage::time`):** In a stage with a duration, the excess pore pressures of `UndrainedA` and `UndrainedB` ground are unknowns next to the displacements, and both are solved together (Biot's `u-p` equations, backward Euler).
+  - The pressures live at the element corners (`T6P3`, `Q8P4`). `T3` and `Q4` get the pressure-projection term of Bochev and Dohrmann.
+  - Water leaves through free surfaces, into `Drained` ground, at drains, and where a head or seepage face is set. It does not leave where the model was cut out of the ground (edges fixed across their direction), along watertight liners, or through the node sets in `Stage::sealed`.
+  - Time steps grow in proportion to their number, since pressures change fastest at first. Loads of the stage grow evenly over its duration; put a sudden load in a stage without time before it.
+  - Ground that fails can keep moving in ever smaller steps. A time step cut into more than 100 parts stops the analysis with that message.
+  - `SolverSettings::mixed_undrained` uses the same unknowns in stages without time. In undrained stages, `T3` settles only a small part of the right amount without it.
+  - Interfaces have no excess pore pressure of their own; it is part of their normal stress.
+- **Saturated-Unsaturated Seepage (`seepage.rs`):**
   - Solves $\nabla \cdot (\mathbf{K}_{\text{sat}} k_r(\psi) \nabla h) = 0$ with van Genuchten-Mualem relative permeability $k_r(\psi)$, Picard relaxation, and active-set seepage-face boundary switching ($h = y$ under outflow, zero-flux when inflow would be required).
-  - `solve_seepage_staged` ties hydraulic head DOFs across interfaces except where an active wall or lining runs along them. Un-installed walls and rock joints therefore let water through.
+  - `solve_seepage_staged` ties hydraulic head DOFs across interfaces except where an active wall or lining runs along them. Un-installed walls and rock joints therefore let water through. `LinerSpec::permeable` opens a liner, and `InterfaceSpec::impermeable` closes a joint.
+  - `MaterialSpec::k_angle` tilts the axes of the permeability.
+  - `Stage::drains` limits the head at a node set. A drain only takes water; where the head is lower, it does nothing.
+  - **Transient (`StageTime::transient_seepage`):** Heads start from those of the stage before and change over the duration, with specific storage `storage`, and pores that empty along the van Genuchten curve (`porosity`, `residual_saturation`). The mixed form of Celia et al. (1990) loses no water in long steps. The heads do not depend on the deformation of the ground, and the deformation sees those at the end of the stage, reached evenly over its duration. Use it with `Drained` materials: in `UndrainedA` and `UndrainedB` ground the excess pressures already delay the change of the heads, so transient heads would delay it twice. Steady heads are right there. For a drawdown, make the slope a seepage face and also set the lowered head on it: nodes above that head act as seepage face.
+- **Suction (`MaterialSpec::suction`):** Ignored by default. `Saturation` counts the effective saturation times the suction as effective stress (Bishop), and `Angle` counts `tan(phi_b) / tan(phi)` of it. Both stop at a limit.
 - **Submerged Ponded Water Tractions (`pore.rs`):**
   - `add_submerged_boundary_pressure` dynamically detects active exposed continuum faces (`count == 1` among active regions, including newly excavated submerged pit/trench floors and walls) in both `PiezoLine` and `Seepage` (`HeadBC`) modes while skipping normal-restrained far-field truncation boundaries.
 

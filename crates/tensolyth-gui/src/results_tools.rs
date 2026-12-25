@@ -13,7 +13,7 @@ use crate::PostCache;
 use egui::Color32;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use tensolyth_core::{ElemType, Stress4};
-use tensolyth_fem::{SolveResult, StageResult};
+use tensolyth_fem::{SolveResult, StageResult, TimePoint};
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::Model;
 use tensolyth_post::{
@@ -557,7 +557,6 @@ pub fn show_contact_window(
     rw.show_contact = open;
 }
 
-/// Independent RS2-style Interpret playback & node query window (uses cached SPR stresses!).
 /// A value at the queried node from stage to stage, with the selected one marked.
 fn show_history(ui: &mut egui::Ui, label: &str, values: &[f64], selected: usize) {
     const LINE: Color32 = Color32::from_rgb(0x33, 0x8c, 0xed);
@@ -582,6 +581,26 @@ fn show_history(ui: &mut egui::Ui, label: &str, values: &[f64], selected: usize)
     ui.weak("Choose the value under Display Options. Displacements start again where a stage resets them.");
 }
 
+/// Displacement and excess pore pressure during a stage that takes time.
+fn show_course(ui: &mut egui::Ui, points: &[TimePoint]) {
+    const LINE: Color32 = Color32::from_rgb(0x33, 0x8c, 0xed);
+    ui.separator();
+    ui.strong("Course of the stage");
+    type Value = fn(&TimePoint) -> f64;
+    let charts: [(&str, Value); 2] = [
+        ("Largest |u| [mm]", |t| 1000.0 * t.max_disp),
+        ("Largest excess pore pressure [kPa]", |t| t.max_excess),
+    ];
+    for (label, value) in charts {
+        ui.label(label);
+        Plot::new(label).height(120.0).x_axis_label("Time in the stage [days]").show(ui, |plot| {
+            let line: PlotPoints = points.iter().map(|t| [t.time / 86_400.0, value(t)]).collect();
+            plot.line(Line::new(line).color(LINE).width(2.0_f32));
+        });
+    }
+}
+
+/// Independent RS2-style Interpret playback & node query window (uses cached SPR stresses!).
 pub fn show_interpret_window(
     ctx: &egui::Context,
     rw: &mut ResultsWindows,
@@ -631,6 +650,9 @@ pub fn show_interpret_window(
             if let Some(st) = r.stages.get(*selected_stage) {
                 ui.strong(format!("Stage {}: {}", *selected_stage + 1, st.name));
                 ui.label(format!("Steps: {}, Iterations: {}", st.steps, st.iterations));
+                if !st.time_steps.is_empty() {
+                    show_course(ui, &st.time_steps);
+                }
                 if let Some(nid) = rw.queried_node {
                     if nid < m.mesh.nn() {
                         let c = m.mesh.coords[nid];
