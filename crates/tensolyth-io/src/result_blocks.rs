@@ -59,7 +59,13 @@ struct Arrays {
 }
 
 impl Arrays {
-    fn header(&mut self, name: &str, size: u8, width: u8, lists: impl ExactSizeIterator<Item = usize>) {
+    fn header(
+        &mut self,
+        name: &str,
+        size: u8,
+        width: u8,
+        lists: impl ExactSizeIterator<Item = usize>,
+    ) {
         self.count += 1;
         self.bytes.push(name.len() as u8);
         self.bytes.extend(name.as_bytes());
@@ -153,7 +159,8 @@ impl Stored<'_> {
             return Err(broken("an array has another shape than expected"));
         }
         let count = self.bytes.len() / 8;
-        let number = |i: usize| f64::from_le_bytes(std::array::from_fn(|k| self.bytes[k * count + i]));
+        let number =
+            |i: usize| f64::from_le_bytes(std::array::from_fn(|k| self.bytes[k * count + i]));
         let mut at = 0;
         let list = |&n: &usize| {
             let list = (0..n).map(|e| std::array::from_fn(|c| number(at + e * N + c))).collect();
@@ -203,7 +210,9 @@ pub fn decode(bytes: &[u8], result: &mut SolveResult) -> Result<()> {
         return Err(broken("they do not start as they should"));
     }
     if r.u32()? as u32 > VERSION {
-        return Err(TensoLythError::Io("the results were saved by a newer version of TensoLyth".into()));
+        return Err(TensoLythError::Io(
+            "the results were saved by a newer version of TensoLyth".into(),
+        ));
     }
     if r.u32()? != result.stages.len() {
         return Err(broken("the number of stages differs"));
@@ -219,7 +228,9 @@ pub fn decode(bytes: &[u8], result: &mut SolveResult) -> Result<()> {
                 .as_chunks()
                 .0
                 .iter()
-                .map(|&b| usize::try_from(u64::from_le_bytes(b)).map_err(|_| broken("a list is too long")))
+                .map(|&b| {
+                    usize::try_from(u64::from_le_bytes(b)).map_err(|_| broken("a list is too long"))
+                })
                 .collect::<Result<_>>()?;
             let entries = lists.iter().try_fold(0_usize, |sum, &n| sum.checked_add(n));
             let total = entries.and_then(|n| n.checked_mul(size * width));

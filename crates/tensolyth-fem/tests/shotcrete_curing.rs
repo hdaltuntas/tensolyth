@@ -36,7 +36,8 @@ fn stiffness_given_for_a_stage_replaces_the_automatic_one() {
     let liner = model.liners.get_mut("shotcrete").unwrap();
     liner.set_curing(true);
     liner.initial_capacity_percent = 30.0;
-    let thrust = |m: &tensolyth_model::Model| largest(forces(&run_model(m).unwrap().stages[1]).into_iter());
+    let thrust =
+        |m: &tensolyth_model::Model| largest(forces(&run_model(m).unwrap().stages[1]).into_iter());
     let automatic = thrust(&model);
     model.stages[1].liner_capacity.insert("shotcrete".into(), 30.0);
     assert_eq!(thrust(&model), automatic);

@@ -318,7 +318,8 @@ fn clay_creeps_with_the_logarithm_of_time() {
         test.oedometer(400.0, 100, days);
         -test.eps[1]
     };
-    let (day, line, none) = (fast(&soft(Some(mu)), 1.0), fast(&soft(None), 0.0), fast(&soft(Some(mu)), 0.0));
+    let (day, line, none) =
+        (fast(&soft(Some(mu)), 1.0), fast(&soft(None), 0.0), fast(&soft(Some(mu)), 0.0));
     close(day, line, 0.1, "one day");
     assert!(none < 0.3 * line, "no time, no creep: {none} {line}");
     // Overconsolidated clay hardly creeps.
@@ -375,7 +376,8 @@ fn hoek_brown_falls_to_a_lower_gsi() {
     };
     for strain in [0.0, 0.005] {
         let mut spec = hb(60.0);
-        spec.residual = Some(Residual { strength: ResidualStrength::HoekBrown { gsi: 25.0 }, strain });
+        spec.residual =
+            Some(Residual { strength: ResidualStrength::HoekBrown { gsi: 25.0 }, strain });
         close(strength(&spec), strength(&hb(25.0)), 1e-4, "residual GSI");
         assert!(strength(&hb(60.0)) > 1.5 * strength(&spec));
     }
@@ -391,13 +393,16 @@ fn layers_give_way_more_across() {
         test.hold([0.0; 4], &[0, 1, 2, 3], &[0.0, -1e3, 0.0, 0.0], 0.0);
         // Loading at an angle to the layers (Lekhnitskii 1963).
         let (s, c) = angle.to_radians().sin_cos();
-        let give = c.powi(4) / e_n
-            + s.powi(4) / e
-            + s * s * c * c * (1.0 / g_n - 2.0 * nu_n / e_n);
+        let give = c.powi(4) / e_n + s.powi(4) / e + s * s * c * c * (1.0 / g_n - 2.0 * nu_n / e_n);
         close(-test.eps[1] / 1e3, give, 1e-9, "stiffness at an angle");
     }
     let params = ConstitutiveParams::TransverselyIsotropic {
-        e: 1e6, e_n: 1e6, nu: 0.3, nu_n: 0.3, g_n: 1e6 / 2.6, angle: 37.0,
+        e: 1e6,
+        e_n: 1e6,
+        nu: 0.3,
+        nu_n: 0.3,
+        g_n: 1e6 / 2.6,
+        angle: 37.0,
     };
     let same = MaterialSpec::elastic("rock", 1e6, 0.3, 0.0);
     let turned = build_material(&same.clone().with_params(params), 1e-6).unwrap();

@@ -61,7 +61,8 @@ fn find_live_interfaces(
     root: &[usize],
 ) -> Vec<Vec<bool>> {
     let mut live: Vec<Vec<bool>> = vec![Vec::new(); mesh.blocks.len()];
-    let is_active = |tag: &Option<String>| tag.as_ref().is_some_and(|t| active_structures.contains(t));
+    let is_active =
+        |tag: &Option<String>| tag.as_ref().is_some_and(|t| active_structures.contains(t));
     if !mesh.blocks.iter().any(|b| b.is_interface()) {
         return live;
     }
@@ -102,21 +103,14 @@ fn find_live_interfaces(
             continue;
         }
         for (elem, el) in b.conn.chunks(b.nen()).enumerate() {
-            let faces: Vec<Vec<usize>> = el
-                .chunks(b.nen() / 2)
-                .map(|f| f.iter().map(|&n| root[n]).collect())
-                .collect();
+            let faces: Vec<Vec<usize>> =
+                el.chunks(b.nen() / 2).map(|f| f.iter().map(|&n| root[n]).collect()).collect();
             let edges = [0, 1].map(|f| edge_key(faces[f][0], faces[f][1]));
             let loose = (0..2)
                 .filter(|&f| !ground.contains(&edges[f]) && !beam_along(&beams, &faces[f]))
                 .map(|f| edges[f])
                 .collect();
-            candidates.push(Candidate {
-                block: bi,
-                elem,
-                loose,
-                edges,
-            });
+            candidates.push(Candidate { block: bi, elem, loose, edges });
         }
     }
     loop {

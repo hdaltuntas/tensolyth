@@ -14,12 +14,7 @@ pub struct Fixity {
 
 impl Fixity {
     pub fn new(node_set: impl Into<String>, ux: bool, uy: bool) -> Self {
-        Self {
-            node_set: node_set.into(),
-            ux,
-            uy,
-            rz: false,
-        }
+        Self { node_set: node_set.into(), ux, uy, rz: false }
     }
 
     pub fn with_rz(mut self, rz: bool) -> Self {
@@ -106,15 +101,11 @@ impl Default for WaterCondition {
 impl WaterCondition {
     pub fn piezo(mut points: Vec<[f64; 2]>) -> Result<Self> {
         if points.is_empty() {
-            return Err(TensoLythError::Model(
-                "piezo_line requires at least one point".into(),
-            ));
+            return Err(TensoLythError::Model("piezo_line requires at least one point".into()));
         }
         for p in &points {
             if !p[0].is_finite() || !p[1].is_finite() {
-                return Err(TensoLythError::Model(
-                    "piezo_line points must be finite".into(),
-                ));
+                return Err(TensoLythError::Model("piezo_line points must be finite".into()));
             }
         }
         points.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -133,11 +124,7 @@ impl WaterCondition {
         flux_bcs: Vec<FluxBC>,
         seepage_faces: Vec<String>,
     ) -> Result<Self> {
-        let w = Self::Seepage {
-            head_bcs,
-            flux_bcs,
-            seepage_faces,
-        };
+        let w = Self::Seepage { head_bcs, flux_bcs, seepage_faces };
         w.validate()?;
         Ok(w)
     }
@@ -188,11 +175,7 @@ impl WaterCondition {
                 }
                 Ok(())
             }
-            Self::Seepage {
-                head_bcs,
-                flux_bcs,
-                seepage_faces,
-            } => {
+            Self::Seepage { head_bcs, flux_bcs, seepage_faces } => {
                 if head_bcs.is_empty() && seepage_faces.is_empty() {
                     return Err(TensoLythError::Model(
                         "seepage water condition requires head_bcs or seepage_faces".into(),

@@ -9,8 +9,8 @@
 
 use super::{
     equivalent_plastic_strain_principal, isotropic_elastic_d, isotropic_principal_d, mat4_vec,
-    principal_tangent_from_active, reconstruct_from_principal, solve_small, spectral_decompose,
-    mean_and_deviators, strength_ratio, ConstitutiveModel, MaterialOutput,
+    mean_and_deviators, principal_tangent_from_active, reconstruct_from_principal, solve_small,
+    spectral_decompose, strength_ratio, ConstitutiveModel, MaterialOutput,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 
@@ -182,12 +182,7 @@ impl MohrCoulomb {
     }
 
     fn return_principal(&self, s_tr: [f64; 3]) -> Result<([f64; 3], [[f64; 3]; 3], PlasticFlag)> {
-        let scale = s_tr[0]
-            .abs()
-            .max(s_tr[1].abs())
-            .max(s_tr[2].abs())
-            .max(self.c)
-            .max(1.0);
+        let scale = s_tr[0].abs().max(s_tr[1].abs()).max(s_tr[2].abs()).max(self.c).max(1.0);
         let ftol = 1e-9 * scale;
         let lam_tol = -1e-10 * scale / self.g.max(1e-300);
 
@@ -238,11 +233,7 @@ impl MohrCoulomb {
             if lam < lam_tol {
                 return None;
             }
-            let s = [
-                s_tr[0] - lam * db[0],
-                s_tr[1] - lam * db[1],
-                s_tr[2] - lam * db[2],
-            ];
+            let s = [s_tr[0] - lam * db[0], s_tr[1] - lam * db[1], s_tr[2] - lam * db[2]];
             if s[0] + ftol >= s[1] && s[1] + ftol >= s[2] && is_admissible(s) {
                 let cp = principal_tangent_from_active(&self.dp, &[a], &[b])?;
                 return Some((s, cp, flag));
@@ -251,16 +242,10 @@ impl MohrCoulomb {
         };
 
         // Helper: try 2-surface linear return.
-        let try_2 = |f_vals: [f64; 2],
-                     a: [[f64; 3]; 2],
-                     b: [[f64; 3]; 2],
-                     flag: PlasticFlag| {
+        let try_2 = |f_vals: [f64; 2], a: [[f64; 3]; 2], b: [[f64; 3]; 2], flag: PlasticFlag| {
             let db0 = mul_dp(b[0]);
             let db1 = mul_dp(b[1]);
-            let mat = [
-                [dot(a[0], db0), dot(a[0], db1)],
-                [dot(a[1], db0), dot(a[1], db1)],
-            ];
+            let mat = [[dot(a[0], db0), dot(a[0], db1)], [dot(a[1], db0), dot(a[1], db1)]];
             let lams = solve_small(mat, f_vals)?;
             if lams[0] < lam_tol || lams[1] < lam_tol {
                 return None;
@@ -315,12 +300,9 @@ impl MohrCoulomb {
                 return Ok(res);
             }
             // Main shear + tension 1 (s1 = st, f_s(st, s3) = 0)
-            if let Some(res) = try_2(
-                [fs0, s_tr[0] - st],
-                [a_s0, a_t1],
-                [b_s0, a_t1],
-                PlasticFlag::Tension,
-            ) {
+            if let Some(res) =
+                try_2([fs0, s_tr[0] - st], [a_s0, a_t1], [b_s0, a_t1], PlasticFlag::Tension)
+            {
                 return Ok(res);
             }
             // Corners of the tension cut-off, each with every surface that meets there.
@@ -351,11 +333,7 @@ impl MohrCoulomb {
         if self.sin_phi > 1e-12 {
             let p_apex = self.c * self.cos_phi / self.sin_phi;
             let s_apex = [p_apex, p_apex, p_apex];
-            let x = [
-                s_tr[0] - s_apex[0],
-                s_tr[1] - s_apex[1],
-                s_tr[2] - s_apex[2],
-            ];
+            let x = [s_tr[0] - s_apex[0], s_tr[1] - s_apex[1], s_tr[2] - s_apex[2]];
             if self.in_cone(x, &[b_s0, b_s1, b_s2], scale)
                 || (self.sig_t.is_some() && self.in_cone(x, &[a_t1, a_t2, a_t3], scale))
             {
@@ -427,12 +405,7 @@ impl ConstitutiveModel for MohrCoulomb {
 
         let q0 = q_old.first().copied().unwrap_or(0.0);
         if flag == PlasticFlag::Elastic {
-            return Ok(MaterialOutput {
-                sig: sig_tr,
-                q: vec![q0],
-                dep: self.d,
-                flag,
-            });
+            return Ok(MaterialOutput { sig: sig_tr, q: vec![q0], dep: self.d, flag });
         }
 
         // Principal plastic strain increment: dep_p = Dp^{-1} * (s_tr - s_new).
@@ -445,12 +418,7 @@ impl ConstitutiveModel for MohrCoulomb {
         let dq = equivalent_plastic_strain_principal(&ep_p);
         let (sig, dep) = reconstruct_from_principal(&s_tr, &s_new, &cp, &perm, c, s, self.g);
 
-        Ok(MaterialOutput {
-            sig,
-            q: vec![q0 + dq],
-            dep,
-            flag,
-        })
+        Ok(MaterialOutput { sig, q: vec![q0 + dq], dep, flag })
     }
 }
 

@@ -125,12 +125,7 @@ impl Model {
         }
 
         let check_water_sets = |water: &WaterCondition, ctx_label: &str| -> Result<()> {
-            if let WaterCondition::Seepage {
-                head_bcs,
-                flux_bcs,
-                seepage_faces,
-            } = water
-            {
+            if let WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } = water {
                 for hbc in head_bcs {
                     if !self.mesh.node_sets.contains_key(&hbc.node_set) {
                         return Err(TensoLythError::Model(format!(
@@ -202,10 +197,8 @@ impl Model {
         let scalar_mask = self.mesh.scalar_slip_nodes();
         let nn = self.mesh.nn();
 
-        let has_unilateral = self
-            .interfaces
-            .values()
-            .any(|i| i.law == InterfaceLaw::UnilateralNormal);
+        let has_unilateral =
+            self.interfaces.values().any(|i| i.law == InterfaceLaw::UnilateralNormal);
         if has_unilateral {
             if self.analysis != Analysis::PlaneStrain {
                 return Err(TensoLythError::Model(

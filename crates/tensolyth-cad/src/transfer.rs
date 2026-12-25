@@ -4,8 +4,8 @@ use crate::regions::covering_old_regions;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use tensolyth_core::ElemType;
 use tensolyth_model::{
-    BoltSpec, BondSlipSpec, ConstitutiveParams, ElementBlock, Fixity, InterfaceLaw,
-    InterfaceSpec, LinerSpec, Mesh, Model, PointLoad, StageLoad, WaterCondition,
+    BoltSpec, BondSlipSpec, ConstitutiveParams, ElementBlock, Fixity, InterfaceLaw, InterfaceSpec,
+    LinerSpec, Mesh, Model, PointLoad, StageLoad, WaterCondition,
 };
 
 /// Starting properties for a bolt or, if `bonded`, for a grouted bar.
@@ -80,11 +80,8 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
 /// Starting properties for an interface: 70 % of the strength of the weakest ground beside it.
 fn default_interface_spec(model: &Model, block: &ElementBlock, tag: &str) -> InterfaceSpec {
     let half = block.nen() / 2;
-    let faces: HashSet<(usize, usize)> = block
-        .conn
-        .chunks(half)
-        .map(|f| (f[0].min(f[1]), f[0].max(f[1])))
-        .collect();
+    let faces: HashSet<(usize, usize)> =
+        block.conn.chunks(half).map(|f| (f[0].min(f[1]), f[0].max(f[1]))).collect();
     let mut beside: BTreeSet<i32> = BTreeSet::new();
     for (_, b) in model.mesh.continuum_blocks() {
         let corners = match b.etype {
@@ -155,10 +152,7 @@ fn activate_new_structures(model: &mut Model, mut tags: Vec<String>) {
     // A parent's tag is a prefix of its parts' tags, so it comes first.
     tags.sort_unstable();
     for tag in tags {
-        let already_referenced = model
-            .stages
-            .iter()
-            .any(|st| st.active_structures.contains(&tag));
+        let already_referenced = model.stages.iter().any(|st| st.active_structures.contains(&tag));
         if already_referenced {
             continue;
         }
@@ -196,12 +190,7 @@ pub fn nearest_node(mesh: &Mesh, p: [f64; 2]) -> Option<usize> {
 }
 
 fn filter_water_sets(water: &mut WaterCondition, mesh: &Mesh) {
-    if let WaterCondition::Seepage {
-        head_bcs,
-        flux_bcs,
-        seepage_faces,
-    } = water
-    {
+    if let WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } = water {
         head_bcs.retain(|h| mesh.node_sets.contains_key(&h.node_set));
         flux_bcs.retain(|f| mesh.edge_sets.contains_key(&f.edge_set));
         seepage_faces.retain(|s| mesh.node_sets.contains_key(s));
@@ -216,12 +205,7 @@ fn filter_water_sets(water: &mut WaterCondition, mesh: &Mesh) {
 /// A region ID present in both meshes keeps its assignments. A new region takes the material,
 /// overrides, and active/excavated state of the old region it mostly lies in.
 pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
-    let default_mat = old_model
-        .materials
-        .keys()
-        .next()
-        .cloned()
-        .unwrap_or_else(|| "soil".into());
+    let default_mat = old_model.materials.keys().next().cloned().unwrap_or_else(|| "soil".into());
 
     let new_regions: BTreeSet<i32> = new_mesh.regions().into_iter().collect();
     let old_regions: BTreeSet<i32> = old_model.mesh.regions().into_iter().collect();
@@ -280,18 +264,11 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
 
     let remap_point_load = |pl: &PointLoad| -> Option<PointLoad> {
         let from = pl.at.or_else(|| old_model.mesh.coords.get(pl.node).copied())?;
-        Some(PointLoad {
-            node: nearest_node(&new_mesh, from)?,
-            at: pl.at,
-            fx: pl.fx,
-            fy: pl.fy,
-        })
+        Some(PointLoad { node: nearest_node(&new_mesh, from)?, at: pl.at, fx: pl.fx, fy: pl.fy })
     };
 
-    let valid_struct_tags: BTreeSet<String> = new_mesh
-        .structural_blocks()
-        .filter_map(|(_, b)| b.tag.clone())
-        .collect();
+    let valid_struct_tags: BTreeSet<String> =
+        new_mesh.structural_blocks().filter_map(|(_, b)| b.tag.clone()).collect();
 
     let mut initial = old_model.initial.clone();
     filter_water_sets(&mut initial.water, &new_mesh);
@@ -318,16 +295,14 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
             }
         }
         st.loads = new_loads;
-        st.displacements
-            .retain(|d| new_mesh.node_sets.contains_key(&d.node_set));
+        st.displacements.retain(|d| new_mesh.node_sets.contains_key(&d.node_set));
         st.material_override = new_regions
             .iter()
             .filter_map(|&r| Some((r, st.material_override.get(&predecessor(r)?)?.clone())))
             .collect();
         st.liner_capacity.retain(|t, _| valid_struct_tags.contains(t));
         st.active_regions = st.active_regions.as_ref().map(transfer_active);
-        st.active_structures
-            .retain(|t| valid_struct_tags.contains(t));
+        st.active_structures.retain(|t| valid_struct_tags.contains(t));
         filter_water_sets(&mut st.water, &new_mesh);
         st.drains.retain(|d| new_mesh.node_sets.contains_key(&d.node_set));
         st.sealed.retain(|s| new_mesh.node_sets.contains_key(s));
@@ -350,11 +325,8 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
         bolts: old_model.bolts.clone(),
         interfaces: old_model.interfaces.clone(),
     };
-    let old_tags: BTreeSet<&String> = old_model
-        .mesh
-        .structural_blocks()
-        .filter_map(|(_, b)| b.tag.as_ref())
-        .collect();
+    let old_tags: BTreeSet<&String> =
+        old_model.mesh.structural_blocks().filter_map(|(_, b)| b.tag.as_ref()).collect();
     let new_tags = valid_struct_tags.iter().filter(|t| !old_tags.contains(t));
     activate_new_structures(&mut model, new_tags.cloned().collect());
     populate_missing_structure_specs(&mut model);

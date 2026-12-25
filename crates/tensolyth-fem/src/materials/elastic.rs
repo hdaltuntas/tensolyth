@@ -14,9 +14,7 @@ pub struct LinearElastic {
 impl LinearElastic {
     pub fn new(e: f64, nu: f64) -> Result<Self> {
         if !e.is_finite() || e <= 0.0 || !nu.is_finite() || !(-1.0 < nu && nu < 0.5) {
-            return Err(TensoLythError::Model(format!(
-                "LinearElastic: invalid E={e} or nu={nu}"
-            )));
+            return Err(TensoLythError::Model(format!("LinearElastic: invalid E={e} or nu={nu}")));
         }
         let k_bulk = e / (3.0 * (1.0 - 2.0 * nu));
         let d = isotropic_elastic_d(e, nu);
@@ -52,11 +50,7 @@ impl ConstitutiveModel for LinearElastic {
         ];
         Ok(MaterialOutput {
             sig,
-            q: if q_old.is_empty() {
-                vec![0.0]
-            } else {
-                q_old.to_vec()
-            },
+            q: if q_old.is_empty() { vec![0.0] } else { q_old.to_vec() },
             dep: self.d,
             flag: PlasticFlag::Elastic,
         })
@@ -75,11 +69,8 @@ impl LayeredElastic {
     pub fn new(e: f64, e_n: f64, nu: f64, nu_n: f64, g_n: f64, angle: f64) -> Result<Self> {
         // Strain along the layers, across them, and out of the plane from the stresses.
         let across = -nu_n / e_n;
-        let compliance = [
-            [1.0 / e, across, -nu / e],
-            [across, 1.0 / e_n, across],
-            [-nu / e, across, 1.0 / e],
-        ];
+        let compliance =
+            [[1.0 / e, across, -nu / e], [across, 1.0 / e_n, across], [-nu / e, across, 1.0 / e]];
         let mut layers = [[0.0; 4]; 4];
         for j in 0..3 {
             let mut unit = [0.0; 3];

@@ -49,11 +49,7 @@ impl Window {
     fn frame_with(&mut self, events: Vec<Event>, modifiers: Modifiers) {
         // Far enough apart that separate clicks are not a double click.
         self.time += 0.05;
-        self.run(egui::RawInput {
-            events,
-            modifiers,
-            ..Default::default()
-        });
+        self.run(egui::RawInput { events, modifiers, ..Default::default() });
     }
 
     fn run(&mut self, input: egui::RawInput) {
@@ -345,9 +341,8 @@ fn point_load_is_placed_on_the_surface_and_stays_there() {
     w.app.selected_stage = 1;
     // Slightly below the surface: it belongs on it.
     w.click([15.3, 9.97]);
-    let loads = |w: &Window| -> Vec<usize> {
-        w.model().stages.iter().map(|s| s.loads.len()).collect()
-    };
+    let loads =
+        |w: &Window| -> Vec<usize> { w.model().stages.iter().map(|s| s.loads.len()).collect() };
     assert_eq!(loads(&w), [0, 1]);
     let place = |w: &Window| {
         let StageLoad::Point(p) = &w.model().stages[1].loads[0] else { panic!() };
@@ -438,10 +433,13 @@ fn joint_network_is_designed_drawn_and_solved() {
     };
     click(&mut w, "Add to the drawing");
     assert_eq!(w.app.drawing.networks.len(), 1, "{}", w.app.cad.network.error);
-    let count = |w: &Window| w.app.drawing.network_joints(&w.app.drawing.networks[0]).unwrap().len();
+    let count =
+        |w: &Window| w.app.drawing.network_joints(&w.app.drawing.networks[0]).unwrap().len();
     let before = count(&w);
     // The same name again changes the network instead of adding one.
-    if let tensolyth_cad::NetworkKind::Parallel { spacing, .. } = &mut w.app.cad.network.network.kind {
+    if let tensolyth_cad::NetworkKind::Parallel { spacing, .. } =
+        &mut w.app.cad.network.network.kind
+    {
         *spacing = 4.0;
     }
     w.frame(vec![]);
@@ -460,7 +458,9 @@ fn joint_network_is_designed_drawn_and_solved() {
 
 #[test]
 fn every_law_can_be_edited() {
-    use tensolyth_model::{ConstitutiveParams, InterfaceLaw, InterfaceSpec, MaterialSpec, SmallStrain};
+    use tensolyth_model::{
+        ConstitutiveParams, InterfaceLaw, InterfaceSpec, MaterialSpec, SmallStrain,
+    };
     let mut w = Window::open();
     let mut hs = MaterialSpec::hardening_soil("hs", 3e4, 5.0, 32.0, 19.0);
     if let ConstitutiveParams::HardeningSoil { small_strain, .. } = &mut hs.params {
@@ -472,7 +472,12 @@ fn every_law_can_be_edited() {
     }
     let layered = MaterialSpec::elastic("layered", 0.0, 0.0, 25.0).with_params(
         ConstitutiveParams::TransverselyIsotropic {
-            e: 1e7, e_n: 5e6, nu: 0.2, nu_n: 0.2, g_n: 2e6, angle: 30.0,
+            e: 1e7,
+            e_n: 5e6,
+            nu: 0.2,
+            nu_n: 0.2,
+            g_n: 2e6,
+            angle: 30.0,
         },
     );
     let mc = MaterialSpec::mohr_coulomb("mc", 5e4, 0.3, 15.0, 28.0, 0.0, 19.0);
@@ -485,7 +490,9 @@ fn every_law_can_be_edited() {
     assert_eq!(joint.law, InterfaceLaw::BartonBandis);
     w.app.editors.show_materials = true;
     let expected = [
-        ("hs", "gamma_0.7: "), ("clay", "Creep mu*"), ("layered", "+ Joint set"),
+        ("hs", "gamma_0.7: "),
+        ("clay", "Creep mu*"),
+        ("layered", "+ Joint set"),
         ("mc", "Loses strength after yielding"),
     ];
     for (name, text) in expected {

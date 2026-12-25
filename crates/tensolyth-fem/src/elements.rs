@@ -37,11 +37,9 @@ pub fn gauss_1d(n: usize) -> Vec<(f64, f64)> {
 pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
     match etype {
         ElemType::T3 => match order {
-            GaussOrder::Reduced | GaussOrder::Default => vec![QuadPt {
-                xi: 1.0 / 3.0,
-                eta: 1.0 / 3.0,
-                w: 0.5,
-            }],
+            GaussOrder::Reduced | GaussOrder::Default => {
+                vec![QuadPt { xi: 1.0 / 3.0, eta: 1.0 / 3.0, w: 0.5 }]
+            }
             GaussOrder::High => {
                 let a = 1.0 / 6.0;
                 let b = 2.0 / 3.0;
@@ -91,11 +89,7 @@ pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
             let mut pts = Vec::with_capacity(n * n);
             for &(xi, wx) in &g {
                 for &(eta, wy) in &g {
-                    pts.push(QuadPt {
-                        xi,
-                        eta,
-                        w: wx * wy,
-                    });
+                    pts.push(QuadPt { xi, eta, w: wx * wy });
                 }
             }
             pts
@@ -106,11 +100,7 @@ pub fn elem_quadrature(etype: ElemType, order: GaussOrder) -> Vec<QuadPt> {
             let mut pts = Vec::with_capacity(n * n);
             for &(xi, wx) in &g {
                 for &(eta, wy) in &g {
-                    pts.push(QuadPt {
-                        xi,
-                        eta,
-                        w: wx * wy,
-                    });
+                    pts.push(QuadPt { xi, eta, w: wx * wy });
                 }
             }
             pts
@@ -138,22 +128,10 @@ pub fn shape_functions(etype: ElemType, xi: f64, eta: f64) -> (Vec<f64>, Vec<f64
                 4.0 * l1 * l2,
                 4.0 * l2 * l0,
             ];
-            let dxi = vec![
-                -(4.0 * l0 - 1.0),
-                4.0 * l1 - 1.0,
-                0.0,
-                4.0 * (l0 - l1),
-                4.0 * l2,
-                -4.0 * l2,
-            ];
-            let deta = vec![
-                -(4.0 * l0 - 1.0),
-                0.0,
-                4.0 * l2 - 1.0,
-                -4.0 * l1,
-                4.0 * l1,
-                4.0 * (l0 - l2),
-            ];
+            let dxi =
+                vec![-(4.0 * l0 - 1.0), 4.0 * l1 - 1.0, 0.0, 4.0 * (l0 - l1), 4.0 * l2, -4.0 * l2];
+            let deta =
+                vec![-(4.0 * l0 - 1.0), 0.0, 4.0 * l2 - 1.0, -4.0 * l1, 4.0 * l1, 4.0 * (l0 - l2)];
             (n, dxi, deta)
         }
         ElemType::Q4 => {
@@ -161,12 +139,7 @@ pub fn shape_functions(etype: ElemType, xi: f64, eta: f64) -> (Vec<f64>, Vec<f64
             let xp = 1.0 + xi;
             let ym = 1.0 - eta;
             let yp = 1.0 + eta;
-            let n = vec![
-                0.25 * xm * ym,
-                0.25 * xp * ym,
-                0.25 * xp * yp,
-                0.25 * xm * yp,
-            ];
+            let n = vec![0.25 * xm * ym, 0.25 * xp * ym, 0.25 * xp * yp, 0.25 * xm * yp];
             let dxi = vec![-0.25 * ym, 0.25 * ym, 0.25 * yp, -0.25 * yp];
             let deta = vec![-0.25 * xm, -0.25 * xp, 0.25 * xp, 0.25 * xm];
             (n, dxi, deta)
@@ -383,18 +356,7 @@ impl BlockGeometry {
             }
         }
 
-        Ok(Self {
-            etype,
-            ne,
-            nen,
-            ngp,
-            n_gp,
-            dndx,
-            dndy,
-            b_mat,
-            wdet,
-            gp_xy,
-        })
+        Ok(Self { etype, ne, nen, ngp, n_gp, dndx, dndy, b_mat, wdet, gp_xy })
     }
 }
 

@@ -62,8 +62,8 @@ impl SoftSoil {
         if below <= 0.0 {
             return Err(TensoLythError::Model("Soft Soil: no cap gives this K0nc".into()));
         }
-        let m2 = 9.0
-            * (side * side / (all * all) + side * (1.0 - 2.0 * nu_ur) * (ratio - 1.0) / below);
+        let m2 =
+            9.0 * (side * side / (all * all) + side * (1.0 - 2.0 * nu_ur) * (ratio - 1.0) / below);
         let strength = Strength::new(c, phi, sig_t, reduction);
         Ok(Self {
             kappa: kappa_star,

@@ -1,6 +1,7 @@
 //! Project JSON and `.tlproj` ZIP archive I/O (including parametric CAD `Drawing`, `Model`,
 //! `SolveResult`, `SrfResult`, schema manifest, and result-dimension consistency checks).
 
+use crate::result_blocks::{decode, encode, without_arrays};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -8,7 +9,6 @@ use std::io::{Read, Write};
 use std::path::Path;
 use tensolyth_cad::Drawing;
 use tensolyth_core::{Result, TensoLythError};
-use crate::result_blocks::{decode, encode, without_arrays};
 use tensolyth_fem::{SolveResult, SrfResult};
 use tensolyth_model::Model;
 use zip::write::SimpleFileOptions;
@@ -100,8 +100,8 @@ pub fn save_model_json(path: &Path, model: &Model) -> Result<()> {
 
 /// Load and validate a `Model` from JSON.
 pub fn load_model_json(path: &Path) -> Result<Model> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| TensoLythError::Io(format!("read failed: {e}")))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| TensoLythError::Io(format!("read failed: {e}")))?;
     let model: Model = serde_json::from_str(&text)
         .map_err(|e| TensoLythError::Io(format!("JSON parse failed: {e}")))?;
     model.validate()?;
@@ -168,8 +168,7 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
             }
         }
 
-        zip.finish()
-            .map_err(|e| TensoLythError::Io(format!("zip finish: {e}")))?;
+        zip.finish().map_err(|e| TensoLythError::Io(format!("zip finish: {e}")))?;
         Ok(())
     })();
 
@@ -198,9 +197,8 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
 
     let mut seen = HashSet::new();
     for i in 0..archive.len() {
-        let f = archive
-            .by_index(i)
-            .map_err(|e| TensoLythError::Io(format!("zip entry error: {e}")))?;
+        let f =
+            archive.by_index(i).map_err(|e| TensoLythError::Io(format!("zip entry error: {e}")))?;
         if !seen.insert(f.name().to_string()) {
             return Err(TensoLythError::Io(format!(
                 "duplicate zip member '{}' in project archive",

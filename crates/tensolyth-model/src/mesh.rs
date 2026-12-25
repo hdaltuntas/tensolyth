@@ -31,12 +31,7 @@ impl ElementBlock {
                 nen
             )));
         }
-        Ok(Self {
-            etype,
-            conn,
-            region,
-            tag,
-        })
+        Ok(Self { etype, conn, region, tag })
     }
 
     pub fn ne(&self) -> usize {
@@ -80,12 +75,7 @@ impl Mesh {
         node_sets: BTreeMap<String, Vec<usize>>,
         edge_sets: BTreeMap<String, Vec<Vec<usize>>>,
     ) -> Self {
-        Self {
-            coords,
-            blocks,
-            node_sets,
-            edge_sets,
-        }
+        Self { coords, blocks, node_sets, edge_sets }
     }
 
     pub fn nn(&self) -> usize {
@@ -93,17 +83,11 @@ impl Mesh {
     }
 
     pub fn continuum_blocks(&self) -> impl Iterator<Item = (usize, &ElementBlock)> {
-        self.blocks
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.is_continuum())
+        self.blocks.iter().enumerate().filter(|(_, b)| b.is_continuum())
     }
 
     pub fn structural_blocks(&self) -> impl Iterator<Item = (usize, &ElementBlock)> {
-        self.blocks
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !b.is_continuum())
+        self.blocks.iter().enumerate().filter(|(_, b)| !b.is_continuum())
     }
 
     pub fn regions(&self) -> Vec<i32> {
@@ -151,9 +135,7 @@ impl Mesh {
         }
         for (i, c) in self.coords.iter().enumerate() {
             if !c[0].is_finite() || !c[1].is_finite() {
-                return Err(TensoLythError::Mesh(format!(
-                    "node {i} has non-finite coordinates"
-                )));
+                return Err(TensoLythError::Mesh(format!("node {i} has non-finite coordinates")));
             }
         }
         let nn = self.nn();
@@ -179,8 +161,8 @@ impl Mesh {
                         let p0 = self.coords[el[0]];
                         let p1 = self.coords[el[1]];
                         let p2 = self.coords[el[2]];
-                        let area2 = (p1[0] - p0[0]) * (p2[1] - p0[1])
-                            - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+                        let area2 =
+                            (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
                         if area2 <= 0.0 {
                             return Err(TensoLythError::Mesh(format!(
                                 "block {bi} triangle {e} has non-positive signed area ({area2:.3e})"

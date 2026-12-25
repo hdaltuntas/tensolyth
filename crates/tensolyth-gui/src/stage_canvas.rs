@@ -74,11 +74,8 @@ impl MeshOutlines {
                     centers.push(mean(el[..nc].iter().map(|&n| mesh.coords[n])));
                 }
             }
-            let edges: Vec<[usize; 2]> = directed
-                .into_values()
-                .filter(|uses| uses.len() == 1)
-                .map(|uses| uses[0])
-                .collect();
+            let edges: Vec<[usize; 2]> =
+                directed.into_values().filter(|uses| uses.len() == 1).map(|uses| uses[0]).collect();
             for &edge in &edges {
                 sides.entry(key(edge)).or_default().push((region, edge));
             }
@@ -90,7 +87,8 @@ impl MeshOutlines {
                 .unwrap_or(middle);
             regions.insert(region, RegionOutline { edges, label_at });
         }
-        let mut places: BTreeMap<[[u64; 2]; 2], ([[f64; 2]; 2], BTreeSet<i32>, usize)> = BTreeMap::new();
+        let mut places: BTreeMap<[[u64; 2]; 2], ([[f64; 2]; 2], BTreeSet<i32>, usize)> =
+            BTreeMap::new();
         for (region, edge) in sides.values().flatten() {
             let ends = edge.map(|n| mesh.coords[n]);
             // Adding zero turns -0 into 0, which has other bits.
@@ -105,22 +103,14 @@ impl MeshOutlines {
             (uses == beside.len()).then_some((ends, beside))
         };
         let places = places.into_values().filter_map(bounds).collect();
-        Self {
-            regions,
-            sides,
-            node_regions,
-            places,
-        }
+        Self { regions, sides, node_regions, places }
     }
 
     /// Regions lying entirely inside a window.
     pub fn regions_in(&self, mesh: &Mesh, window: Window) -> Vec<i32> {
         let inside = |e: &[usize; 2]| e.iter().all(|&n| in_window(window, mesh.coords[n]));
         let regions = self.regions.iter();
-        regions
-            .filter(|(_, o)| o.edges.iter().all(inside))
-            .map(|(&r, _)| r)
-            .collect()
+        regions.filter(|(_, o)| o.edges.iter().all(inside)).map(|(&r, _)| r).collect()
     }
 
     /// Whether a node still exists in a stage. Nodes of structures alone always do.
@@ -151,10 +141,8 @@ impl MeshOutlines {
 /// Region of the mesh at a point.
 pub fn mesh_region_at(mesh: &Mesh, p: [f64; 2]) -> Option<i32> {
     let hit = |etype: ElemType, el: &[usize]| {
-        let corners: Vec<[f64; 2]> = el[..corner_count(etype)]
-            .iter()
-            .map(|&n| mesh.coords[n])
-            .collect();
+        let corners: Vec<[f64; 2]> =
+            el[..corner_count(etype)].iter().map(|&n| mesh.coords[n]).collect();
         point_in_polygon(p, &corners)
     };
     mesh.continuum_blocks()
@@ -178,9 +166,7 @@ fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 fn mean(points: impl Iterator<Item = [f64; 2]>) -> [f64; 2] {
-    let (sum, n) = points.fold(([0.0; 2], 0.0), |(s, n), p| {
-        ([s[0] + p[0], s[1] + p[1]], n + 1.0)
-    });
+    let (sum, n) = points.fold(([0.0; 2], 0.0), |(s, n), p| ([s[0] + p[0], s[1] + p[1]], n + 1.0));
     [sum[0] / n, sum[1] / n]
 }
 
@@ -193,13 +179,15 @@ pub fn corner_count(etype: ElemType) -> usize {
 
 /// Whether a region exists in a stage; every region does when the stage lists none.
 pub fn is_active(stage: Option<&Stage>, region: i32) -> bool {
-    stage
-        .and_then(|s| s.active_regions.as_ref())
-        .is_none_or(|active| active.contains(&region))
+    stage.and_then(|s| s.active_regions.as_ref()).is_none_or(|active| active.contains(&region))
 }
 
 /// Material of a region in a stage, including the stage's override.
-fn material_in_stage<'a>(model: &'a Model, stage: Option<&'a Stage>, region: i32) -> Option<&'a str> {
+fn material_in_stage<'a>(
+    model: &'a Model,
+    stage: Option<&'a Stage>,
+    region: i32,
+) -> Option<&'a str> {
     stage
         .and_then(|s| s.material_override.get(&region))
         .or_else(|| model.region_material.get(&region))
@@ -288,10 +276,7 @@ fn cad_faces(drawing: &Drawing, previous: Option<&Mesh>) -> Vec<CadFace> {
     let faces = drawing.region_faces(previous).unwrap_or_default();
     faces
         .into_iter()
-        .map(|face| CadFace {
-            triangles: face.face.triangulate().unwrap_or_default(),
-            face,
-        })
+        .map(|face| CadFace { triangles: face.face.triangulate().unwrap_or_default(), face })
         .collect()
 }
 
@@ -330,9 +315,7 @@ fn visible_faces<'a>(
     drawing: &'a Drawing,
     faces: &'a [CadFace],
 ) -> impl Iterator<Item = &'a CadFace> {
-    faces
-        .iter()
-        .filter(|f| drawing.regions[f.face.source].visible)
+    faces.iter().filter(|f| drawing.regions[f.face.source].visible)
 }
 
 /// Label the regions of the drawing. Drawn after everything that could cover the text.
@@ -364,11 +347,8 @@ pub fn paint_cad_supports(
 ) {
     // A support drawn since the last mesh is not in the model yet and has no stage.
     let known = |tag: &str| {
-        model.is_some_and(|m| {
-            m.mesh
-                .structural_blocks()
-                .any(|(_, b)| b.tag.as_deref() == Some(tag))
-        })
+        model
+            .is_some_and(|m| m.mesh.structural_blocks().any(|(_, b)| b.tag.as_deref() == Some(tag)))
     };
     let installed =
         |tag: &str| !known(tag) || stage.is_some_and(|s| s.active_structures.contains(tag));
@@ -410,10 +390,7 @@ pub fn paint_cad_supports(
     }
     for b in drawing.bolts.iter().filter(|b| b.visible) {
         let color = if installed(b.tag()) { BOLT } else { faint(BOLT) };
-        painter.line_segment(
-            [to_screen(b.head), to_screen(b.anchor)],
-            Stroke::new(2.0_f32, color),
-        );
+        painter.line_segment([to_screen(b.head), to_screen(b.anchor)], Stroke::new(2.0_f32, color));
         if let Some(part) = b.bonded_part() {
             painter.line_segment(part.map(&to_screen), Stroke::new(5.0_f32, color));
         }
@@ -483,10 +460,8 @@ pub fn paint_mesh_supports(
     node_pos: impl Fn(usize) -> Pos2,
 ) {
     for (_, b) in mesh.structural_blocks() {
-        let installed = b
-            .tag
-            .as_ref()
-            .is_some_and(|t| stage.is_some_and(|s| s.active_structures.contains(t)));
+        let installed =
+            b.tag.as_ref().is_some_and(|t| stage.is_some_and(|s| s.active_structures.contains(t)));
         let shade = |c: Color32| if installed { c } else { faint(c) };
         for e in 0..b.ne() {
             let el = b.elem(e);
@@ -511,10 +486,7 @@ pub fn paint_mesh_supports(
 /// Traction of an edge load in world axes, with the solver's sign convention: positive `qn` pushes
 /// into the soil and positive `qt` acts 90° counter-clockwise from the outward normal.
 fn traction(load: &EdgeLoad, outward: [f64; 2]) -> [f64; 2] {
-    [
-        -load.qn * outward[0] - load.qt * outward[1],
-        -load.qn * outward[1] + load.qt * outward[0],
-    ]
+    [-load.qn * outward[0] - load.qt * outward[1], -load.qn * outward[1] + load.qt * outward[0]]
 }
 
 /// Draw the edge and point loads of `stage` as arrows in the direction they act.
@@ -568,11 +540,7 @@ fn piezo_path(water: &WaterCondition, x0: f64, x1: f64) -> Vec<[f64; 2]> {
         return Vec::new();
     };
     let inner = polyline.iter().map(|p| p[0]).filter(|&x| x > x0 && x < x1);
-    std::iter::once(x0)
-        .chain(inner)
-        .chain([x1])
-        .map(|x| [x, water.head_at(x)])
-        .collect()
+    std::iter::once(x0).chain(inner).chain([x1]).map(|x| [x, water.head_at(x)]).collect()
 }
 
 /// Draw the piezometric line of a stage across the model with the usual water table marker.
@@ -658,11 +626,7 @@ mod tests {
     }
 
     fn edge_load(qn: f64, qt: f64) -> EdgeLoad {
-        EdgeLoad {
-            edge_set: String::new(),
-            qn,
-            qt,
-        }
+        EdgeLoad { edge_set: String::new(), qn, qt }
     }
 
     #[test]
@@ -670,10 +634,7 @@ mod tests {
         let model = pit_model();
         let outlines = MeshOutlines::new(&model.mesh);
         let all = Stage::new("all");
-        let dug = Stage {
-            active_regions: Some(BTreeSet::from([1])),
-            ..Stage::new("dug")
-        };
+        let dug = Stage { active_regions: Some(BTreeSet::from([1])), ..Stage::new("dug") };
         let edge = |set: &str| {
             let e = &model.mesh.edge_sets[set][0];
             [e[0], e[1]]
@@ -700,10 +661,7 @@ mod tests {
             let near = |c: &[f64; 2]| distance(*c, [x, y]) < 1e-9;
             model.mesh.coords.iter().position(near).unwrap()
         };
-        let mut dug = Stage {
-            active_regions: Some(BTreeSet::from([1])),
-            ..Stage::new("dug")
-        };
+        let mut dug = Stage { active_regions: Some(BTreeSet::from([1])), ..Stage::new("dug") };
         let inside_top = model.mesh.edge_sets["pit_edge_3"][0][2];
         assert!(!outlines.node_is_active(inside_top, Some(&dug)));
         assert!(outlines.node_is_active(inside_top, None));

@@ -72,19 +72,12 @@ pub const EXAMPLES: &[ExampleEntry] = &[
 pub fn surcharge_elastic() -> Result<Model> {
     let mesh = rectangle(20.0, 10.0, 16, 8, ElemType::T6)?;
     let mut materials = BTreeMap::new();
-    materials.insert(
-        "clay".into(),
-        MaterialSpec::elastic("clay", 2e4, 0.3, 18.0),
-    );
+    materials.insert("clay".into(), MaterialSpec::elastic("clay", 2e4, 0.3, 18.0));
     let mut region_material = BTreeMap::new();
     region_material.insert(1, "clay".into());
 
     let mut st = Stage::new("surcharge");
-    st.loads.push(StageLoad::Edge(EdgeLoad {
-        edge_set: "top".into(),
-        qn: 100.0,
-        qt: 0.0,
-    }));
+    st.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: 100.0, qt: 0.0 }));
 
     Ok(Model {
         analysis: Analysis::PlaneStrain,
@@ -133,11 +126,7 @@ pub fn plaxis_01a_footing() -> Result<Model> {
     region_material.insert(1, "sand".into());
 
     let mut st = Stage::new("footing_load");
-    st.loads.push(StageLoad::Edge(EdgeLoad {
-        edge_set: "footing".into(),
-        qn: 100.0,
-        qt: 0.0,
-    }));
+    st.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "footing".into(), qn: 100.0, qt: 0.0 }));
 
     Ok(Model {
         analysis: Analysis::Axisymmetric,
@@ -163,14 +152,7 @@ pub fn plaxis_bishop_slope() -> Result<Model> {
     // 10 m high 1:2 slope: toe at (10, 5), crest at (30, 15).
     let mut dom = Domain::new();
     dom.add_polygon(
-        vec![
-            [0.0, 0.0],
-            [45.0, 0.0],
-            [45.0, 15.0],
-            [30.0, 15.0],
-            [10.0, 5.0],
-            [0.0, 5.0],
-        ],
+        vec![[0.0, 0.0], [45.0, 0.0], [45.0, 15.0], [30.0, 15.0], [10.0, 5.0], [0.0, 5.0]],
         1,
         false,
         None,
@@ -187,8 +169,7 @@ pub fn plaxis_bishop_slope() -> Result<Model> {
     let mut materials = BTreeMap::new();
     materials.insert(
         "soil".into(),
-        MaterialSpec::mohr_coulomb("soil", 1e5, 0.3, 15.0, 20.0, 0.0, 20.0)
-            .with_rankine_apex(true),
+        MaterialSpec::mohr_coulomb("soil", 1e5, 0.3, 15.0, 20.0, 0.0, 20.0).with_rankine_apex(true),
     );
     let mut region_material = BTreeMap::new();
     region_material.insert(1, "soil".into());
@@ -228,14 +209,8 @@ pub fn plaxis_dupuit_seepage() -> Result<Model> {
     let mut st = Stage::new("steady_seepage");
     st.water = WaterCondition::seepage(
         vec![
-            HeadBC {
-                node_set: "left".into(),
-                head: 9.0,
-            },
-            HeadBC {
-                node_set: "right".into(),
-                head: 3.0,
-            },
+            HeadBC { node_set: "left".into(), head: 9.0 },
+            HeadBC { node_set: "right".into(), head: 3.0 },
         ],
         Vec::new(),
         Vec::new(),
@@ -268,12 +243,7 @@ pub fn lined_tunnel() -> Result<Model> {
         1,
         false,
         None,
-        vec![
-            Some("bottom".into()),
-            Some("right".into()),
-            Some("top".into()),
-            Some("left".into()),
-        ],
+        vec![Some("bottom".into()), Some("right".into()), Some("top".into()), Some("left".into())],
     );
     dom.add_polygon(circle(0.0, 0.0, 3.0, 24), 2, false, Some("tunnel".into()), Vec::new());
     let mesh = unstructured_mesh(&dom, 2.2, ElemType::T6)?;
@@ -345,12 +315,7 @@ pub fn rs2_intro_tunnel_trench() -> Result<Model> {
         1,
         false,
         None,
-        vec![
-            Some("bottom".into()),
-            Some("right".into()),
-            Some("top".into()),
-            Some("left".into()),
-        ],
+        vec![Some("bottom".into()), Some("right".into()), Some("top".into()), Some("left".into())],
     );
     dom.add_polygon(
         vec![[-4.0, -4.0], [4.0, -4.0], [4.0, 0.0], [-4.0, 0.0]],
@@ -407,12 +372,7 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
         1,
         false,
         None,
-        vec![
-            Some("bottom".into()),
-            Some("right".into()),
-            Some("top".into()),
-            Some("left".into()),
-        ],
+        vec![Some("bottom".into()), Some("right".into()), Some("top".into()), Some("left".into())],
     );
     dom.add_polygon(
         vec![[0.0, 8.0], [8.0, 8.0], [8.0, 12.0], [0.0, 12.0]],
@@ -434,9 +394,7 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| {
-            (a[0] - 8.0)
-                .hypot(a[1] - 10.0)
-                .total_cmp(&(b[0] - 8.0).hypot(b[1] - 10.0))
+            (a[0] - 8.0).hypot(a[1] - 10.0).total_cmp(&(b[0] - 8.0).hypot(b[1] - 10.0))
         })
         .map(|(i, _)| i)
         .unwrap_or(0);
@@ -455,8 +413,7 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
     let mut materials = BTreeMap::new();
     materials.insert(
         "sand".into(),
-        MaterialSpec::mohr_coulomb("sand", 4e4, 0.3, 15.0, 30.0, 0.0, 19.0)
-            .with_rankine_apex(true),
+        MaterialSpec::mohr_coulomb("sand", 4e4, 0.3, 15.0, 30.0, 0.0, 19.0).with_rankine_apex(true),
     );
     let mut region_material = BTreeMap::new();
     region_material.insert(1, "sand".into());
@@ -489,11 +446,7 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
             t_yield: 500.0,
             pretension: 0.0,
             spacing_out_of_plane: 2.0,
-            bond: Some(BondSlipSpec {
-                name: "grout".into(),
-                stiffness: 5e4,
-                strength: 120.0,
-            }),
+            bond: Some(BondSlipSpec { name: "grout".into(), stiffness: 5e4, strength: 120.0 }),
         },
     );
     bolts.insert(
@@ -539,9 +492,8 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
 pub fn unilateral_contact_block() -> Result<Model> {
     let mut mesh = rectangle(4.0, 4.0, 4, 4, ElemType::T3)?;
     // Horizontal midline y = 2.0 edges for unilateral contact seam.
-    let mid_nodes: Vec<usize> = (0..mesh.nn())
-        .filter(|&i| (mesh.coords[i][1] - 2.0).abs() < 1e-9)
-        .collect();
+    let mid_nodes: Vec<usize> =
+        (0..mesh.nn()).filter(|&i| (mesh.coords[i][1] - 2.0).abs() < 1e-9).collect();
     let mut seam_edges = Vec::new();
     for w in mid_nodes.windows(2) {
         seam_edges.push(vec![w[0], w[1]]);
@@ -555,26 +507,16 @@ pub fn unilateral_contact_block() -> Result<Model> {
     region_material.insert(1, "block".into());
 
     let mut interfaces = BTreeMap::new();
-    interfaces.insert(
-        "contact_seam".into(),
-        InterfaceSpec::unilateral_normal("contact_seam", 1e7, 0.0),
-    );
+    interfaces
+        .insert("contact_seam".into(), InterfaceSpec::unilateral_normal("contact_seam", 1e7, 0.0));
 
     let mut st1 = Stage::new("compress_close");
     st1.active_structures = BTreeSet::from(["contact_seam".into()]);
-    st1.displacements.push(Displacement {
-        node_set: "top".into(),
-        ux: None,
-        uy: Some(-0.01),
-    });
+    st1.displacements.push(Displacement { node_set: "top".into(), ux: None, uy: Some(-0.01) });
 
     let mut st2 = Stage::new("lift_open");
     st2.active_structures = BTreeSet::from(["contact_seam".into()]);
-    st2.displacements.push(Displacement {
-        node_set: "top".into(),
-        ux: None,
-        uy: Some(0.005),
-    });
+    st2.displacements.push(Displacement { node_set: "top".into(), ux: None, uy: Some(0.005) });
 
     Ok(Model {
         analysis: Analysis::PlaneStrain,

@@ -116,7 +116,12 @@ pub fn optional_value(
 }
 
 /// Settings of the stresses before the first stage. Returns `true` if changed.
-fn show_initial_stress(ui: &mut egui::Ui, level: &mut f64, model: &mut Model, selected: usize) -> bool {
+fn show_initial_stress(
+    ui: &mut egui::Ui,
+    level: &mut f64,
+    model: &mut Model,
+    selected: usize,
+) -> bool {
     let mut changed = false;
     let initial = &mut model.initial;
     match initial.mode {
@@ -266,7 +271,9 @@ pub fn show_material_editor(
                         0 => MaterialSpec::elastic(&name, 3e4, 0.3, 18.0),
                         1 => MaterialSpec::mohr_coulomb(&name, 5e4, 0.3, 15.0, 28.0, 0.0, 19.0)
                             .with_rankine_apex(true),
-                        2 => MaterialSpec::hoek_brown(&name, 2e6, 0.25, 2e4, 45.0, 10.0, 0.0, 5.0, 25.0),
+                        2 => MaterialSpec::hoek_brown(
+                            &name, 2e6, 0.25, 2e4, 45.0, 10.0, 0.0, 5.0, 25.0,
+                        ),
                         3 => MaterialSpec::mcc(
                             &name,
                             0.25,
@@ -424,41 +431,72 @@ pub fn show_material_editor(
 
                 match &mut mat.params {
                     ConstitutiveParams::Elastic { e, nu } => {
-                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(nu)
+                                    .prefix("nu: ")
+                                    .speed(0.01)
+                                    .range(-0.9..=0.495),
+                            )
+                            .changed();
                     }
                     ConstitutiveParams::MohrCoulomb {
-                        e,
-                        nu,
-                        c,
-                        phi,
-                        psi,
-                        rankine_at_apex,
-                        ..
+                        e, nu, c, phi, psi, rankine_at_apex, ..
                     } => {
-                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
-                        modified |= ui.add(egui::DragValue::new(c).prefix("c [kPa]: ").range(0.0..=1e6)).changed();
-                        modified |= ui.add(egui::DragValue::new(phi).prefix("phi [deg]: ").range(0.0..=89.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=*phi)).changed();
-                        modified |= ui.checkbox(rankine_at_apex, "Rankine tension cutoff at apex").changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(nu)
+                                    .prefix("nu: ")
+                                    .speed(0.01)
+                                    .range(-0.9..=0.495),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(c).prefix("c [kPa]: ").range(0.0..=1e6))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(phi).prefix("phi [deg]: ").range(0.0..=89.0))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=*phi))
+                            .changed();
+                        modified |= ui
+                            .checkbox(rankine_at_apex, "Rankine tension cutoff at apex")
+                            .changed();
                     }
-                    ConstitutiveParams::HoekBrown {
-                        e,
-                        nu,
-                        sigci,
-                        gsi,
-                        mi,
-                        d,
-                        psi,
-                    } => {
-                        modified |= ui.add(egui::DragValue::new(e).prefix("Erm [kPa]: ").speed(1e4)).changed();
-                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
-                        modified |= ui.add(egui::DragValue::new(sigci).prefix("sigci [kPa]: ").speed(500.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(gsi).prefix("GSI: ").range(1.0..=100.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(mi).prefix("mi: ").range(1.0..=40.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(d).prefix("D: ").speed(0.05).range(0.0..=1.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=45.0)).changed();
+                    ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi } => {
+                        modified |= ui
+                            .add(egui::DragValue::new(e).prefix("Erm [kPa]: ").speed(1e4))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(nu)
+                                    .prefix("nu: ")
+                                    .speed(0.01)
+                                    .range(-0.9..=0.495),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(sigci).prefix("sigci [kPa]: ").speed(500.0))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(gsi).prefix("GSI: ").range(1.0..=100.0))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(mi).prefix("mi: ").range(1.0..=40.0))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(d).prefix("D: ").speed(0.05).range(0.0..=1.0))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=45.0))
+                            .changed();
                         let (mb, s, a) = hb_parameters(*gsi, *mi, *d);
                         let ratio = hoek_diederichs_ratio(*gsi, *d);
                         ui.colored_label(
@@ -479,34 +517,91 @@ pub fn show_material_editor(
                             }
                         });
                     }
-                    ConstitutiveParams::ModifiedCamClay {
-                        nu,
-                        m,
-                        lam,
-                        kappa,
-                        e0,
-                        ocr,
-                        ..
-                    } => {
-                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
-                        modified |= ui.add(egui::DragValue::new(m).prefix("M: ").speed(0.05).range(0.1..=3.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(lam).prefix("lambda: ").speed(0.01).range(0.01..=1.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(kappa).prefix("kappa: ").speed(0.005).range(0.001..=*lam)).changed();
-                        modified |= ui.add(egui::DragValue::new(e0).prefix("e0: ").speed(0.05).range(0.1..=5.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(ocr).prefix("OCR: ").speed(0.1).range(1.0..=20.0)).changed();
+                    ConstitutiveParams::ModifiedCamClay { nu, m, lam, kappa, e0, ocr, .. } => {
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(nu)
+                                    .prefix("nu: ")
+                                    .speed(0.01)
+                                    .range(-0.9..=0.495),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(m).prefix("M: ").speed(0.05).range(0.1..=3.0))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(lam)
+                                    .prefix("lambda: ")
+                                    .speed(0.01)
+                                    .range(0.01..=1.0),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(kappa)
+                                    .prefix("kappa: ")
+                                    .speed(0.005)
+                                    .range(0.001..=*lam),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(e0)
+                                    .prefix("e0: ")
+                                    .speed(0.05)
+                                    .range(0.1..=5.0),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(ocr)
+                                    .prefix("OCR: ")
+                                    .speed(0.1)
+                                    .range(1.0..=20.0),
+                            )
+                            .changed();
                     }
                     ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, .. } => {
-                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
-                        modified |= ui.add(egui::DragValue::new(c).prefix("c [kPa]: ").range(0.0..=1e6)).changed();
-                        modified |= ui.add(egui::DragValue::new(phi).prefix("phi [deg]: ").range(0.0..=89.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=*phi)).changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(nu)
+                                    .prefix("nu: ")
+                                    .speed(0.01)
+                                    .range(-0.9..=0.495),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(c).prefix("c [kPa]: ").range(0.0..=1e6))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(phi).prefix("phi [deg]: ").range(0.0..=89.0))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(psi).prefix("psi [deg]: ").range(0.0..=*phi))
+                            .changed();
                     }
                     ConstitutiveParams::VonMises { e, nu, sy, h } => {
-                        modified |= ui.add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0)).changed();
-                        modified |= ui.add(egui::DragValue::new(nu).prefix("nu: ").speed(0.01).range(-0.9..=0.495)).changed();
-                        modified |= ui.add(egui::DragValue::new(sy).prefix("sy [kPa]: ").range(1.0..=1e6)).changed();
-                        modified |= ui.add(egui::DragValue::new(h).prefix("H [kPa]: ").speed(100.0)).changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(e).prefix("E [kPa]: ").speed(500.0))
+                            .changed();
+                        modified |= ui
+                            .add(
+                                egui::DragValue::new(nu)
+                                    .prefix("nu: ")
+                                    .speed(0.01)
+                                    .range(-0.9..=0.495),
+                            )
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(sy).prefix("sy [kPa]: ").range(1.0..=1e6))
+                            .changed();
+                        modified |= ui
+                            .add(egui::DragValue::new(h).prefix("H [kPa]: ").speed(100.0))
+                            .changed();
                     }
                     params => modified |= show_advanced_law(ui, params),
                 }
@@ -559,11 +654,8 @@ pub fn show_stage_manager(
     let mut modified = false;
     let mut open = ed.show_stages;
     let all_regions = model.mesh.regions();
-    let all_structs: Vec<String> = model
-        .mesh
-        .structural_blocks()
-        .filter_map(|(_, b)| b.tag.clone())
-        .collect();
+    let all_structs: Vec<String> =
+        model.mesh.structural_blocks().filter_map(|(_, b)| b.tag.clone()).collect();
     let edge_sets: Vec<String> = model.mesh.edge_sets.keys().cloned().collect();
     let node_sets: Vec<String> = model.mesh.node_sets.keys().cloned().collect();
     let mat_names: Vec<String> = model.materials.keys().cloned().collect();
@@ -605,11 +697,7 @@ pub fn show_stage_manager(
             // Stage timeline strip.
             ui.horizontal_wrapped(|ui| {
                 for (i, st) in model.stages.iter().enumerate() {
-                    ui.selectable_value(
-                        selected_stage,
-                        i,
-                        format!("{}. {}", i + 1, st.name),
-                    );
+                    ui.selectable_value(selected_stage, i, format!("{}. {}", i + 1, st.name));
                 }
                 ui.add(egui::TextEdit::singleline(&mut ed.new_stage_name).desired_width(90.0));
                 if ui.button("+ Add Stage").clicked() {
@@ -691,7 +779,8 @@ pub fn show_stage_manager(
                                 continue;
                             }
                             let grout = bond_tag(tag);
-                            let parts = [tag, &grout].into_iter().filter(|t| all_structs.contains(t));
+                            let parts =
+                                [tag, &grout].into_iter().filter(|t| all_structs.contains(t));
                             let mut on = st.active_structures.contains(tag);
                             if ui.checkbox(&mut on, tag).changed() {
                                 for part in parts {
@@ -753,10 +842,8 @@ pub fn show_stage_manager(
                         });
                     ui.add(egui::DragValue::new(&mut ed.new_head_val).prefix("h: "));
                     if ui.button("+ Head").clicked() && node_sets.contains(&ed.new_head_set) {
-                        let bc = HeadBC {
-                            node_set: ed.new_head_set.clone(),
-                            head: ed.new_head_val,
-                        };
+                        let bc =
+                            HeadBC { node_set: ed.new_head_set.clone(), head: ed.new_head_val };
                         match &mut st.water {
                             WaterCondition::Seepage { head_bcs, .. } => head_bcs.push(bc),
                             _ => {
@@ -781,10 +868,7 @@ pub fn show_stage_manager(
                         });
                     ui.add(egui::DragValue::new(&mut ed.new_flux_q).prefix("q: ").speed(1e-6));
                     if ui.button("+ Flux").clicked() && edge_sets.contains(&ed.new_flux_edge) {
-                        let fbc = FluxBC {
-                            edge_set: ed.new_flux_edge.clone(),
-                            q: ed.new_flux_q,
-                        };
+                        let fbc = FluxBC { edge_set: ed.new_flux_edge.clone(), q: ed.new_flux_q };
                         if let WaterCondition::Seepage { flux_bcs, .. } = &mut st.water {
                             flux_bcs.push(fbc);
                             modified = true;
@@ -831,8 +915,7 @@ pub fn show_stage_manager(
                             }
                         });
                     if ui.button("Set").clicked() && mat_names.contains(&ed.override_mat) {
-                        st.material_override
-                            .insert(ed.override_region, ed.override_mat.clone());
+                        st.material_override.insert(ed.override_region, ed.override_mat.clone());
                         modified = true;
                     }
                     if !st.material_override.is_empty() && ui.button("Clear").clicked() {
@@ -851,8 +934,16 @@ pub fn show_stage_manager(
                                 ui.selectable_value(&mut ed.new_disp_set, ns.clone(), ns);
                             }
                         });
-                    ui.add(egui::TextEdit::singleline(&mut ed.new_disp_ux).hint_text("ux").desired_width(48.0));
-                    ui.add(egui::TextEdit::singleline(&mut ed.new_disp_uy).hint_text("uy").desired_width(48.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.new_disp_ux)
+                            .hint_text("ux")
+                            .desired_width(48.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ed.new_disp_uy)
+                            .hint_text("uy")
+                            .desired_width(48.0),
+                    );
                     if ui.button("+ Disp").clicked() && node_sets.contains(&ed.new_disp_set) {
                         let ux = ed.new_disp_ux.trim().parse::<f64>().ok();
                         let uy = ed.new_disp_uy.trim().parse::<f64>().ok();
@@ -934,9 +1025,7 @@ pub fn show_stage_manager(
                         .selectable_value(&mut model.settings.method, m, format!("{m:?}"))
                         .changed();
                 }
-                modified |= ui
-                    .checkbox(&mut model.settings.line_search, "Line search")
-                    .changed();
+                modified |= ui.checkbox(&mut model.settings.line_search, "Line search").changed();
             });
         });
     ed.show_stages = open;
@@ -990,7 +1079,8 @@ fn show_time(ui: &mut egui::Ui, st: &mut Stage, sets: &[String], picked: &mut St
     let mut changed = false;
     ui.horizontal(|ui| {
         let mut lasts = st.time.is_some();
-        let hint = "Excess pore pressures of undrained materials dissipate by flow during the stage";
+        let hint =
+            "Excess pore pressures of undrained materials dissipate by flow during the stage";
         if ui.checkbox(&mut lasts, "Takes time").on_hover_text(hint).changed() {
             st.time = lasts.then(|| StageTime::new(30.0 * DAY));
             st.drained &= !lasts;
@@ -1012,17 +1102,21 @@ fn show_time(ui: &mut egui::Ui, st: &mut Stage, sets: &[String], picked: &mut St
             changed = true;
         }
         let transient = egui::Checkbox::new(&mut time.transient_seepage, "Transient seepage");
-        let hint = "Heads start from the stage before instead of being steady at once. For drained \
+        let hint =
+            "Heads start from the stage before instead of being steady at once. For drained \
                     materials: in undrained ones it would count the delay twice";
         changed |= ui.add_enabled(seeps, transient).on_hover_text(hint).changed();
     });
     ui.horizontal(|ui| {
         ui.label("Drains:");
-        egui::ComboBox::from_id_salt("drain_set").selected_text(picked.as_str()).show_ui(ui, |ui| {
-            for set in sets {
-                ui.selectable_value(picked, set.clone(), set);
-            }
-        });
+        egui::ComboBox::from_id_salt("drain_set").selected_text(picked.as_str()).show_ui(
+            ui,
+            |ui| {
+                for set in sets {
+                    ui.selectable_value(picked, set.clone(), set);
+                }
+            },
+        );
         let known = sets.contains(picked);
         let hint = "The head does not rise above the given one here, and excess pressure leaves";
         if ui.add_enabled(known, egui::Button::new("+ Drain")).on_hover_text(hint).clicked() {
@@ -1039,7 +1133,8 @@ fn show_time(ui: &mut egui::Ui, st: &mut Stage, sets: &[String], picked: &mut St
     st.drains.retain_mut(|d| {
         ui.horizontal(|ui| {
             ui.label(format!("{} (drain)", d.node_set));
-            changed |= ui.add(egui::DragValue::new(&mut d.head).prefix("head: ").speed(0.1)).changed();
+            changed |=
+                ui.add(egui::DragValue::new(&mut d.head).prefix("head: ").speed(0.1)).changed();
             let gone = ui.small_button("x").clicked();
             changed |= gone;
             !gone
@@ -1060,12 +1155,7 @@ fn show_time(ui: &mut egui::Ui, st: &mut Stage, sets: &[String], picked: &mut St
 
 /// List the seepage conditions of a stage for editing and deleting. Returns `true` if changed.
 fn show_seepage_conditions(ui: &mut egui::Ui, water: &mut WaterCondition) -> bool {
-    let WaterCondition::Seepage {
-        head_bcs,
-        flux_bcs,
-        seepage_faces,
-    } = water
-    else {
+    let WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } = water else {
         return false;
     };
     let mut changed = false;
@@ -1110,46 +1200,42 @@ pub fn show_boundary_editor(
     let mut modified = false;
     let mut open = ed.show_boundaries;
     let node_sets: Vec<String> = model.mesh.node_sets.keys().cloned().collect();
-    egui::Window::new("Boundary Fixities")
-        .open(&mut open)
-        .default_width(380.0)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("fix_set_cb")
-                    .selected_text(&ed.new_fix_set)
-                    .show_ui(ui, |ui| {
-                        for ns in &node_sets {
-                            ui.selectable_value(&mut ed.new_fix_set, ns.clone(), ns);
-                        }
-                    });
-                ui.checkbox(&mut ed.new_fix_ux, "ux");
-                ui.checkbox(&mut ed.new_fix_uy, "uy");
-                ui.checkbox(&mut ed.new_fix_rz, "rz");
-                if ui.button("Add").clicked() && node_sets.contains(&ed.new_fix_set) {
-                    model
-                        .fixities
-                        .push(Fixity::new(&ed.new_fix_set, ed.new_fix_ux, ed.new_fix_uy).with_rz(ed.new_fix_rz));
-                    modified = true;
-                }
-            });
-            ui.separator();
-            let mut rem = None;
-            for (i, fx) in model.fixities.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "{}: ux={}, uy={}, rz={}",
-                        fx.node_set, fx.ux, fx.uy, fx.rz
-                    ));
-                    if ui.small_button("x").clicked() {
-                        rem = Some(i);
+    egui::Window::new("Boundary Fixities").open(&mut open).default_width(380.0).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("fix_set_cb").selected_text(&ed.new_fix_set).show_ui(
+                ui,
+                |ui| {
+                    for ns in &node_sets {
+                        ui.selectable_value(&mut ed.new_fix_set, ns.clone(), ns);
                     }
-                });
-            }
-            if let Some(i) = rem {
-                model.fixities.remove(i);
+                },
+            );
+            ui.checkbox(&mut ed.new_fix_ux, "ux");
+            ui.checkbox(&mut ed.new_fix_uy, "uy");
+            ui.checkbox(&mut ed.new_fix_rz, "rz");
+            if ui.button("Add").clicked() && node_sets.contains(&ed.new_fix_set) {
+                model.fixities.push(
+                    Fixity::new(&ed.new_fix_set, ed.new_fix_ux, ed.new_fix_uy)
+                        .with_rz(ed.new_fix_rz),
+                );
                 modified = true;
             }
         });
+        ui.separator();
+        let mut rem = None;
+        for (i, fx) in model.fixities.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}: ux={}, uy={}, rz={}", fx.node_set, fx.ux, fx.uy, fx.rz));
+                if ui.small_button("x").clicked() {
+                    rem = Some(i);
+                }
+            });
+        }
+        if let Some(i) = rem {
+            model.fixities.remove(i);
+            modified = true;
+        }
+    });
     ed.show_boundaries = open;
     modified
 }
@@ -1324,59 +1410,93 @@ pub fn show_project_properties(
     }
     let mut modified = false;
     let mut open = ed.show_project_props;
-    egui::Window::new("Project Properties")
-        .open(&mut open)
-        .default_width(360.0)
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Analysis:");
-                modified |= ui
-                    .selectable_value(&mut model.analysis, Analysis::PlaneStrain, "Plane Strain")
-                    .changed();
-                modified |= ui
-                    .selectable_value(&mut model.analysis, Analysis::Axisymmetric, "Axisymmetric")
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Gauss Order:");
-                modified |= ui
-                    .selectable_value(&mut model.settings.gauss_order, GaussOrder::Default, "Default")
-                    .changed();
-                modified |= ui
-                    .selectable_value(&mut model.settings.gauss_order, GaussOrder::Reduced, "Reduced")
-                    .on_hover_text("2 x 2 points in Q8, which then does not lock in undrained stages")
-                    .changed();
-                modified |= ui
-                    .selectable_value(&mut model.settings.gauss_order, GaussOrder::High, "High")
-                    .changed();
-            });
+    egui::Window::new("Project Properties").open(&mut open).default_width(360.0).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Analysis:");
             modified |= ui
-                .checkbox(&mut model.settings.mixed_undrained, "Pore pressures as unknowns when undrained")
-                .on_hover_text("Needed for T3 meshes, which are far too stiff without it")
-                .changed();
-            ui.separator();
-            modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.max_iter).prefix("max_iter: ").range(1..=200))
+                .selectable_value(&mut model.analysis, Analysis::PlaneStrain, "Plane Strain")
                 .changed();
             modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.tol_force).prefix("tol_force: ").speed(1e-4).range(1e-8..=0.1))
-                .changed();
-            modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.tol_energy).prefix("tol_energy: ").speed(1e-4).range(1e-8..=0.1))
-                .changed();
-            modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.dlam0).prefix("dlam0: ").speed(0.01).range(1e-4..=1.0))
-                .changed();
-            modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.dlam_min).prefix("dlam_min: ").speed(1e-4).range(1e-6..=0.5))
-                .changed();
-            modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.dlam_max).prefix("dlam_max: ").speed(0.05).range(0.01..=1.0))
-                .changed();
-            modified |= ui
-                .add(egui::DragValue::new(&mut model.settings.apex_stiffness_ratio).prefix("apex_ratio: ").speed(1e-4).range(0.0..=1.0))
+                .selectable_value(&mut model.analysis, Analysis::Axisymmetric, "Axisymmetric")
                 .changed();
         });
+        ui.horizontal(|ui| {
+            ui.label("Gauss Order:");
+            modified |= ui
+                .selectable_value(&mut model.settings.gauss_order, GaussOrder::Default, "Default")
+                .changed();
+            modified |= ui
+                .selectable_value(&mut model.settings.gauss_order, GaussOrder::Reduced, "Reduced")
+                .on_hover_text("2 x 2 points in Q8, which then does not lock in undrained stages")
+                .changed();
+            modified |= ui
+                .selectable_value(&mut model.settings.gauss_order, GaussOrder::High, "High")
+                .changed();
+        });
+        modified |= ui
+            .checkbox(
+                &mut model.settings.mixed_undrained,
+                "Pore pressures as unknowns when undrained",
+            )
+            .on_hover_text("Needed for T3 meshes, which are far too stiff without it")
+            .changed();
+        ui.separator();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.max_iter)
+                    .prefix("max_iter: ")
+                    .range(1..=200),
+            )
+            .changed();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.tol_force)
+                    .prefix("tol_force: ")
+                    .speed(1e-4)
+                    .range(1e-8..=0.1),
+            )
+            .changed();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.tol_energy)
+                    .prefix("tol_energy: ")
+                    .speed(1e-4)
+                    .range(1e-8..=0.1),
+            )
+            .changed();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.dlam0)
+                    .prefix("dlam0: ")
+                    .speed(0.01)
+                    .range(1e-4..=1.0),
+            )
+            .changed();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.dlam_min)
+                    .prefix("dlam_min: ")
+                    .speed(1e-4)
+                    .range(1e-6..=0.5),
+            )
+            .changed();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.dlam_max)
+                    .prefix("dlam_max: ")
+                    .speed(0.05)
+                    .range(0.01..=1.0),
+            )
+            .changed();
+        modified |= ui
+            .add(
+                egui::DragValue::new(&mut model.settings.apex_stiffness_ratio)
+                    .prefix("apex_ratio: ")
+                    .speed(1e-4)
+                    .range(0.0..=1.0),
+            )
+            .changed();
+    });
     ed.show_project_props = open;
     modified
 }

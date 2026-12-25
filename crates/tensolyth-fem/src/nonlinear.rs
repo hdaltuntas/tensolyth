@@ -73,11 +73,7 @@ where
         return Ok((
             Vec::new(),
             Vec::new(),
-            NonlinearStats {
-                steps: 0,
-                total_iters: 0,
-                final_rel_force: 0.0,
-            },
+            NonlinearStats { steps: 0, total_iters: 0, final_rel_force: 0.0 },
         ));
     }
 
@@ -107,11 +103,8 @@ where
             df_free_norm2 += df_stage[d] * df_stage[d];
         }
     }
-    let has_external_load = df_free_norm2 > 0.0
-        || f_target
-            .iter()
-            .enumerate()
-            .any(|(d, &v)| !is_fixed[d] && v != 0.0);
+    let has_external_load =
+        df_free_norm2 > 0.0 || f_target.iter().enumerate().any(|(d, &v)| !is_fixed[d] && v != 0.0);
     let mut f_scale = df_free_norm2
         .sqrt()
         .max(
@@ -230,12 +223,7 @@ where
             // Under pure displacement control (zero external free-DOF loads), scale residual
             // against internal/reaction force magnitude rather than a hardcoded 1.0 kN constant.
             if !has_external_load {
-                let fint_norm = ev
-                    .f_int
-                    .iter()
-                    .map(|v| v * v)
-                    .sum::<f64>()
-                    .sqrt();
+                let fint_norm = ev.f_int.iter().map(|v| v * v).sum::<f64>().sqrt();
                 if fint_norm.is_finite() && fint_norm > 0.0 {
                     f_scale = fint_norm;
                 }
@@ -412,13 +400,5 @@ where
         }
     }
 
-    Ok((
-        u_comm,
-        reactions,
-        NonlinearStats {
-            steps,
-            total_iters,
-            final_rel_force: final_rel,
-        },
-    ))
+    Ok((u_comm, reactions, NonlinearStats { steps, total_iters, final_rel_force: final_rel }))
 }

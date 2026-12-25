@@ -108,7 +108,9 @@ impl JointedRock {
             let tol = if round < 60 { 1e-9 } else { 1e-6 } * size;
             let mut moved = false;
             for joint in &self.joints {
-                let Some((u, how)) = joint.movement(joint.traction(&out.sig), tol) else { continue };
+                let Some((u, how)) = joint.movement(joint.traction(&out.sig), tol) else {
+                    continue;
+                };
                 for i in 0..4 {
                     out.sig[i] -= joint.relief[0][i] * u[0] + joint.relief[1][i] * u[1];
                     slipped[i] += joint.on_joint[0][i] * u[0] + joint.on_joint[1][i] * u[1];

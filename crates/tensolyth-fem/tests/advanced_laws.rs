@@ -96,7 +96,9 @@ fn soft_ground_goes_on_settling() {
     };
     let stages = vec![timed("load", 1.0), timed("to 100 d", 99.0), timed("to 1000 d", 900.0)];
     for drainage in [Drainage::Drained, Drainage::UndrainedA] {
-        let soil = clay(Some(mu)).with_drainage(drainage, None).with_hydraulics([1e-6, 1e-6], [1.0, 2.0, 1e-4]);
+        let soil = clay(Some(mu))
+            .with_drainage(drainage, None)
+            .with_hydraulics([1e-6, 1e-6], [1.0, 2.0, 1e-4]);
         let model = model(mesh.clone(), soil, stages.clone());
         let res = run_model(&model).unwrap();
         let s = [0, 1, 2].map(|i| settlement(&model, &res, i));
@@ -163,8 +165,8 @@ fn slope_is_as_safe_in_any_law_with_its_strength() {
         let options = SrfOptions { f_first: 1.5, growth: 1.16, tol: 0.3, ..SrfOptions::default() };
         strength_reduction(&model, &options, None).unwrap().factor
     };
-    let plain = MaterialSpec::mohr_coulomb("soil", 1e5, 0.3, 15.0, 20.0, 0.0, 20.0)
-        .with_rankine_apex(true);
+    let plain =
+        MaterialSpec::mohr_coulomb("soil", 1e5, 0.3, 15.0, 20.0, 0.0, 20.0).with_rankine_apex(true);
     // All hold at 1.5 and fail at 1.74.
     let expected = factor(plain.clone());
     let hard = factor(MaterialSpec::hardening_soil("soil", 30_000.0, 15.0, 20.0, 20.0));
@@ -266,7 +268,12 @@ fn tunnels_close_more_in_weaker_rock() {
     let layered = closure(layered);
     assert!(layered.iter().all(|u| *u > 1.1 * whole[0]), "{layered:?} {whole:?}");
     let stiff = ConstitutiveParams::TransverselyIsotropic {
-        e: 5e6, e_n: 1e6, nu: 0.25, nu_n: 0.1, g_n: 0.8e6, angle: 0.0,
+        e: 5e6,
+        e_n: 1e6,
+        nu: 0.25,
+        nu_n: 0.1,
+        g_n: 0.8e6,
+        angle: 0.0,
     };
     let shale = closure(rock.with_params(stiff));
     assert!(shale[1] > 1.5 * shale[0], "{shale:?}");
@@ -320,7 +327,12 @@ fn tunnels_stand_in_joint_networks() {
             moved(1)
         };
         let (rough, smooth) = (most(30.0), most(20.0));
-        println!("{kind:?}: {:.3} and {:.3} mm, intact about {:.3}", 1e3 * rough, 1e3 * smooth, 1e3 * intact);
+        println!(
+            "{kind:?}: {:.3} and {:.3} mm, intact about {:.3}",
+            1e3 * rough,
+            1e3 * smooth,
+            1e3 * intact
+        );
         assert!(rough > intact && smooth > rough, "{kind:?}");
     }
 }

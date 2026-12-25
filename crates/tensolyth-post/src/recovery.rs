@@ -301,10 +301,7 @@ fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> 
         }
         for (mid, sum_v) in mid_sum {
             let c = mid_cnt[&mid] as f64;
-            reg_nodal.insert(
-                mid,
-                [sum_v[0] / c, sum_v[1] / c, sum_v[2] / c, sum_v[3] / c],
-            );
+            reg_nodal.insert(mid, [sum_v[0] / c, sum_v[1] / c, sum_v[2] / c, sum_v[3] / c]);
         }
 
         // Accumulate region-recovered stresses into global nodal array.
@@ -470,20 +467,11 @@ pub fn nodal_scalar_field(mesh: &Mesh, stage: &StageResult, field: ScalarField) 
         ScalarField::DispMag => stage
             .u
             .iter()
-            .map(|p| {
-                if p[0].is_finite() && p[1].is_finite() {
-                    p[0].hypot(p[1])
-                } else {
-                    f64::NAN
-                }
-            })
+            .map(|p| if p[0].is_finite() && p[1].is_finite() { p[0].hypot(p[1]) } else { f64::NAN })
             .collect(),
         ScalarField::Ux => stage.u.iter().map(|p| p[0]).collect(),
         ScalarField::Uy => stage.u.iter().map(|p| p[1]).collect(),
-        ScalarField::Head => stage
-            .head
-            .clone()
-            .unwrap_or_else(|| vec![f64::NAN; nn]),
+        ScalarField::Head => stage.head.clone().unwrap_or_else(|| vec![f64::NAN; nn]),
         ScalarField::Sxx
         | ScalarField::Syy
         | ScalarField::Szz
@@ -566,15 +554,7 @@ fn average_gp_scalar(
         // FIX (Post #3): do not fabricate zeros for drained stages with no excess pore pressure.
         return vec![f64::NAN; nn];
     }
-    (0..nn)
-        .map(|i| {
-            if cnt[i] > 0 {
-                sum[i] / (cnt[i] as f64)
-            } else {
-                f64::NAN
-            }
-        })
-        .collect()
+    (0..nn).map(|i| if cnt[i] > 0 { sum[i] / (cnt[i] as f64) } else { f64::NAN }).collect()
 }
 
 #[cfg(test)]

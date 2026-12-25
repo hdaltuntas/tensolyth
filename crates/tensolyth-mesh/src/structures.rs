@@ -17,9 +17,10 @@ use tensolyth_model::{ElementBlock, Mesh};
 
 /// Add Timoshenko `BEAM2` elements along a named edge set.
 pub fn add_beams(mesh: &Mesh, edge_set: &str, tag: &str) -> Result<Mesh> {
-    let edges = mesh.edge_sets.get(edge_set).ok_or_else(|| {
-        TensoLythError::Mesh(format!("add_beams: unknown edge_set '{edge_set}'"))
-    })?;
+    let edges = mesh
+        .edge_sets
+        .get(edge_set)
+        .ok_or_else(|| TensoLythError::Mesh(format!("add_beams: unknown edge_set '{edge_set}'")))?;
     let mut conn = Vec::with_capacity(edges.len() * 2);
     for e in edges {
         if e.len() == 3 {
@@ -30,21 +31,14 @@ pub fn add_beams(mesh: &Mesh, edge_set: &str, tag: &str) -> Result<Mesh> {
         }
     }
     let mut out = mesh.clone();
-    out.blocks.push(ElementBlock::new(
-        ElemType::Beam2,
-        conn,
-        None,
-        Some(tag.to_string()),
-    )?);
+    out.blocks.push(ElementBlock::new(ElemType::Beam2, conn, None, Some(tag.to_string()))?);
     Ok(out)
 }
 
 /// Add a single 2-node `BAR2` (end-anchored bolt/anchor) between `head_node` and `anchor_node`.
 pub fn add_bar(mesh: &Mesh, head_node: usize, anchor_node: usize, tag: &str) -> Result<Mesh> {
     if head_node >= mesh.nn() || anchor_node >= mesh.nn() || head_node == anchor_node {
-        return Err(TensoLythError::Mesh(
-            "add_bar: invalid or identical node indices".into(),
-        ));
+        return Err(TensoLythError::Mesh("add_bar: invalid or identical node indices".into()));
     }
     let mut out = mesh.clone();
     out.blocks.push(ElementBlock::new(
@@ -60,9 +54,7 @@ pub fn add_bar(mesh: &Mesh, head_node: usize, anchor_node: usize, tag: &str) -> 
 /// and keeping `node_sets["all"]` synchronized.
 pub fn add_embedded_bonded_bar(mesh: &Mesh, edge_set: &str, tag: &str) -> Result<Mesh> {
     let edges = mesh.edge_sets.get(edge_set).ok_or_else(|| {
-        TensoLythError::Mesh(format!(
-            "add_embedded_bonded_bar: unknown edge_set '{edge_set}'"
-        ))
+        TensoLythError::Mesh(format!("add_embedded_bonded_bar: unknown edge_set '{edge_set}'"))
     })?;
     let mut out = mesh.clone();
     let mut host_to_slip: HashMap<usize, usize> = HashMap::new();
@@ -77,25 +69,16 @@ pub fn add_embedded_bonded_bar(mesh: &Mesh, edge_set: &str, tag: &str) -> Result
     };
 
     for e in edges {
-        let segs: Vec<(usize, usize)> = if e.len() == 3 {
-            vec![(e[0], e[2]), (e[2], e[1])]
-        } else {
-            vec![(e[0], e[1])]
-        };
+        let segs: Vec<(usize, usize)> =
+            if e.len() == 3 { vec![(e[0], e[2]), (e[2], e[1])] } else { vec![(e[0], e[1])] };
         for (h0, h1) in segs {
             let s0 = get_slip(h0, &mut out.coords);
             let s1 = get_slip(h1, &mut out.coords);
             conn.extend_from_slice(&[h0, h1, s0, s1]);
         }
     }
-    out.blocks.push(ElementBlock::new(
-        ElemType::Bond4,
-        conn,
-        None,
-        Some(tag.to_string()),
-    )?);
-    out.node_sets
-        .insert("all".into(), (0..out.coords.len()).collect());
+    out.blocks.push(ElementBlock::new(ElemType::Bond4, conn, None, Some(tag.to_string()))?);
+    out.node_sets.insert("all".into(), (0..out.coords.len()).collect());
     Ok(out)
 }
 
@@ -113,9 +96,7 @@ pub fn add_unbonded_tendon(
         || tail_slip_node >= mesh.nn()
         || head_node == tail_host_node
     {
-        return Err(TensoLythError::Mesh(
-            "add_unbonded_tendon: invalid node indices".into(),
-        ));
+        return Err(TensoLythError::Mesh("add_unbonded_tendon: invalid node indices".into()));
     }
     let mut out = mesh.clone();
     out.blocks.push(ElementBlock::new(
@@ -132,10 +113,7 @@ pub fn add_unbonded_tendon(
 pub fn merge_bolt_blocks(mesh: &mut Mesh) {
     let mut merged: Vec<ElementBlock> = Vec::with_capacity(mesh.blocks.len());
     for block in std::mem::take(&mut mesh.blocks) {
-        let joins = matches!(
-            block.etype,
-            ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3
-        );
+        let joins = matches!(block.etype, ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3);
         let same = |b: &&mut ElementBlock| b.etype == block.etype && b.tag == block.tag;
         match merged.iter_mut().find(|b| joins && same(b)) {
             Some(first) => first.conn.extend(block.conn),
@@ -155,22 +133,13 @@ pub enum InterfaceSide {
 /// Extract the boundary sub-edges of a continuum element as `Vec<Vec<usize>>` (`[c0, c1]` or `[c0, c1, mid]`).
 pub(crate) fn continuum_elem_edges(etype: ElemType, el: &[usize]) -> Vec<Vec<usize>> {
     match etype {
-        ElemType::T3 => vec![
-            vec![el[0], el[1]],
-            vec![el[1], el[2]],
-            vec![el[2], el[0]],
-        ],
-        ElemType::T6 => vec![
-            vec![el[0], el[1], el[3]],
-            vec![el[1], el[2], el[4]],
-            vec![el[2], el[0], el[5]],
-        ],
-        ElemType::Q4 => vec![
-            vec![el[0], el[1]],
-            vec![el[1], el[2]],
-            vec![el[2], el[3]],
-            vec![el[3], el[0]],
-        ],
+        ElemType::T3 => vec![vec![el[0], el[1]], vec![el[1], el[2]], vec![el[2], el[0]]],
+        ElemType::T6 => {
+            vec![vec![el[0], el[1], el[3]], vec![el[1], el[2], el[4]], vec![el[2], el[0], el[5]]]
+        }
+        ElemType::Q4 => {
+            vec![vec![el[0], el[1]], vec![el[1], el[2]], vec![el[2], el[3]], vec![el[3], el[0]]]
+        }
         ElemType::Q8 => vec![
             vec![el[0], el[1], el[4]],
             vec![el[1], el[2], el[5]],
@@ -208,15 +177,8 @@ fn collect_exterior_nodes(
     for (_, b) in mesh.continuum_blocks() {
         for e in 0..b.ne() {
             for sub in continuum_elem_edges(b.etype, b.elem(e)) {
-                let key = if sub[0] < sub[1] {
-                    (sub[0], sub[1])
-                } else {
-                    (sub[1], sub[0])
-                };
-                edge_info
-                    .entry(key)
-                    .and_modify(|entry| entry.0 += 1)
-                    .or_insert((1, sub));
+                let key = if sub[0] < sub[1] { (sub[0], sub[1]) } else { (sub[1], sub[0]) };
+                edge_info.entry(key).and_modify(|entry| entry.0 += 1).or_insert((1, sub));
             }
         }
     }
@@ -284,8 +246,7 @@ pub fn insert_interface(
     let mut sorted_line_nodes: Vec<usize> = line_nodes.iter().copied().collect();
     sorted_line_nodes.sort_unstable();
     for &nid in &sorted_line_nodes {
-        let is_buried_tip =
-            corner_degree.get(&nid) == Some(&1) && !exterior_nodes.contains(&nid);
+        let is_buried_tip = corner_degree.get(&nid) == Some(&1) && !exterior_nodes.contains(&nid);
         if is_buried_tip {
             orig_to_copy.insert(nid, nid);
         } else {
@@ -311,9 +272,7 @@ pub fn insert_interface(
         let n_elems = ElementBlock::ne(block);
         for e in 0..n_elems {
             let slice = &mut block.conn[e * nen..(e + 1) * nen];
-            if !slice.iter().any(|n| {
-                orig_to_copy.get(n).is_some_and(|&c| c != *n)
-            }) {
+            if !slice.iter().any(|n| orig_to_copy.get(n).is_some_and(|&c| c != *n)) {
                 continue;
             }
             // Centroid of the element.
@@ -374,8 +333,7 @@ pub fn insert_interface(
                             (old_sub[1], old_sub[0])
                         };
                         if !split_edge_keys.contains(&key) {
-                            remapped_non_split_edges
-                                .insert(key, (old_sub[0], old_sub[1], new_sub));
+                            remapped_non_split_edges.insert(key, (old_sub[0], old_sub[1], new_sub));
                         }
                     }
                 }
@@ -415,17 +373,8 @@ pub fn insert_interface(
         }
     }
 
-    let iface_etype = if is_quad {
-        ElemType::Iface6
-    } else {
-        ElemType::Iface4
-    };
-    out.blocks.push(ElementBlock::new(
-        iface_etype,
-        iface_conn,
-        None,
-        Some(tag.to_string()),
-    )?);
+    let iface_etype = if is_quad { ElemType::Iface6 } else { ElemType::Iface4 };
+    out.blocks.push(ElementBlock::new(iface_etype, iface_conn, None, Some(tag.to_string()))?);
 
     // Protected structural/interface set names that must NOT be mutated by boundary synchronization.
     let mut protected_sets: HashSet<String> = HashSet::new();
@@ -451,11 +400,7 @@ pub fn insert_interface(
             continue;
         }
         for edge in set_edges.iter_mut() {
-            let key = if edge[0] < edge[1] {
-                (edge[0], edge[1])
-            } else {
-                (edge[1], edge[0])
-            };
+            let key = if edge[0] < edge[1] { (edge[0], edge[1]) } else { (edge[1], edge[0]) };
             if let Some((ref_u, ref_v, new_sub)) = remapped_non_split_edges.get(&key) {
                 if edge[0] == *ref_u && edge[1] == *ref_v {
                     *edge = new_sub.clone();
@@ -509,8 +454,7 @@ pub fn insert_interface(
     out.edge_sets.insert(format!("{tag}:face2"), face2_edges);
     out.node_sets.insert(format!("{tag}:face1"), f1_nodes);
     out.node_sets.insert(format!("{tag}:face2"), f2_nodes);
-    out.node_sets
-        .insert("all".into(), (0..out.coords.len()).collect());
+    out.node_sets.insert("all".into(), (0..out.coords.len()).collect());
 
     Ok(out)
 }
@@ -567,8 +511,5 @@ pub fn insert_joined_interface(
 
 /// Summary of node/edge sets for convenience.
 pub fn list_sets(mesh: &Mesh) -> BTreeMap<String, usize> {
-    mesh.node_sets
-        .iter()
-        .map(|(k, v)| (k.clone(), v.len()))
-        .collect()
+    mesh.node_sets.iter().map(|(k, v)| (k.clone(), v.len())).collect()
 }

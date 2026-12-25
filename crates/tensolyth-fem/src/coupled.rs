@@ -125,8 +125,7 @@ impl Coupling {
                     flow: vec![0.0; nc * nc],
                 };
                 let at = |g: usize| e * geom.ngp + g;
-                let shape: Vec<_> =
-                    geom.n_gp.iter().map(|n| at_corners(b.etype, n)).collect();
+                let shape: Vec<_> = geom.n_gp.iter().map(|n| at_corners(b.etype, n)).collect();
                 let size: f64 = (0..geom.ngp).map(|g| geom.wdet[at(g)]).sum();
                 let mean = |a: usize| {
                     (0..geom.ngp).map(|g| shape[g][a] * geom.wdet[at(g)]).sum::<f64>() / size

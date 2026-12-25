@@ -34,11 +34,8 @@ pub fn add_body_forces(
             for g in 0..geom.ngp {
                 let idx = e * geom.ngp + g;
                 let p = pore_b.get(idx).copied().unwrap_or(0.0);
-                let gamma = if p > 0.0 && mat.gamma_sat > 0.0 {
-                    mat.gamma_sat
-                } else {
-                    mat.gamma_unsat
-                };
+                let gamma =
+                    if p > 0.0 && mat.gamma_sat > 0.0 { mat.gamma_sat } else { mat.gamma_unsat };
                 if gamma == 0.0 {
                     continue;
                 }
@@ -104,17 +101,14 @@ pub fn add_edge_load(
     interior_map: &HashMap<(usize, usize), [f64; 2]>,
     f_ext: &mut [f64],
 ) -> Result<()> {
-    let edges = mesh.edge_sets.get(&load.edge_set).ok_or_else(|| {
-        TensoLythError::Model(format!("unknown edge_set '{}'", load.edge_set))
-    })?;
+    let edges = mesh
+        .edge_sets
+        .get(&load.edge_set)
+        .ok_or_else(|| TensoLythError::Model(format!("unknown edge_set '{}'", load.edge_set)))?;
     let gpts = gauss_1d(3);
 
     for edge in edges {
-        let key = if edge[0] < edge[1] {
-            (edge[0], edge[1])
-        } else {
-            (edge[1], edge[0])
-        };
+        let key = if edge[0] < edge[1] { (edge[0], edge[1]) } else { (edge[1], edge[0]) };
         let p0 = mesh.coords[edge[0]];
         let p1 = mesh.coords[edge[1]];
         let mid = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])];
@@ -156,11 +150,7 @@ pub fn add_edge_load(
             // Pressure qn > 0 pushes against n_out: traction = -qn * n_out + qt * t.
             let fx = -load.qn * nx + load.qt * tgx;
             let fy = -load.qn * ny + load.qt * tgy;
-            let r_fac = if analysis == Analysis::Axisymmetric {
-                xg.max(0.0)
-            } else {
-                1.0
-            };
+            let r_fac = if analysis == Analysis::Axisymmetric { xg.max(0.0) } else { 1.0 };
             let wt = w * jac * r_fac;
             for a in 0..nn_e {
                 let d = dm.u_dof[edge[a]];

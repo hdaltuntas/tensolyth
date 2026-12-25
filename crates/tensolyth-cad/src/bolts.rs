@@ -117,11 +117,7 @@ impl Drawing {
         let same_tag: Vec<&CadBolt> = self.bolts.iter().filter(|b| b.tag() == tag).collect();
         let joins = !same_tag.is_empty() && same_tag.iter().all(|b| b.kind == kind);
         let is_free = self.is_unused(tag) && self.is_unused(&bond_tag(tag));
-        let tag = if joins || is_free {
-            tag.to_string()
-        } else {
-            self.new_bolt_tag(tag)
-        };
+        let tag = if joins || is_free { tag.to_string() } else { self.new_bolt_tag(tag) };
         let mut added = Vec::with_capacity(axes.len());
         for &(head, anchor) in axes {
             let alone = axes.len() == 1 && !joins;
@@ -211,10 +207,7 @@ impl Drawing {
 fn check_bond(mesh: &Mesh, bolt: &CadBolt, set: &str, part: [[f64; 2]; 2]) -> Result<()> {
     let edges = mesh.edge_sets.get(set).map(Vec::as_slice).unwrap_or(&[]);
     let length = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
-    let meshed: f64 = edges
-        .iter()
-        .map(|e| length(mesh.coords[e[0]], mesh.coords[e[1]]))
-        .sum();
+    let meshed: f64 = edges.iter().map(|e| length(mesh.coords[e[0]], mesh.coords[e[1]])).sum();
     let whole = length(part[0], part[1]);
     let unbroken = edges.windows(2).all(|w| w[0][1] == w[1][0]);
     if unbroken && (meshed - whole).abs() <= 1e-3 * whole {

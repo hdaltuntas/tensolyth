@@ -136,8 +136,7 @@ impl Drawing {
             _ => false,
         };
         let rim = || objects.iter().copied().find(on_rim);
-        best.map(|(_, h)| h)
-            .or_else(|| rim().map(|object| CadHandle { object, point: 1 }))
+        best.map(|(_, h)| h).or_else(|| rim().map(|object| CadHandle { object, point: 1 }))
     }
 
     fn off_rim(&self, zone: usize, p: [f64; 2]) -> f64 {

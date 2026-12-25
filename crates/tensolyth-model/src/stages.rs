@@ -145,7 +145,8 @@ impl Stage {
             }
         }
         if let Some(time) = &self.time {
-            let fail = |what: &str| Err(TensoLythError::Model(format!("stage '{}': {what}", self.name)));
+            let fail =
+                |what: &str| Err(TensoLythError::Model(format!("stage '{}': {what}", self.name)));
             if !time.duration.is_finite() || time.duration <= 0.0 {
                 return fail("the duration must be positive");
             }
@@ -153,14 +154,19 @@ impl Stage {
                 return fail("the number of time steps must be from 1 to 10000");
             }
             if self.drained {
-                return fail("a drained stage has no excess pore pressure left to dissipate over time");
+                return fail(
+                    "a drained stage has no excess pore pressure left to dissipate over time",
+                );
             }
             if time.transient_seepage && !matches!(self.water, WaterCondition::Seepage { .. }) {
                 return fail("transient seepage needs seepage conditions");
             }
         }
         if self.drains.iter().any(|d| !d.head.is_finite()) {
-            return Err(TensoLythError::Model(format!("stage '{}': drain heads must be finite", self.name)));
+            return Err(TensoLythError::Model(format!(
+                "stage '{}': drain heads must be finite",
+                self.name
+            )));
         }
         self.water.validate()
     }
@@ -218,35 +224,19 @@ impl Default for InitialStress {
 
 impl InitialStress {
     pub fn none() -> Self {
-        Self {
-            mode: InitialStressMode::None,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::None, ..Self::default() }
     }
 
     pub fn gravity() -> Self {
-        Self {
-            mode: InitialStressMode::Gravity,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::Gravity, ..Self::default() }
     }
 
     pub fn k0_field(k0: Option<f64>, surface_y: Option<f64>) -> Self {
-        Self {
-            mode: InitialStressMode::K0Field,
-            k0,
-            surface_y,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::K0Field, k0, surface_y, ..Self::default() }
     }
 
     pub fn constant_field(stress: Stress4, gravity: bool) -> Self {
-        Self {
-            mode: InitialStressMode::Field,
-            field: Some(stress),
-            gravity,
-            ..Self::default()
-        }
+        Self { mode: InitialStressMode::Field, field: Some(stress), gravity, ..Self::default() }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -257,16 +247,12 @@ impl InitialStress {
         }
         if let Some(f) = self.field {
             if !f.iter().all(|v| v.is_finite()) {
-                return Err(TensoLythError::Model(
-                    "initial stress field must be finite".into(),
-                ));
+                return Err(TensoLythError::Model("initial stress field must be finite".into()));
             }
         }
         if let Some(k0) = self.k0 {
             if !k0.is_finite() || k0 < 0.0 {
-                return Err(TensoLythError::Model(
-                    "initial K0 must be finite and >= 0".into(),
-                ));
+                return Err(TensoLythError::Model("initial K0 must be finite and >= 0".into()));
             }
         }
         self.water.validate()
@@ -409,16 +395,12 @@ impl SolverSettings {
         }
         if !self.hybrid_ratio.is_finite() || !(0.0 < self.hybrid_ratio && self.hybrid_ratio <= 1.0)
         {
-            return Err(TensoLythError::Model(
-                "hybrid_ratio must be in (0, 1]".into(),
-            ));
+            return Err(TensoLythError::Model("hybrid_ratio must be in (0, 1]".into()));
         }
         if !self.apex_stiffness_ratio.is_finite()
             || !(0.0..=1.0).contains(&self.apex_stiffness_ratio)
         {
-            return Err(TensoLythError::Model(
-                "apex_stiffness_ratio must be in [0, 1]".into(),
-            ));
+            return Err(TensoLythError::Model("apex_stiffness_ratio must be in [0, 1]".into()));
         }
         Ok(())
     }

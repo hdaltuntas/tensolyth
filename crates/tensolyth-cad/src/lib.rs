@@ -151,10 +151,7 @@ impl Drawing {
     }
 
     pub fn new(mesh_size: f64) -> Self {
-        Self {
-            mesh_size: mesh_size.max(0.05),
-            ..Self::default()
-        }
+        Self { mesh_size: mesh_size.max(0.05), ..Self::default() }
     }
 
     pub fn add_rectangle(
@@ -220,7 +217,12 @@ impl Drawing {
         });
     }
 
-    pub fn add_line(&mut self, name: impl Into<String>, vertices: Vec<[f64; 2]>, kind: CadLineKind) {
+    pub fn add_line(
+        &mut self,
+        name: impl Into<String>,
+        vertices: Vec<[f64; 2]>,
+        kind: CadLineKind,
+    ) {
         let name = self.unused_name(&name.into());
         self.lines.push(CadLine {
             name,
@@ -246,7 +248,13 @@ impl Drawing {
         });
     }
 
-    pub fn add_refinement_zone(&mut self, name: impl Into<String>, center: [f64; 2], radius: f64, h_local: f64) {
+    pub fn add_refinement_zone(
+        &mut self,
+        name: impl Into<String>,
+        center: [f64; 2],
+        radius: f64,
+        h_local: f64,
+    ) {
         self.refinement_zones.push(RefinementZone {
             name: name.into(),
             center,
@@ -346,11 +354,8 @@ impl Drawing {
 
         for lines in rings.values() {
             let tags: Vec<String> = lines.iter().map(|l| format!("{l}_ifR")).collect();
-            let parts: Vec<(&str, &str)> = lines
-                .iter()
-                .zip(&tags)
-                .map(|(&line, tag)| (line, tag.as_str()))
-                .collect();
+            let parts: Vec<(&str, &str)> =
+                lines.iter().zip(&tags).map(|(&line, tag)| (line, tag.as_str())).collect();
             mesh = insert_joined_interface(&mesh, &parts, InterfaceSide::Right)?;
         }
 
@@ -500,7 +505,10 @@ impl LiningSystem {
                 tensile: self.shotcrete_strength[1],
             }),
             // Ribs without inertia or height cannot be checked in bending.
-            steel: [steel.area, steel.inertia, steel.height].iter().all(|&v| v > 0.0).then_some(steel),
+            steel: [steel.area, steel.inertia, steel.height]
+                .iter()
+                .all(|&v| v > 0.0)
+                .then_some(steel),
         };
         let spec = LinerSpec {
             name: self.name.clone(),
@@ -621,23 +629,19 @@ mod tests {
     #[test]
     fn ribs_off_the_middle_stiffen_the_lining() {
         let bending = |cover: f64| {
-            let lining = LiningSystem {
-                cover,
-                ..LiningSystem::default()
-            };
+            let lining = LiningSystem { cover, ..LiningSystem::default() };
             lining.to_liner_spec().map(|s| s.e * s.i)
         };
         let l = LiningSystem::default();
         let shotcrete = l.e_shotcrete * l.thickness;
         let steel = l.e_steel * l.rib_area / l.rib_spacing;
-        let centered = l.e_shotcrete * l.thickness.powi(3) / 12.0
-            + l.e_steel * l.rib_inertia / l.rib_spacing;
+        let centered =
+            l.e_shotcrete * l.thickness.powi(3) / 12.0 + l.e_steel * l.rib_inertia / l.rib_spacing;
         let middle = 0.5 * (l.thickness - l.rib_height);
         assert!((bending(middle).unwrap() / centered - 1.0).abs() < 1e-12);
         // Two bars 0.04 m apart act about their common centroid.
         let to_steel = 0.04 * shotcrete / (shotcrete + steel);
-        let expected =
-            centered + steel * to_steel.powi(2) + shotcrete * (0.04 - to_steel).powi(2);
+        let expected = centered + steel * to_steel.powi(2) + shotcrete * (0.04 - to_steel).powi(2);
         assert!((bending(middle - 0.04).unwrap() / expected - 1.0).abs() < 1e-12);
         assert!(bending(0.12).is_err(), "ribs would stick out");
     }

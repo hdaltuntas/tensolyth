@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use tensolyth_fem::StageResult;
 use tensolyth_model::Mesh;
 use tensolyth_post::{
-    crossing, level_crossings, scale_number as number, widen, OnSide, ScalarField, StressSign, Surface,
+    crossing, level_crossings, scale_number as number, widen, OnSide, ScalarField, StressSign,
+    Surface,
 };
 pub use tensolyth_post::{Palette, Range};
 
@@ -157,13 +158,14 @@ impl ContourSettings {
         ui.horizontal(|ui| {
             ui.label("Palette:");
             let palette = self.palette_mut(field);
-            egui::ComboBox::from_id_salt("palette_combo")
-                .selected_text(palette.label())
-                .show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("palette_combo").selected_text(palette.label()).show_ui(
+                ui,
+                |ui| {
                     for p in Palette::ALL {
                         ui.selectable_value(palette, p, p.label());
                     }
-                });
+                },
+            );
         });
         ui.horizontal(|ui| {
             ui.label("Fill:");
@@ -284,9 +286,8 @@ impl Faces {
     ) {
         let at = self.place(nodes);
         let values = contour.map(|c| self.values(&c.values));
-        let has_values = |t: &[usize; 3]| {
-            values.as_ref().is_some_and(|v| t.iter().all(|&n| v[n].is_finite()))
-        };
+        let has_values =
+            |t: &[usize; 3]| values.as_ref().is_some_and(|v| t.iter().all(|&n| v[n].is_finite()));
         let filled = contour.filter(|c| c.fill != Fill::Off);
 
         let colors: HashMap<i32, Color32> =
@@ -500,7 +501,7 @@ mod tests {
     fn triangles_cover_every_element_type() {
         for shape in [ElementShape::T3, ElementShape::T6, ElementShape::Q4, ElementShape::Q8] {
             let mut d = Drawing::new(2.0);
-                        d.add_rectangle("soil", 1, 0.0, 0.0, 6.0, 4.0);
+            d.add_rectangle("soil", 1, 0.0, 0.0, 6.0, 4.0);
             let mesh = d.to_mesh(shape.into()).unwrap();
             let faces = Faces::new(&mesh, Surface::active(&mesh, |_| true));
             let at = |p: [f64; 2]| egui::pos2(p[0] as f32, p[1] as f32);

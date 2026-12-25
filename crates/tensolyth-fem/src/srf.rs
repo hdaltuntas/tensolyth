@@ -115,9 +115,8 @@ impl SrfOptions {
     }
 
     fn in_area(&self, p: [f64; 2]) -> bool {
-        self.search_area.is_none_or(|[a, b]| {
-            (0..2).all(|k| a[k].min(b[k]) <= p[k] && p[k] <= a[k].max(b[k]))
-        })
+        self.search_area
+            .is_none_or(|[a, b]| (0..2).all(|k| a[k].min(b[k]) <= p[k] && p[k] <= a[k].max(b[k])))
     }
 
     /// The model with the strengths that are searched divided by `f`.

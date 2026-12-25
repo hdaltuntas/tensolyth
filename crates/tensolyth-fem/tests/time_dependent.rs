@@ -150,7 +150,9 @@ fn undrained_triangles_do_not_lock() {
         model.settings.mixed_undrained = mixed;
         model.settings.gauss_order = order;
         let res = run_model(&model).unwrap();
-        let at = |n: &usize| model.mesh.coords[*n][0].abs() < 1e-9 && model.mesh.coords[*n][1] > 5.0 - 1e-9;
+        let at = |n: &usize| {
+            model.mesh.coords[*n][0].abs() < 1e-9 && model.mesh.coords[*n][1] > 5.0 - 1e-9
+        };
         let corner = (0..model.mesh.nn()).find(at).unwrap();
         -res.stages[0].u[corner][1]
     };
@@ -168,7 +170,14 @@ fn undrained_triangles_do_not_lock() {
 }
 
 /// A column that lets water in or out at its top or bottom only.
-fn seeping(soil: MaterialSpec, before: f64, set: &str, after: f64, time: f64, steps: usize) -> Model {
+fn seeping(
+    soil: MaterialSpec,
+    before: f64,
+    set: &str,
+    after: f64,
+    time: f64,
+    steps: usize,
+) -> Model {
     let head = |set: &str, head| WaterCondition::Seepage {
         head_bcs: vec![HeadBC { node_set: set.into(), head }],
         flux_bcs: vec![],
@@ -185,7 +194,8 @@ fn seeping(soil: MaterialSpec, before: f64, set: &str, after: f64, time: f64, st
 
 #[test]
 fn saturated_heads_spread_as_heat_does() {
-    let mut soil = MaterialSpec::elastic("sand", E, NU, 0.0).with_hydraulics([1e-6, 1e-6], [1.0, 2.0, 1e-4]);
+    let mut soil =
+        MaterialSpec::elastic("sand", E, NU, 0.0).with_hydraulics([1e-6, 1e-6], [1.0, 2.0, 1e-4]);
     soil.storage = 1e-3;
     let time = 0.2 * 100.0 * soil.storage / 1e-6;
     let model = seeping(soil, 20.0, "top", 15.0, time, 60);
@@ -204,33 +214,48 @@ fn saturated_heads_spread_as_heat_does() {
 #[test]
 fn draining_column_loses_what_flows_out() {
     // The water table falls from the top to 2 m, and most of the pores above it empty.
-    let mut soil = MaterialSpec::elastic("sand", E, NU, 0.0).with_hydraulics([1e-5, 1e-5], [2.0, 2.0, 1e-4]);
+    let mut soil =
+        MaterialSpec::elastic("sand", E, NU, 0.0).with_hydraulics([1e-5, 1e-5], [2.0, 2.0, 1e-4]);
     soil.storage = 0.0;
     let water = |model: &Model, head: &[f64]| {
         let soil = &model.materials["sand"];
         // One value for each row of the mesh.
-        let mut rows: Vec<(f64, f64)> =
-            model.mesh.coords.iter().zip(head).filter(|(c, _)| c[0] == 0.0).map(|(c, h)| (c[1], *h)).collect();
+        let mut rows: Vec<(f64, f64)> = model
+            .mesh
+            .coords
+            .iter()
+            .zip(head)
+            .filter(|(c, _)| c[0] == 0.0)
+            .map(|(c, h)| (c[1], *h))
+            .collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let filled = |(y, h): (f64, f64)| {
             let s = tensolyth_fem::seepage::effective_saturation(h - y, soil.vg[0], soil.vg[1]);
             soil.porosity * (soil.residual_saturation + (1.0 - soil.residual_saturation) * s)
         };
-        rows.windows(2).map(|w| 0.5 * (filled(w[0]) + filled(w[1])) * (w[1].0 - w[0].0)).sum::<f64>()
+        rows.windows(2)
+            .map(|w| 0.5 * (filled(w[0]) + filled(w[1])) * (w[1].0 - w[0].0))
+            .sum::<f64>()
     };
     let hours = 3600.0;
     let mut stored = Vec::new();
     for time in [0.5, 5.0, 50.0, 50_000.0] {
         let model = seeping(soil.clone(), 10.0, "bottom", 2.0, time * hours, 40);
         let head = run_model(&model).unwrap().stages[0].head.clone().unwrap();
-        assert!(head.iter().all(|h| (2.0 - 1e-6..=10.0 + 1e-6).contains(h)), "stays between the levels");
+        assert!(
+            head.iter().all(|h| (2.0 - 1e-6..=10.0 + 1e-6).contains(h)),
+            "stays between the levels"
+        );
         stored.push(water(&model, &head));
     }
     let full = 0.4 * 10.0;
     assert!(stored.windows(2).all(|w| w[0] > w[1]) && stored[0] < full, "{stored:?}");
     // At first the water table stands 8 m above the outlet, over the 10 m of the column.
     let lost = full - stored[0];
-    assert!(lost < 1e-5 * 0.8 * 0.5 * hours * 1.1 && lost > 0.3 * 1e-5 * 0.8 * 0.5 * hours, "{lost}");
+    assert!(
+        lost < 1e-5 * 0.8 * 0.5 * hours * 1.1 && lost > 0.3 * 1e-5 * 0.8 * 0.5 * hours,
+        "{lost}"
+    );
     // In the end it is at rest, as in the steady analysis.
     let mut steady = seeping(soil, 10.0, "bottom", 2.0, 1.0, 1);
     steady.stages[0].time = None;
@@ -240,7 +265,8 @@ fn draining_column_loses_what_flows_out() {
 
 #[test]
 fn tilted_permeability_turns_the_flow() {
-    let mut soil = MaterialSpec::elastic("rock", E, NU, 0.0).with_hydraulics([1e-5, 1e-6], [1.0, 2.0, 1e-4]);
+    let mut soil =
+        MaterialSpec::elastic("rock", E, NU, 0.0).with_hydraulics([1e-5, 1e-6], [1.0, 2.0, 1e-4]);
     let tensor = |soil: &MaterialSpec| soil.permeability();
     soil.k_angle = 90.0;
     let [xx, xy, yy] = tensor(&soil);
@@ -252,7 +278,9 @@ fn tilted_permeability_turns_the_flow() {
     let mesh = rectangle(40.0, 1.0, 80, 4, ElemType::Q8).unwrap();
     let mut stage = Stage::new("flow");
     let head = |set: &str, head| HeadBC { node_set: set.into(), head };
-    stage.water = WaterCondition::seepage(vec![head("left", 20.0), head("right", 12.0)], vec![], vec![]).unwrap();
+    stage.water =
+        WaterCondition::seepage(vec![head("left", 20.0), head("right", 12.0)], vec![], vec![])
+            .unwrap();
     let model = weightless(mesh, soil, vec![stage]);
     let res = run_model(&model).unwrap();
     let heads = res.stages[0].head.as_ref().unwrap();
@@ -268,10 +296,13 @@ fn tilted_permeability_turns_the_flow() {
 #[test]
 fn drain_keeps_the_head_down() {
     let mesh = rectangle(20.0, 10.0, 20, 10, ElemType::Q8).unwrap();
-    let soil = MaterialSpec::elastic("sand", E, NU, 0.0).with_hydraulics([1e-5, 1e-5], [1.0, 2.0, 1e-4]);
+    let soil =
+        MaterialSpec::elastic("sand", E, NU, 0.0).with_hydraulics([1e-5, 1e-5], [1.0, 2.0, 1e-4]);
     let mut stage = Stage::new("flow");
     let head = |set: &str, head| HeadBC { node_set: set.into(), head };
-    stage.water = WaterCondition::seepage(vec![head("left", 14.0), head("right", 12.0)], vec![], vec![]).unwrap();
+    stage.water =
+        WaterCondition::seepage(vec![head("left", 14.0), head("right", 12.0)], vec![], vec![])
+            .unwrap();
     let mut model = weightless(mesh, soil, vec![stage]);
     let near = |c: &[f64; 2]| (c[0] - 10.0).abs() < 1e-9 && c[1] <= 3.0 + 1e-9;
     let nodes: Vec<usize> = (0..model.mesh.nn()).filter(|&n| near(&model.mesh.coords[n])).collect();
@@ -301,7 +332,9 @@ fn suction_holds_a_cut_that_would_fall() {
         model
     };
     assert!(run_model(&build(&sand)).is_err(), "falls without suction");
-    for suction in [Suction::Saturation { limit: 100.0 }, Suction::Angle { phi_b: 28.0, limit: 100.0 }] {
+    for suction in
+        [Suction::Saturation { limit: 100.0 }, Suction::Angle { phi_b: 28.0, limit: 100.0 }]
+    {
         sand.suction = suction;
         if let Suction::Saturation { .. } = suction {
             sand.vg = [0.1, 2.0, 1e-4];
@@ -362,7 +395,8 @@ fn cut_in_clay_loses_strength_over_time() {
     let mut model = weightless(mesh, clay, vec![cut.clone(), weeks, years]);
     model.initial = InitialStress::gravity();
     let res = run_model(&model).unwrap();
-    let least = |i: usize| res.stages[i].excess_pore.iter().flatten().fold(0.0, |m: f64, p| m.min(*p));
+    let least =
+        |i: usize| res.stages[i].excess_pore.iter().flatten().fold(0.0, |m: f64, p| m.min(*p));
     assert!(least(0) < -20.0, "{}", least(0));
     assert!(least(1) < 0.9 * -5.0 && least(1) > least(0), "{}", least(1));
     assert!(least(2).abs() < 0.5, "{}", least(2));
@@ -392,7 +426,9 @@ fn walls_and_joints_hold_water_back_as_told() {
         let head = |set: &str, head| HeadBC { node_set: set.into(), head };
         let mut stage = Stage::new("flow");
         stage.active_structures = model.mesh.blocks.iter().filter_map(|b| b.tag.clone()).collect();
-        stage.water = WaterCondition::seepage(vec![head("left", 14.0), head("right", 12.0)], vec![], vec![]).unwrap();
+        stage.water =
+            WaterCondition::seepage(vec![head("left", 14.0), head("right", 12.0)], vec![], vec![])
+                .unwrap();
         model.stages = vec![stage];
         model.materials.values_mut().for_each(|m| m.k_sat = [1e-5; 2]);
         change(&mut model);

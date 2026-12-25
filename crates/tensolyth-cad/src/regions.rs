@@ -136,10 +136,7 @@ impl Drawing {
             f.previous = if used.contains(&f.region) {
                 Some(f.region)
             } else {
-                by_region
-                    .iter()
-                    .max_by(|a, b| a.1.total_cmp(b.1))
-                    .map(|(&region, _)| region)
+                by_region.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(&region, _)| region)
             };
         }
         Ok(faces)
@@ -173,11 +170,8 @@ pub(crate) fn covering_old_regions(old: &Mesh, new: &Mesh) -> BTreeMap<i32, i32>
     let mut overlap: BTreeMap<i32, BTreeMap<i32, f64>> = BTreeMap::new();
     for (region, corners) in element_corners(new) {
         if let Some(old_region) = locator.region_at(centroid(&corners)) {
-            *overlap
-                .entry(region)
-                .or_default()
-                .entry(old_region)
-                .or_insert(0.0) += polygon_signed_area(&corners).abs();
+            *overlap.entry(region).or_default().entry(old_region).or_insert(0.0) +=
+                polygon_signed_area(&corners).abs();
         }
     }
     overlap
@@ -197,10 +191,7 @@ fn element_corners(mesh: &Mesh) -> impl Iterator<Item = (i32, Vec<[f64; 2]>)> + 
             _ => 3,
         };
         (0..b.ne()).filter_map(move |e| {
-            let pts = b.elem(e)[..corners]
-                .iter()
-                .map(|&n| mesh.coords[n])
-                .collect();
+            let pts = b.elem(e)[..corners].iter().map(|&n| mesh.coords[n]).collect();
             Some((b.region?, pts))
         })
     })
@@ -216,10 +207,7 @@ pub(crate) fn regions_inside(mesh: &Mesh, polygon: &[[f64; 2]]) -> BTreeSet<i32>
 
 fn centroid(pts: &[[f64; 2]]) -> [f64; 2] {
     let n = pts.len() as f64;
-    [
-        pts.iter().map(|p| p[0]).sum::<f64>() / n,
-        pts.iter().map(|p| p[1]).sum::<f64>() / n,
-    ]
+    [pts.iter().map(|p| p[0]).sum::<f64>() / n, pts.iter().map(|p| p[1]).sum::<f64>() / n]
 }
 
 /// Uniform-grid point location over the continuum elements of a mesh.
@@ -299,12 +287,7 @@ mod tests {
     }
 
     fn region_at(d: &Drawing, previous: Option<&Mesh>, pt: [f64; 2]) -> i32 {
-        d.region_faces(previous)
-            .unwrap()
-            .into_iter()
-            .find(|f| f.face.contains(pt))
-            .unwrap()
-            .region
+        d.region_faces(previous).unwrap().into_iter().find(|f| f.face.contains(pt)).unwrap().region
     }
 
     fn mesh(d: &Drawing, previous: Option<&Mesh>) -> Mesh {
@@ -411,12 +394,7 @@ mod tests {
             .collect();
         assert_eq!(
             previous,
-            BTreeMap::from([
-                (1, Some(1)),
-                (2, Some(1)),
-                (1001, Some(1001)),
-                (1002, Some(1001))
-            ])
+            BTreeMap::from([(1, Some(1)), (2, Some(1)), (1001, Some(1001)), (1002, Some(1001))])
         );
         let new = transfer_model(&old, mesh(&d, Some(&old.mesh)));
         assert_eq!(new.mesh.regions(), [1, 2, 1001, 1002]);
@@ -425,10 +403,7 @@ mod tests {
         assert_eq!(new.stages[0].active_regions, Some(BTreeSet::from([1, 2])));
         assert_eq!(new.stages[0].material_override[&1002], "mat_1");
         assert!(!new.stages[0].material_override.contains_key(&2));
-        assert_eq!(
-            new.initial.active_regions,
-            Some(BTreeSet::from([1, 2, 1001, 1002]))
-        );
+        assert_eq!(new.initial.active_regions, Some(BTreeSet::from([1, 2, 1001, 1002])));
     }
 
     #[test]
@@ -449,12 +424,7 @@ mod tests {
     #[test]
     fn moved_polygon_keeps_its_own_assignment() {
         let mut d = soil_block();
-        d.add_polygon(
-            "tunnel",
-            2,
-            vec![[2.0, 2.0], [5.0, 2.0], [5.0, 5.0], [2.0, 5.0]],
-            false,
-        );
+        d.add_polygon("tunnel", 2, vec![[2.0, 2.0], [5.0, 2.0], [5.0, 5.0], [2.0, 5.0]], false);
         let mut old = model(mesh(&d, None));
         old.stages[0].active_regions = Some(BTreeSet::from([1]));
         for v in &mut d.regions[1].vertices {

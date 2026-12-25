@@ -127,14 +127,22 @@ impl JointNetwork {
             NetworkKind::CrossJointed { angle, spacing, cross_spacing } => {
                 angle.is_finite() && positive(&[spacing, cross_spacing])
             }
-            NetworkKind::Baecher { angle, angle_deviation, length, length_deviation, intensity } => {
+            NetworkKind::Baecher {
+                angle,
+                angle_deviation,
+                length,
+                length_deviation,
+                intensity,
+            } => {
                 angle.is_finite()
                     && positive(&[length, intensity])
                     && (0.0..=90.0).contains(&angle_deviation)
                     && (0.0..=length).contains(&length_deviation)
             }
             NetworkKind::Voronoi { size } => positive(&[size]),
-            NetworkKind::Drawn { ref joints } => joints.iter().flatten().flatten().all(|v| v.is_finite()),
+            NetworkKind::Drawn { ref joints } => {
+                joints.iter().flatten().flatten().all(|v| v.is_finite())
+            }
         };
         if sound && (0.0..=1.0).contains(&self.variation) && !matches!(self.area.len(), 1 | 2) {
             return Ok(());
@@ -207,7 +215,13 @@ impl JointNetwork {
                     }
                 }
             }
-            NetworkKind::Baecher { angle, angle_deviation, length, length_deviation, intensity } => {
+            NetworkKind::Baecher {
+                angle,
+                angle_deviation,
+                length,
+                length_deviation,
+                intensity,
+            } => {
                 // Joints centered outside reach into the box as well.
                 let half = [0, 1].map(|k| 0.5 * (hi[k] - lo[k] + length));
                 let area = 4.0 * half[0] * half[1];
@@ -477,13 +491,18 @@ mod tests {
     fn networks_have_their_statistics() {
         let d = ground(0.5);
         let joints = |kind| d.network_joints(&JointNetwork::new("n", kind)).unwrap();
-        for (kind, share) in KINDS.into_iter().zip([1.0 / 2.0, 0.6 / 2.0, 1.0 / 2.0 + 1.0 / 3.0, 0.5]) {
+        for (kind, share) in
+            KINDS.into_iter().zip([1.0 / 2.0, 0.6 / 2.0, 1.0 / 2.0 + 1.0 / 3.0, 0.5])
+        {
             let found = length(&joints(kind.clone())) / 240.0;
             assert!((found / share - 1.0).abs() < 0.2, "{kind:?}: {found} {share}");
         }
         // Regular hexagons of width 2.5.
         let hexagons = length(&joints(KINDS[4].clone())) / 240.0;
-        assert!((hexagons / (3.0_f64.sqrt() * 2.0 / 3.0 / 2.5 * 1.5) - 1.0).abs() < 0.15, "{hexagons}");
+        assert!(
+            (hexagons / (3.0_f64.sqrt() * 2.0 / 3.0 / 2.5 * 1.5) - 1.0).abs() < 0.15,
+            "{hexagons}"
+        );
     }
 
     #[test]
@@ -526,14 +545,19 @@ mod tests {
                     d.add_rectangle("pit", 2, 6.0, 8.0, 5.0, 4.0);
                     d.add_line("layer", vec![[0.0, 3.0], [20.0, 5.0]], CadLineKind::Split);
                     let plain = d.to_mesh(shape.into()).unwrap();
-                    d.add_network(JointNetwork { variation, ..JointNetwork::new("joints", kind.clone()) }).unwrap();
+                    d.add_network(JointNetwork {
+                        variation,
+                        ..JointNetwork::new("joints", kind.clone())
+                    })
+                    .unwrap();
                     let mesh = d.remesh(shape.into(), Some(&plain)).unwrap();
                     mesh.validate().unwrap();
                     assert_eq!(mesh.regions(), plain.regions(), "{kind:?}");
                     if shape == ElementShape::T6 {
                         assert!((area(&mesh) - 240.0).abs() < 1e-6);
                     }
-                    let tag = |b: &&tensolyth_model::ElementBlock| b.tag.as_deref() == Some("joints");
+                    let tag =
+                        |b: &&tensolyth_model::ElementBlock| b.tag.as_deref() == Some("joints");
                     assert_eq!(mesh.blocks.iter().filter(tag).count(), 1);
                     assert!(mesh.nn() < 40 * plain.nn(), "{kind:?}: {} {}", mesh.nn(), plain.nn());
                 }

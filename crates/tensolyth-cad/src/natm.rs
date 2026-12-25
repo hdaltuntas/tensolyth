@@ -45,10 +45,7 @@ impl Drawing {
             TunnelLayout::Excavation { lined, interface } => (false, lined, interface),
         };
         let parts = if hole {
-            let whole = TunnelSection {
-                parts: 1,
-                ..section.clone()
-            };
+            let whole = TunnelSection { parts: 1, ..section.clone() };
             whole.excavation_parts()?
         } else {
             section.excavation_parts()?
@@ -65,7 +62,8 @@ impl Drawing {
         });
         let mut placed = Vec::with_capacity(parts.len());
         for (i, part) in parts.iter().enumerate() {
-            let prefix = [name.as_str(), part.name].join(if part.name.is_empty() { "" } else { "_" });
+            let prefix =
+                [name.as_str(), part.name].join(if part.name.is_empty() { "" } else { "_" });
             if i + 1 < parts.len() {
                 // The floor is the lowest edge of the part, between its two lowest points.
                 let mut ends = part.outline.clone();
@@ -88,16 +86,9 @@ impl Drawing {
                     }
                 }
             }
-            placed.push(PlacedPart {
-                name: part.name,
-                outline: part.outline.clone(),
-                supports,
-            });
+            placed.push(PlacedPart { name: part.name, outline: part.outline.clone(), supports });
         }
-        Ok(PlacedTunnel {
-            name,
-            parts: placed,
-        })
+        Ok(PlacedTunnel { name, parts: placed })
     }
 }
 
@@ -180,11 +171,7 @@ mod tests {
     use tensolyth_mesh::polygon_signed_area;
 
     fn section(parts: u8) -> TunnelSection {
-        TunnelSection {
-            parts,
-            heading_level: -0.5,
-            ..TunnelSection::default()
-        }
+        TunnelSection { parts, heading_level: -0.5, ..TunnelSection::default() }
     }
 
     fn length(line: &[[f64; 2]]) -> f64 {
@@ -197,10 +184,7 @@ mod tests {
         let shapes = [TunnelShape::Natm, TunnelShape::Circle];
         for (shape, count) in shapes.into_iter().flat_map(|s| [(s, 1), (s, 2), (s, 3)]) {
             // -2.0 is exactly at the wall feet of the default section, -0.5 is not at a vertex.
-            let s = TunnelSection {
-                shape,
-                ..section(count)
-            };
+            let s = TunnelSection { shape, ..section(count) };
             let outline = s.outline().unwrap();
             let parts = s.excavation_parts().unwrap();
             assert_eq!(parts.len(), count as usize);
@@ -218,11 +202,7 @@ mod tests {
     #[test]
     fn levels_outside_the_section_are_refused() {
         let refused = |heading_level: f64, invert_level: f64| {
-            let s = TunnelSection {
-                heading_level,
-                invert_level,
-                ..section(3)
-            };
+            let s = TunnelSection { heading_level, invert_level, ..section(3) };
             s.excavation_parts().is_err()
         };
         assert!(!refused(0.0, -2.0));
@@ -239,10 +219,7 @@ mod tests {
         d.add_rectangle("upper", 2, -25.0, -12.0, 50.0, 12.0);
         let base = tensolyth_examples::surcharge_elastic().unwrap();
         let model = transfer_model(&base, d.to_mesh(ElemType::T6).unwrap());
-        let layout = TunnelLayout::Excavation {
-            lined: true,
-            interface,
-        };
+        let layout = TunnelLayout::Excavation { lined: true, interface };
         let mut tunnel = d.add_natm_tunnel(&section(3), layout).unwrap();
         let axes = [([0.0, -10.0], [0.0, -6.0])];
         let tag = d.add_bolts("roof", BoltKind::FullyBonded, 0.0, &axes).unwrap();

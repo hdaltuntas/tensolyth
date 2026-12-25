@@ -11,7 +11,14 @@ use tensolyth_model::{
 
 const STIFFNESS: RangeInclusive<f64> = 1.0..=1e9;
 
-fn drag(ui: &mut Ui, v: &mut f64, label: &str, speed: f64, range: RangeInclusive<f64>, tip: &str) -> bool {
+fn drag(
+    ui: &mut Ui,
+    v: &mut f64,
+    label: &str,
+    speed: f64,
+    range: RangeInclusive<f64>,
+    tip: &str,
+) -> bool {
     let drag = egui::DragValue::new(v).prefix(format!("{label}: ")).speed(speed).range(range);
     // Small numbers such as mu* would be rounded away.
     let drag = drag.max_decimals(6);
@@ -63,10 +70,12 @@ pub fn show_advanced_law(ui: &mut Ui, params: &mut ConstitutiveParams) -> bool {
             ui.horizontal(|ui| {
                 changed |= drag(ui, e, "E along [kPa]", 1e4, STIFFNESS, "Along the layers");
                 changed |= drag(ui, e_n, "E across [kPa]", 1e4, STIFFNESS, "Across the layers");
-                changed |= drag(ui, g_n, "G across [kPa]", 1e4, STIFFNESS, "For slip between layers");
+                changed |=
+                    drag(ui, g_n, "G across [kPa]", 1e4, STIFFNESS, "For slip between layers");
             });
             ui.horizontal(|ui| {
-                changed |= drag(ui, nu, "nu along", 0.01, 0.0..=0.6, "From stress along the layers");
+                changed |=
+                    drag(ui, nu, "nu along", 0.01, 0.0..=0.6, "From stress along the layers");
                 changed |= drag(ui, nu_n, "nu across", 0.01, 0.0..=0.6, "From stress across them");
                 let tip = "Direction of the layers, counterclockwise from the x axis";
                 changed |= drag(ui, angle, "Angle [deg]", 1.0, -180.0..=180.0, tip);
@@ -89,13 +98,17 @@ pub fn show_advanced_law(ui: &mut Ui, params: &mut ConstitutiveParams) -> bool {
             small_strain,
         } => {
             ui.horizontal(|ui| {
-                changed |= drag(ui, e50, "E50 [kPa]", 200.0, STIFFNESS, "At half the triaxial strength");
-                changed |= drag(ui, eoed, "Eoed [kPa]", 200.0, STIFFNESS, "Oedometer, first loading");
+                changed |=
+                    drag(ui, e50, "E50 [kPa]", 200.0, STIFFNESS, "At half the triaxial strength");
+                changed |=
+                    drag(ui, eoed, "Eoed [kPa]", 200.0, STIFFNESS, "Oedometer, first loading");
                 changed |= drag(ui, eur, "Eur [kPa]", 500.0, STIFFNESS, "Unloading and reloading");
             });
             ui.horizontal(|ui| {
-                changed |= drag(ui, m, "m", 0.01, 0.0..=1.0, "How fast stiffness grows with stress");
-                changed |= drag(ui, p_ref, "p_ref [kPa]", 1.0, 1.0..=1e4, "Stress of the stiffnesses");
+                changed |=
+                    drag(ui, m, "m", 0.01, 0.0..=1.0, "How fast stiffness grows with stress");
+                changed |=
+                    drag(ui, p_ref, "p_ref [kPa]", 1.0, 1.0..=1e4, "Stress of the stiffnesses");
                 changed |= drag(ui, rf, "Rf", 0.01, 0.5..=0.99, "Strength over the asymptote");
             });
             changed |= show_soil_strength(ui, c, phi, psi, sig_t, nu_ur, k0_nc, ocr);
@@ -134,7 +147,9 @@ pub fn show_advanced_law(ui: &mut Ui, params: &mut ConstitutiveParams) -> bool {
                 changed |= optional_value(ui, "Creep mu*", mu_star, start, 1e-4, 1e-6..=0.5);
             });
             if mu_star.is_some() {
-                ui.weak("Creep needs time: only stages with a duration settle along first loading.");
+                ui.weak(
+                    "Creep needs time: only stages with a duration settle along first loading.",
+                );
             }
             changed |= show_soil_strength(ui, c, phi, psi, sig_t, nu_ur, k0_nc, ocr);
         }

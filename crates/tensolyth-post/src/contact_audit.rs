@@ -68,11 +68,8 @@ pub fn extract_contact_results(mesh: &Mesh, stage: &StageResult) -> Vec<ContactP
         let plastic = stage.interface_plastic.get(tag);
         for e in 0..b.ne() {
             let el = b.elem(e);
-            let order: Vec<usize> = if n_face == 3 {
-                vec![el[0], el[2], el[1]]
-            } else {
-                vec![el[0], el[1]]
-            };
+            let order: Vec<usize> =
+                if n_face == 3 { vec![el[0], el[2], el[1]] } else { vec![el[0], el[1]] };
             for (pi, &nid) in order.iter().enumerate() {
                 let idx = e * n_face + pi;
                 if let Some(&(tr, rd, flag)) = pts.get(idx) {
@@ -319,10 +316,8 @@ pub struct BeamForceProfile {
 
 pub fn beam_force_profile(mesh: &Mesh, stage: &StageResult, tag: &str) -> Option<BeamForceProfile> {
     let forces = stage.beams.get(tag)?;
-    let block = mesh
-        .blocks
-        .iter()
-        .find(|b| b.etype == ElemType::Beam2 && b.tag.as_deref() == Some(tag))?;
+    let block =
+        mesh.blocks.iter().find(|b| b.etype == ElemType::Beam2 && b.tag.as_deref() == Some(tag))?;
     let mut s_acc = 0.0;
     let mut s = Vec::with_capacity(block.ne() * 2);
     let mut axial_n = Vec::with_capacity(block.ne() * 2);
@@ -343,11 +338,5 @@ pub fn beam_force_profile(mesh: &Mesh, stage: &StageResult, tag: &str) -> Option
         shear_v.push(f[1][1]);
         moment_m.push(f[1][2]);
     }
-    Some(BeamForceProfile {
-        tag: tag.to_string(),
-        s,
-        axial_n,
-        shear_v,
-        moment_m,
-    })
+    Some(BeamForceProfile { tag: tag.to_string(), s, axial_n, shear_v, moment_m })
 }

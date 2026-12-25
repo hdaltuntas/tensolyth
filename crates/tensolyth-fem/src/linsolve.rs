@@ -26,12 +26,7 @@ pub struct SparseBuilder {
 
 impl SparseBuilder {
     pub fn new(n: usize) -> Self {
-        Self {
-            n,
-            rows: Vec::new(),
-            cols: Vec::new(),
-            vals: Vec::new(),
-        }
+        Self { n, rows: Vec::new(), cols: Vec::new(), vals: Vec::new() }
     }
 
     pub fn with_capacity(n: usize, cap: usize) -> Self {
@@ -70,9 +65,7 @@ impl SparseBuilder {
             self.vals.iter().all(|v| v.is_finite())
         };
         if !all_finite {
-            return Err(TensoLythError::SingularSystem(
-                "matrix contains NaN or Inf entry".into(),
-            ));
+            return Err(TensoLythError::SingularSystem("matrix contains NaN or Inf entry".into()));
         }
 
         let mut col_entries: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
@@ -124,12 +117,7 @@ impl SparseBuilder {
             col_ptr.push(row_idx.len());
         }
 
-        Ok(CscMatrix {
-            n,
-            col_ptr,
-            row_idx,
-            values,
-        })
+        Ok(CscMatrix { n, col_ptr, row_idx, values })
     }
 }
 
@@ -186,8 +174,7 @@ impl SymbolicCache {
                 return Ok(sym.clone());
             }
         }
-        let sym_ref =
-            SymbolicSparseColMatRef::new_checked(a.n, a.n, &a.col_ptr, None, &a.row_idx);
+        let sym_ref = SymbolicSparseColMatRef::new_checked(a.n, a.n, &a.col_ptr, None, &a.row_idx);
         let sym = SymbolicLu::try_new(sym_ref).map_err(|e| {
             TensoLythError::SingularSystem(format!("faer symbolic LU factorization failed: {e}"))
         })?;
@@ -219,12 +206,7 @@ impl SparseLU {
     pub fn factorize_with_cache(a: &CscMatrix, cache: &mut SymbolicCache) -> Result<Self> {
         let n = a.n;
         if n == 0 {
-            return Ok(Self {
-                n: 0,
-                row_scale: Vec::new(),
-                col_scale: Vec::new(),
-                lu: None,
-            });
+            return Ok(Self { n: 0, row_scale: Vec::new(), col_scale: Vec::new(), lu: None });
         }
 
         // Validate non-empty columns/rows and finite values.
@@ -246,9 +228,7 @@ impl SparseLU {
             }
         }
         if let Some((r, _)) = row_nnz.iter().enumerate().find(|(_, &cnt)| cnt == 0) {
-            return Err(TensoLythError::SingularSystem(format!(
-                "empty row {r} in linear system"
-            )));
+            return Err(TensoLythError::SingularSystem(format!("empty row {r} in linear system")));
         }
 
         // Two-sided Ruiz infinity-norm equilibration: A_tilde = D_r * A * D_c.
@@ -326,12 +306,7 @@ impl SparseLU {
         // Hager-Higham 1-norm inverse condition check on A_tilde to guard against numeric rank deficiency.
         verify_nonsingular_hager(&lu, n, a_norm1)?;
 
-        Ok(Self {
-            n,
-            row_scale: dr,
-            col_scale: dc,
-            lu: Some(lu),
-        })
+        Ok(Self { n, row_scale: dr, col_scale: dc, lu: Some(lu) })
     }
 
     /// Solve `A * x = b`.
@@ -347,15 +322,11 @@ impl SparseLU {
             )));
         }
         if !b.iter().all(|v| v.is_finite()) {
-            return Err(TensoLythError::SingularSystem(
-                "RHS contains non-finite values".into(),
-            ));
+            return Err(TensoLythError::SingularSystem("RHS contains non-finite values".into()));
         }
 
         let Some(ref lu) = self.lu else {
-            return Err(TensoLythError::SingularSystem(
-                "missing LU factors".into(),
-            ));
+            return Err(TensoLythError::SingularSystem("missing LU factors".into()));
         };
 
         let mut rhs = Mat::<f64>::from_fn(n, 1, |i, _| self.row_scale[i] * b[i]);

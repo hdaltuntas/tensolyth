@@ -140,9 +140,7 @@ impl AssignState {
     /// Forget picks that no longer exist after the drawing changed.
     pub fn keep_existing(&mut self, segments: &[BoundarySegment]) {
         self.picked.retain(|p| {
-            segments
-                .iter()
-                .any(|s| s.span == *p || s.end_span(0) == *p || s.end_span(1) == *p)
+            segments.iter().any(|s| s.span == *p || s.end_span(0) == *p || s.end_span(1) == *p)
         });
     }
 }
@@ -169,10 +167,8 @@ pub fn show_assign_panel(
                     ui.selectable_value(&mut state.tool, tool, name);
                 }
             });
-        for (tool, label) in [
-            (AssignTool::Excavate, "Excavate"),
-            (AssignTool::Restore, "Restore"),
-        ] {
+        for (tool, label) in [(AssignTool::Excavate, "Excavate"), (AssignTool::Restore, "Restore")]
+        {
             ui.selectable_value(&mut state.tool, Some(tool), label);
         }
     });
@@ -184,13 +180,14 @@ pub fn show_assign_panel(
     }
 
     let choose = |ui: &mut egui::Ui, scope: &mut Scope, options: &[Scope]| {
-        egui::ComboBox::from_id_salt("assign_scope")
-            .selected_text(scope.label())
-            .show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("assign_scope").selected_text(scope.label()).show_ui(
+            ui,
+            |ui| {
                 for &s in options {
                     ui.selectable_value(scope, s, s.label());
                 }
-            });
+            },
+        );
     };
     let staged = [Scope::Onward, Scope::ThisStage];
     match state.tool {
@@ -304,7 +301,12 @@ pub fn region_menu(
     command
 }
 
-pub fn apply_to_regions(model: &mut Model, regions: &[i32], selected: usize, command: &RegionCommand) {
+pub fn apply_to_regions(
+    model: &mut Model,
+    regions: &[i32],
+    selected: usize,
+    command: &RegionCommand,
+) {
     let count = model.stages.len();
     match command {
         RegionCommand::Material(name, scope) => {
@@ -352,11 +354,7 @@ pub fn apply_to_boundary(
     let range = scope.stages(selected, stages.len());
     for stage in &mut stages[range] {
         if let BoundaryCommand::Load(qn, qt) = command {
-            stage.loads.push(StageLoad::Edge(EdgeLoad {
-                edge_set: name.into(),
-                qn,
-                qt,
-            }));
+            stage.loads.push(StageLoad::Edge(EdgeLoad { edge_set: name.into(), qn, qt }));
             continue;
         }
         if !matches!(stage.water, WaterCondition::Seepage { .. }) {
@@ -366,21 +364,12 @@ pub fn apply_to_boundary(
                 seepage_faces: Vec::new(),
             };
         }
-        if let WaterCondition::Seepage {
-            head_bcs,
-            flux_bcs,
-            seepage_faces,
-        } = &mut stage.water
-        {
+        if let WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } = &mut stage.water {
             match command {
-                BoundaryCommand::Head(head) => head_bcs.push(HeadBC {
-                    node_set: name.into(),
-                    head,
-                }),
-                BoundaryCommand::Flux(q) => flux_bcs.push(FluxBC {
-                    edge_set: name.into(),
-                    q,
-                }),
+                BoundaryCommand::Head(head) => {
+                    head_bcs.push(HeadBC { node_set: name.into(), head })
+                }
+                BoundaryCommand::Flux(q) => flux_bcs.push(FluxBC { edge_set: name.into(), q }),
                 BoundaryCommand::SeepageFace => seepage_faces.push(name.into()),
                 BoundaryCommand::Restrain(..) | BoundaryCommand::Load(..) => {}
             }
@@ -427,9 +416,7 @@ pub fn move_piezo_vertex(stages: &mut [Stage], selected: usize, vertex: usize, t
     const GAP: f64 = 1e-3;
     let left = vertex.checked_sub(1).map(|i| polyline[i][0] + GAP);
     let right = polyline.get(vertex + 1).map(|p| p[0] - GAP);
-    let x = to[0]
-        .max(left.unwrap_or(f64::NEG_INFINITY))
-        .min(right.unwrap_or(f64::INFINITY));
+    let x = to[0].max(left.unwrap_or(f64::NEG_INFINITY)).min(right.unwrap_or(f64::INFINITY));
     polyline[vertex] = [x, to[1]];
     for stage in stages[selected..].iter_mut().take_while(|s| s.water == old) {
         stage.water = new.clone();
@@ -444,8 +431,8 @@ pub fn chain(segments: &[BoundarySegment], start: usize) -> Vec<usize> {
         let (mut at, mut end) = (start, first_end);
         loop {
             let node = segments[at].junctions[end];
-            let mut next = (0..segments.len())
-                .filter(|&i| i != at && segments[i].junctions.contains(&node));
+            let mut next =
+                (0..segments.len()).filter(|&i| i != at && segments[i].junctions.contains(&node));
             let (Some(i), None) = (next.next(), next.next()) else {
                 break;
             };
@@ -520,7 +507,8 @@ mod tests {
         let mut m = model();
         apply_to_regions(&mut m, &[2], 1, &RegionCommand::Excavate(Scope::Onward));
         let only_soil = Some(BTreeSet::from([1]));
-        let active = |m: &Model| -> Vec<_> { m.stages.iter().map(|s| s.active_regions.clone()).collect() };
+        let active =
+            |m: &Model| -> Vec<_> { m.stages.iter().map(|s| s.active_regions.clone()).collect() };
         assert_eq!(active(&m), [None, only_soil.clone(), only_soil.clone()]);
         apply_to_regions(&mut m, &[2], 2, &RegionCommand::Restore(Scope::ThisStage));
         assert_eq!(active(&m), [None, only_soil, None]);

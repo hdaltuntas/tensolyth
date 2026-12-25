@@ -164,29 +164,15 @@ fn build_quad_rect(
     let block = ElementBlock::new(etype, conn, Some(region), None)?;
 
     let mut edge_sets: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
-    let bottom: Vec<Vec<usize>> = (0..nx)
-        .map(|i| vec![node(2 * i, 0), node(2 * i + 2, 0), node(2 * i + 1, 0)])
-        .collect();
+    let bottom: Vec<Vec<usize>> =
+        (0..nx).map(|i| vec![node(2 * i, 0), node(2 * i + 2, 0), node(2 * i + 1, 0)]).collect();
     let top: Vec<Vec<usize>> = (0..nx)
-        .map(|i| {
-            vec![
-                node(2 * i + 2, 2 * ny),
-                node(2 * i, 2 * ny),
-                node(2 * i + 1, 2 * ny),
-            ]
-        })
+        .map(|i| vec![node(2 * i + 2, 2 * ny), node(2 * i, 2 * ny), node(2 * i + 1, 2 * ny)])
         .collect();
-    let left: Vec<Vec<usize>> = (0..ny)
-        .map(|j| vec![node(0, 2 * j + 2), node(0, 2 * j), node(0, 2 * j + 1)])
-        .collect();
+    let left: Vec<Vec<usize>> =
+        (0..ny).map(|j| vec![node(0, 2 * j + 2), node(0, 2 * j), node(0, 2 * j + 1)]).collect();
     let right: Vec<Vec<usize>> = (0..ny)
-        .map(|j| {
-            vec![
-                node(2 * nx, 2 * j),
-                node(2 * nx, 2 * j + 2),
-                node(2 * nx, 2 * j + 1),
-            ]
-        })
+        .map(|j| vec![node(2 * nx, 2 * j), node(2 * nx, 2 * j + 2), node(2 * nx, 2 * j + 1)])
         .collect();
     let mut boundary = Vec::new();
     boundary.extend(bottom.iter().cloned());

@@ -23,12 +23,8 @@ pub fn evaluate_water(
     region_mats: &BTreeMap<i32, &MaterialSpec>,
     water: &WaterCondition,
 ) -> Result<(Vec<Vec<f64>>, Option<SeepageResult>)> {
-    let all_ifaces: BTreeSet<String> = mesh
-        .blocks
-        .iter()
-        .filter(|b| b.is_interface())
-        .filter_map(|b| b.tag.clone())
-        .collect();
+    let all_ifaces: BTreeSet<String> =
+        mesh.blocks.iter().filter(|b| b.is_interface()).filter_map(|b| b.tag.clone()).collect();
     evaluate_water_staged(
         mesh,
         geoms,
@@ -99,11 +95,7 @@ pub fn evaluate_water_staged(
             }
             Ok((gp_pore, None))
         }
-        WaterCondition::Seepage {
-            head_bcs,
-            flux_bcs,
-            seepage_faces,
-        } => {
+        WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } => {
             let seep = solve_seepage_staged(
                 mesh,
                 geoms,
@@ -151,20 +143,12 @@ pub fn compute_nodal_pore(
     let nn = mesh.nn();
     match water {
         WaterCondition::None => vec![0.0; nn],
-        WaterCondition::PiezoLine { .. } => mesh
-            .coords
-            .iter()
-            .map(|c| (GAMMA_W * (water.head_at(c[0]) - c[1])).max(0.0))
-            .collect(),
+        WaterCondition::PiezoLine { .. } => {
+            mesh.coords.iter().map(|c| (GAMMA_W * (water.head_at(c[0]) - c[1])).max(0.0)).collect()
+        }
         WaterCondition::Seepage { .. } => match seep_res {
             Some(s) => (0..nn)
-                .map(|i| {
-                    if s.head[i].is_finite() {
-                        s.nodal_pore[i]
-                    } else {
-                        f64::NAN
-                    }
-                })
+                .map(|i| if s.head[i].is_finite() { s.nodal_pore[i] } else { f64::NAN })
                 .collect(),
             None => vec![0.0; nn],
         },
@@ -187,10 +171,7 @@ pub fn add_biot_pore_force(
         if !active_regions.contains(&reg) {
             continue;
         }
-        if region_specs
-            .get(&reg)
-            .is_some_and(|s| s.drainage == Drainage::UndrainedC)
-        {
+        if region_specs.get(&reg).is_some_and(|s| s.drainage == Drainage::UndrainedC) {
             continue;
         }
         let Some(geom) = &geoms[bi] else { continue };
@@ -257,11 +238,7 @@ fn collect_active_exposed_edges(
             let centroid = [cx / (nc as f64), cy / (nc as f64)];
 
             let subs: Vec<Vec<usize>> = match b.etype {
-                ElemType::T3 => vec![
-                    vec![el[0], el[1]],
-                    vec![el[1], el[2]],
-                    vec![el[2], el[0]],
-                ],
+                ElemType::T3 => vec![vec![el[0], el[1]], vec![el[1], el[2]], vec![el[2], el[0]]],
                 ElemType::T6 => vec![
                     vec![el[0], el[1], el[3]],
                     vec![el[1], el[2], el[4]],
@@ -289,10 +266,7 @@ fn collect_active_exposed_edges(
                     continue;
                 }
                 let key = if d0 < d1 { (d0, d1) } else { (d1, d0) };
-                face_map
-                    .entry(key)
-                    .and_modify(|entry| entry.0 += 1)
-                    .or_insert((1, sub, centroid));
+                face_map.entry(key).and_modify(|entry| entry.0 += 1).or_insert((1, sub, centroid));
             }
         }
     }
@@ -498,11 +472,7 @@ pub fn add_submerged_boundary_pressure(
             }
             let nx = sign * ty / jac;
             let ny = -sign * tx / jac;
-            let r_fac = if analysis == Analysis::Axisymmetric {
-                xg.max(0.0)
-            } else {
-                1.0
-            };
+            let r_fac = if analysis == Analysis::Axisymmetric { xg.max(0.0) } else { 1.0 };
             let wt = w * jac * r_fac;
             for a in 0..nn_e {
                 let d = dm.u_dof[edge[a]];

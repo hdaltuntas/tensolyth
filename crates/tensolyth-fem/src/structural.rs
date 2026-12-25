@@ -41,11 +41,7 @@ pub fn beam2_stiffness_and_forces(
     let ea = e_eff * spec.a;
     let ei = e_eff * spec.i;
     let g = spec.e / (2.0 * (1.0 + spec.nu));
-    let phi = if spec.a_s > 0.0 {
-        12.0 * ei / (g * spec.a_s * l * l)
-    } else {
-        0.0
-    };
+    let phi = if spec.a_s > 0.0 { 12.0 * ei / (g * spec.a_s * l * l) } else { 0.0 };
     let op = 1.0 + phi;
     let k_ax = ea / l;
     let k_12 = 12.0 * ei / (op * l * l * l);
@@ -112,10 +108,7 @@ pub fn beam2_stiffness_and_forces(
         }
     }
 
-    let end_forces = [
-        [-f_loc[0], -f_loc[1], -f_loc[2]],
-        [f_loc[3], f_loc[4], f_loc[5]],
-    ];
+    let end_forces = [[-f_loc[0], -f_loc[1], -f_loc[2]], [f_loc[3], f_loc[4], f_loc[5]]];
     Ok((k_glob, end_forces, f_glob))
 }
 
@@ -275,12 +268,7 @@ pub fn assemble_bars(
         let c = dx / l;
         let s = dy / l;
         let r_fac = seg_radius_factor(analysis, p0, p1);
-        let dofs = [
-            dm.u_dof[n0][0],
-            dm.u_dof[n0][1],
-            dm.u_dof[n1][0],
-            dm.u_dof[n1][1],
-        ];
+        let dofs = [dm.u_dof[n0][0], dm.u_dof[n0][1], dm.u_dof[n1][0], dm.u_dof[n1][1]];
         let ddl = (du[dofs[2]] - du[dofs[0]]) * c + (du[dofs[3]] - du[dofs[1]]) * s;
         let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
         let n_trial = n_old + (ea_2d / l) * ddl;
@@ -330,10 +318,9 @@ pub fn assemble_bonded_bars(
     let ty_2d = spec.t_yield / spec.spacing_out_of_plane;
     let pre_2d = spec.pretension / spec.spacing_out_of_plane;
     let (k_bond, tau_max) = match &spec.bond {
-        Some(b) => (
-            b.stiffness / spec.spacing_out_of_plane,
-            b.strength / spec.spacing_out_of_plane,
-        ),
+        Some(b) => {
+            (b.stiffness / spec.spacing_out_of_plane, b.strength / spec.spacing_out_of_plane)
+        }
         None => (1e6 / spec.spacing_out_of_plane, 1e12),
     };
 
@@ -389,7 +376,8 @@ pub fn assemble_bonded_bars(
         // Lumped 2-point Newton-Cotes bond-slip springs at s0 and s1 (weight L/2 each).
         let q_old = prev_q_bond.get(e).copied().unwrap_or([0.0, 0.0]);
         let mut q_new = [0.0; 2];
-        for (end_i, (slip_idx, w)) in [(4usize, 0.5 * l), (5usize, 0.5 * l)].into_iter().enumerate() {
+        for (end_i, (slip_idx, w)) in [(4usize, 0.5 * l), (5usize, 0.5 * l)].into_iter().enumerate()
+        {
             let dslip = du[dofs[slip_idx]];
             let q_tr = q_old[end_i] + k_bond * dslip;
             // Small tangent regularization (`1e-9 * k_bond`) ONLY in tangent matrix `kb` prevents
@@ -666,14 +654,7 @@ pub fn assemble_interface<'a>(
                             0.0,
                         )
                     } else {
-                        (
-                            0.0,
-                            0.0,
-                            [[0.0, 0.0], [0.0, 0.0]],
-                            [0.0, 0.0],
-                            PlasticFlag::Tension,
-                            0.0,
-                        )
+                        (0.0, 0.0, [[0.0, 0.0], [0.0, 0.0]], [0.0, 0.0], PlasticFlag::Tension, 0.0)
                     }
                 }
                 InterfaceLaw::BartonBandis => {
@@ -753,11 +734,7 @@ pub fn assemble_interface<'a>(
                 flag,
             });
 
-            let r_fac = if analysis == Analysis::Axisymmetric {
-                xg.max(0.0)
-            } else {
-                1.0
-            };
+            let r_fac = if analysis == Analysis::Axisymmetric { xg.max(0.0) } else { 1.0 };
             let wt = w * jac * r_fac;
 
             // Total normal traction transmitted across joint = effective normal traction - joint pore pressure.

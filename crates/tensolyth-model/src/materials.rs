@@ -370,11 +370,8 @@ impl MaterialSpec {
     }
 
     pub fn with_rankine_apex(mut self, enabled: bool) -> Self {
-        if let ConstitutiveParams::MohrCoulomb {
-            ref mut rankine_at_apex,
-            ref mut sig_t,
-            ..
-        } = self.params
+        if let ConstitutiveParams::MohrCoulomb { ref mut rankine_at_apex, ref mut sig_t, .. } =
+            self.params
         {
             *rankine_at_apex = enabled;
             if enabled {
@@ -385,11 +382,8 @@ impl MaterialSpec {
     }
 
     pub fn with_sig_t(mut self, st: f64) -> Self {
-        if let ConstitutiveParams::MohrCoulomb {
-            ref mut sig_t,
-            ref mut rankine_at_apex,
-            ..
-        } = self.params
+        if let ConstitutiveParams::MohrCoulomb { ref mut sig_t, ref mut rankine_at_apex, .. } =
+            self.params
         {
             *sig_t = Some(st);
             *rankine_at_apex = false;
@@ -409,15 +403,7 @@ impl MaterialSpec {
     ) -> Self {
         Self {
             name: name.into(),
-            params: ConstitutiveParams::DruckerPrager {
-                e,
-                nu,
-                c,
-                phi,
-                psi,
-                match_mode,
-                h: 0.0,
-            },
+            params: ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, match_mode, h: 0.0 },
             gamma_unsat: gamma,
             gamma_sat: gamma,
             drainage: Drainage::Drained,
@@ -436,7 +422,14 @@ impl MaterialSpec {
         }
     }
 
-    pub fn von_mises(name: impl Into<String>, e: f64, nu: f64, sy: f64, h: f64, gamma: f64) -> Self {
+    pub fn von_mises(
+        name: impl Into<String>,
+        e: f64,
+        nu: f64,
+        sy: f64,
+        h: f64,
+        gamma: f64,
+    ) -> Self {
         Self {
             name: name.into(),
             params: ConstitutiveParams::VonMises { e, nu, sy, h },
@@ -472,15 +465,7 @@ impl MaterialSpec {
     ) -> Self {
         Self {
             name: name.into(),
-            params: ConstitutiveParams::HoekBrown {
-                e,
-                nu,
-                sigci,
-                gsi,
-                mi,
-                d,
-                psi,
-            },
+            params: ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi },
             gamma_unsat: gamma,
             gamma_sat: gamma,
             drainage: Drainage::Drained,
@@ -647,32 +632,17 @@ impl MaterialSpec {
             )));
         }
         match self.params {
-            ConstitutiveParams::HoekBrown {
-                e,
-                nu,
-                sigci,
-                gsi,
-                mi,
-                d,
-                psi,
-            } => {
+            ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi } => {
                 let e_new = e * hoek_diederichs_ratio(gsi, d_new) / hoek_diederichs_ratio(gsi, d);
                 let mut copy = self.clone();
                 copy.name = new_name.unwrap_or_else(|| format!("{}_D{d_new}", self.name));
-                copy.params = ConstitutiveParams::HoekBrown {
-                    e: e_new,
-                    nu,
-                    sigci,
-                    gsi,
-                    mi,
-                    d: d_new,
-                    psi,
-                };
+                copy.params =
+                    ConstitutiveParams::HoekBrown { e: e_new, nu, sigci, gsi, mi, d: d_new, psi };
                 Ok(copy)
             }
-            _ => Err(TensoLythError::Model(
-                "disturbance is only defined for Hoek-Brown rock".into(),
-            )),
+            _ => {
+                Err(TensoLythError::Model("disturbance is only defined for Hoek-Brown rock".into()))
+            }
         }
     }
 
@@ -681,7 +651,8 @@ impl MaterialSpec {
         !self.joint_sets.is_empty()
             || !matches!(
                 self.params,
-                ConstitutiveParams::Elastic { .. } | ConstitutiveParams::TransverselyIsotropic { .. }
+                ConstitutiveParams::Elastic { .. }
+                    | ConstitutiveParams::TransverselyIsotropic { .. }
             )
     }
 
@@ -713,7 +684,8 @@ impl MaterialSpec {
             set.sig_t /= f;
         }
         match &mut copy.params {
-            ConstitutiveParams::Elastic { .. } | ConstitutiveParams::TransverselyIsotropic { .. } => {
+            ConstitutiveParams::Elastic { .. }
+            | ConstitutiveParams::TransverselyIsotropic { .. } => {
                 if copy.joint_sets.is_empty() {
                     copy.name = self.name.clone();
                 }
@@ -721,13 +693,7 @@ impl MaterialSpec {
             ConstitutiveParams::HardeningSoil { .. } | ConstitutiveParams::SoftSoil { .. } => {
                 copy.reduction *= f;
             }
-            ConstitutiveParams::MohrCoulomb {
-                c,
-                phi,
-                psi,
-                sig_t,
-                ..
-            } => {
+            ConstitutiveParams::MohrCoulomb { c, phi, psi, sig_t, .. } => {
                 *c /= f;
                 let phi_f = (phi.to_radians().tan() / f).atan().to_degrees();
                 *phi = phi_f;
@@ -745,9 +711,7 @@ impl MaterialSpec {
             ConstitutiveParams::VonMises { sy, .. } => {
                 *sy /= f;
             }
-            ConstitutiveParams::HoekBrown {
-                sigci, mi, psi, ..
-            } => {
+            ConstitutiveParams::HoekBrown { sigci, mi, psi, .. } => {
                 // Scale BOTH sigci and mi (=> mb) by 1/F so (s1' - s3') = sigci*(mb*s3'/sigci + s)^a
                 // reduces shear capacity by exact 1/F across all confining pressures (rather than sqrt(F)).
                 *sigci /= f;
@@ -821,9 +785,7 @@ impl MaterialSpec {
 
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
-            return Err(TensoLythError::Model(
-                "material name must not be empty".into(),
-            ));
+            return Err(TensoLythError::Model("material name must not be empty".into()));
         }
         if !self.gamma_unsat.is_finite()
             || self.gamma_unsat < 0.0
@@ -875,7 +837,8 @@ impl MaterialSpec {
         }
         if let Suction::Angle { phi_b, .. } = self.suction {
             // Strength reduction lowers the friction, so `phi_b` may exceed it a little there.
-            if !(0.0..90.0).contains(&phi_b) || !self.friction_angle().is_some_and(|phi| phi > 0.0) {
+            if !(0.0..90.0).contains(&phi_b) || !self.friction_angle().is_some_and(|phi| phi > 0.0)
+            {
                 return Err(TensoLythError::Model(format!(
                     "material '{}': phi_b needs a law with a friction angle",
                     self.name
@@ -886,15 +849,7 @@ impl MaterialSpec {
             ConstitutiveParams::Elastic { e, nu } => {
                 check_e_nu(&self.name, e, nu)?;
             }
-            ConstitutiveParams::MohrCoulomb {
-                e,
-                nu,
-                c,
-                phi,
-                psi,
-                sig_t,
-                rankine_at_apex,
-            } => {
+            ConstitutiveParams::MohrCoulomb { e, nu, c, phi, psi, sig_t, rankine_at_apex } => {
                 check_e_nu(&self.name, e, nu)?;
                 if !c.is_finite() || c < 0.0 || !(0.0 <= psi && psi <= phi && phi < 90.0) {
                     return Err(TensoLythError::Model(format!(
@@ -924,15 +879,7 @@ impl MaterialSpec {
                     ));
                 }
             }
-            ConstitutiveParams::DruckerPrager {
-                e,
-                nu,
-                c,
-                phi,
-                psi,
-                h,
-                ..
-            } => {
+            ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, h, .. } => {
                 check_e_nu(&self.name, e, nu)?;
                 if !c.is_finite()
                     || c < 0.0
@@ -961,15 +908,7 @@ impl MaterialSpec {
                     )));
                 }
             }
-            ConstitutiveParams::HoekBrown {
-                e,
-                nu,
-                sigci,
-                gsi,
-                mi,
-                d,
-                psi,
-            } => {
+            ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi } => {
                 check_e_nu(&self.name, e, nu)?;
                 if !sigci.is_finite()
                     || sigci <= 0.0
@@ -990,16 +929,7 @@ impl MaterialSpec {
                     ));
                 }
             }
-            ConstitutiveParams::ModifiedCamClay {
-                nu,
-                m,
-                lam,
-                kappa,
-                e0,
-                ocr,
-                p_min,
-                p_ref,
-            } => {
+            ConstitutiveParams::ModifiedCamClay { nu, m, lam, kappa, e0, ocr, p_min, p_ref } => {
                 if !(-1.0 < nu && nu < 0.5)
                     || !m.is_finite()
                     || m <= 0.0
@@ -1051,7 +981,9 @@ impl MaterialSpec {
                     || !(eur.is_finite() && eur * (2.0 - rf) > 2.0 * e50)
                     || !(0.0..=1.0).contains(&m)
                 {
-                    return self.invalid("needs E50, Eoed > 0, Eur > 2 E50 / (2 - Rf), m in [0, 1], Rf in (0, 1)");
+                    return self.invalid(
+                        "needs E50, Eoed > 0, Eur > 2 E50 / (2 - Rf), m in [0, 1], Rf in (0, 1)",
+                    );
                 }
                 if let Some(SmallStrain { g0, gamma_07 }) = small_strain {
                     let g_ur = eur / (2.0 * (1.0 + nu_ur));
@@ -1086,7 +1018,9 @@ impl MaterialSpec {
                 _ => false,
             };
             if !fits || !(strain.is_finite() && strain >= 0.0) {
-                return self.invalid("the residual strength must be of the same law and not above the peak");
+                return self.invalid(
+                    "the residual strength must be of the same law and not above the peak",
+                );
             }
         }
         for set in &self.joint_sets {
@@ -1145,9 +1079,7 @@ fn check_e_nu(name: &str, e: f64, nu: f64) -> Result<()> {
         )));
     }
     if !nu.is_finite() || !(-1.0 < nu && nu < 0.5) {
-        return Err(TensoLythError::Model(format!(
-            "material '{name}': nu must be in (-1, 0.5)"
-        )));
+        return Err(TensoLythError::Model(format!("material '{name}': nu must be in (-1, 0.5)")));
     }
     Ok(())
 }
@@ -1251,9 +1183,8 @@ impl LinerSection {
 
     /// Axial and bending stiffness per metre of tunnel or wall.
     pub fn stiffness(&self) -> [f64; 2] {
-        let concrete = self.concrete.as_ref().map_or([0.0; 2], |c| {
-            [c.e * c.thickness, c.e * c.inertia()]
-        });
+        let concrete =
+            self.concrete.as_ref().map_or([0.0; 2], |c| [c.e * c.thickness, c.e * c.inertia()]);
         let Some(s) = &self.steel else { return concrete };
         let steel = [s.area, s.inertia].map(|v| s.e * v / s.spacing);
         let ea = concrete[0] + steel[0];
@@ -1264,7 +1195,9 @@ impl LinerSection {
     pub fn validate(&self) -> Result<()> {
         let positive = |v: &[f64]| v.iter().all(|v| v.is_finite() && *v > 0.0);
         let concrete = self.concrete.as_ref().is_none_or(|c| {
-            positive(&[c.thickness, c.e, c.compressive]) && c.tensile.is_finite() && c.tensile >= 0.0
+            positive(&[c.thickness, c.e, c.compressive])
+                && c.tensile.is_finite()
+                && c.tensile >= 0.0
         });
         let steel = self.steel.as_ref().is_none_or(|s| {
             positive(&[s.e, s.area, s.inertia, s.height, s.yield_strength, s.spacing])
@@ -1336,9 +1269,7 @@ impl LinerSpec {
 
     pub fn at_shotcrete_capacity(&self, percent: f64) -> Result<Self> {
         if !percent.is_finite() || !(0.0 < percent && percent <= 100.0) {
-            return Err(TensoLythError::Model(
-                "shotcrete percentage must be in (0, 100]".into(),
-            ));
+            return Err(TensoLythError::Model("shotcrete percentage must be in (0, 100]".into()));
         }
         let factor = percent / 100.0;
         let ea = self.e * self.a - (1.0 - factor) * self.shotcrete_ea;
@@ -1520,9 +1451,7 @@ impl InterfaceSpec {
         let g = ei / (2.0 * (1.0 + nu));
         let eoed = ei * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
         let (soil_c, soil_phi, soil_sigt) = match soil.params {
-            ConstitutiveParams::MohrCoulomb {
-                c, phi, sig_t, ..
-            } => (c, phi, sig_t.unwrap_or(0.0)),
+            ConstitutiveParams::MohrCoulomb { c, phi, sig_t, .. } => (c, phi, sig_t.unwrap_or(0.0)),
             ConstitutiveParams::DruckerPrager { c, phi, .. } => (c, phi, 0.0),
             ConstitutiveParams::HardeningSoil { c, phi, sig_t, .. }
             | ConstitutiveParams::SoftSoil { c, phi, sig_t, .. } => (c, phi, sig_t),

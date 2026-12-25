@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tensolyth_core::{Drainage, ElemType, PlasticFlag, Result, Strain4, Stress4};
 use tensolyth_model::{
-    ElementBlock, InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, NonlinearMethod, Stage,
-    WaterCondition,
+    ElementBlock, InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, NonlinearMethod,
+    Stage, WaterCondition,
 };
 
 /// Result of a single solved stage.
@@ -251,11 +251,7 @@ pub(crate) fn run_model_internal<P>(
     on_progress: &mut P,
     mut cached_seepage: Option<&mut BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)>>,
     kept: Option<&KeptStrength>,
-) -> Result<(
-    Vec<StageResult>,
-    SolverState,
-    BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)>,
-)>
+) -> Result<(Vec<StageResult>, SolverState, BTreeMap<usize, (Vec<Vec<f64>>, Option<SeepageResult>)>)>
 where
     P: FnMut(SolveProgress),
 {
@@ -288,9 +284,7 @@ where
         flag: geoms
             .iter()
             .map(|g| {
-                g.as_ref()
-                    .map(|x| vec![PlasticFlag::Elastic; x.ne * x.ngp])
-                    .unwrap_or_default()
+                g.as_ref().map(|x| vec![PlasticFlag::Elastic; x.ne * x.ngp]).unwrap_or_default()
             })
             .collect(),
         excess_pore: geoms
@@ -319,17 +313,11 @@ where
     let mut results = Vec::new();
 
     // --- Initial Stress Stage ---
-    let init_regions = model
-        .initial
-        .active_regions
-        .clone()
-        .unwrap_or_else(|| all_regions.clone());
+    let init_regions = model.initial.active_regions.clone().unwrap_or_else(|| all_regions.clone());
     let init_structs = model.initial.active_structures.clone().unwrap_or_default();
 
-    let init_mats: BTreeMap<i32, &MaterialSpec> = init_regions
-        .iter()
-        .map(|&r| (r, &model.materials[&model.region_material[&r]]))
-        .collect();
+    let init_mats: BTreeMap<i32, &MaterialSpec> =
+        init_regions.iter().map(|&r| (r, &model.materials[&model.region_material[&r]])).collect();
 
     let init_tight = model.watertight(&init_structs);
     let init_seepage = SeepageStage { tight: Some(&init_tight), ..Default::default() };
@@ -367,9 +355,7 @@ where
     match model.initial.mode {
         InitialStressMode::None => {
             for &reg in &init_regions {
-                state
-                    .prev_region_mat
-                    .insert(reg, model.region_material[&reg].clone());
+                state.prev_region_mat.insert(reg, model.region_material[&reg].clone());
             }
             state.prev_active_regions = init_regions.clone();
         }
@@ -387,9 +373,7 @@ where
                         for (idx, q) in state.q[bi].iter_mut().enumerate() {
                             *q = mat.of(idx / per_element).initial_internal(&f_sig);
                         }
-                        state
-                            .prev_region_mat
-                            .insert(reg, model.region_material[&reg].clone());
+                        state.prev_region_mat.insert(reg, model.region_material[&reg].clone());
                     }
                 }
             }
@@ -407,9 +391,7 @@ where
                 &mut state,
             )?;
             for &reg in &init_regions {
-                state
-                    .prev_region_mat
-                    .insert(reg, model.region_material[&reg].clone());
+                state.prev_region_mat.insert(reg, model.region_material[&reg].clone());
             }
             state.prev_active_regions = init_regions.clone();
         }
@@ -445,17 +427,11 @@ where
     };
 
     for (si, stage) in model.stages.iter().enumerate() {
-        let active_regions = stage
-            .active_regions
-            .clone()
-            .unwrap_or_else(|| all_regions.clone());
+        let active_regions = stage.active_regions.clone().unwrap_or_else(|| all_regions.clone());
         let region_mats: BTreeMap<i32, &MaterialSpec> = active_regions
             .iter()
             .map(|&r| {
-                let mname = stage
-                    .material_override
-                    .get(&r)
-                    .unwrap_or(&model.region_material[&r]);
+                let mname = stage.material_override.get(&r).unwrap_or(&model.region_material[&r]);
                 (r, &model.materials[mname])
             })
             .collect();
@@ -547,11 +523,7 @@ fn initialize_k0_field(
     state: &mut SolverState,
 ) -> Result<()> {
     let mesh = &model.mesh;
-    let global_ymax = mesh
-        .coords
-        .iter()
-        .map(|c| c[1])
-        .fold(f64::NEG_INFINITY, f64::max);
+    let global_ymax = mesh.coords.iter().map(|c| c[1]).fold(f64::NEG_INFINITY, f64::max);
 
     // Extract top-facing exterior boundary segments (`ny > 0`) of active initial regions,
     // plus a triangle lookup for multi-layer vertical ray integration.
@@ -583,10 +555,12 @@ fn initialize_k0_field(
                 let u = el[i];
                 let v = el[(i + 1) % nc];
                 let key = if u < v { (u, v) } else { (v, u) };
-                edge_cnt
-                    .entry(key)
-                    .and_modify(|x| x.0 += 1)
-                    .or_insert((1, mesh.coords[u], mesh.coords[v], cent));
+                edge_cnt.entry(key).and_modify(|x| x.0 += 1).or_insert((
+                    1,
+                    mesh.coords[u],
+                    mesh.coords[v],
+                    cent,
+                ));
             }
 
             let push_tri = |i0: usize, i1: usize, i2: usize, tris: &mut Vec<_>| {
@@ -679,11 +653,7 @@ fn initialize_k0_field(
                         h.is_finite() && h > y
                     }
                 };
-                return if is_wet && sp.gamma_sat > 0.0 {
-                    sp.gamma_sat
-                } else {
-                    sp.gamma_unsat
-                };
+                return if is_wet && sp.gamma_sat > 0.0 { sp.gamma_sat } else { sp.gamma_unsat };
             }
         }
         let is_wet = matches!(&model.initial.water, WaterCondition::PiezoLine { .. })
@@ -748,10 +718,7 @@ impl<'a> BlockMaterial<'a> {
             }
             _ => None,
         };
-        Ok(Self {
-            model: build_material(&model.materials[name], apex)?,
-            kept,
-        })
+        Ok(Self { model: build_material(&model.materials[name], apex)?, kept })
     }
 
     fn of(&self, element: usize) -> &dyn ConstitutiveModel {
@@ -839,10 +806,7 @@ where
 {
     let mesh = &model.mesh;
     let all_regions: BTreeSet<i32> = mesh.regions().into_iter().collect();
-    let active_regions = stage
-        .active_regions
-        .clone()
-        .unwrap_or_else(|| all_regions.clone());
+    let active_regions = stage.active_regions.clone().unwrap_or_else(|| all_regions.clone());
     let active_structures = stage.active_structures.clone();
 
     if stage.reset_displacements {
@@ -853,10 +817,7 @@ where
     let mut region_specs: BTreeMap<i32, &MaterialSpec> = BTreeMap::new();
     let mut is_linear = true;
     for &reg in &active_regions {
-        let mname = stage
-            .material_override
-            .get(&reg)
-            .unwrap_or(&model.region_material[&reg]);
+        let mname = stage.material_override.get(&reg).unwrap_or(&model.region_material[&reg]);
         let spec = &model.materials[mname];
         if spec.is_plastic() {
             is_linear = false;
@@ -886,15 +847,11 @@ where
                 if stage.drained {
                     state.excess_pore[bi].fill(0.0);
                 }
-                let cur_mname = stage
-                    .material_override
-                    .get(&reg)
-                    .unwrap_or(&model.region_material[&reg]);
+                let cur_mname =
+                    stage.material_override.get(&reg).unwrap_or(&model.region_material[&reg]);
                 let newly_active = !state.prev_active_regions.contains(&reg);
-                let mat_changed = state
-                    .prev_region_mat
-                    .get(&reg)
-                    .is_some_and(|prev| prev != cur_mname);
+                let mat_changed =
+                    state.prev_region_mat.get(&reg).is_some_and(|prev| prev != cur_mname);
                 let materials = &block_materials[&bi];
                 let req_nq = materials.model.n_internal();
                 let per_element = state.q[bi].len() / b.ne().max(1);
@@ -952,9 +909,7 @@ where
                         project_interface_initial_tractions(mesh, b, &active_regions, &state.sig);
                     let n_pts = tr.len();
                     state.iface_init_tractions.insert(tag.clone(), tr);
-                    state
-                        .iface_plastic
-                        .insert(tag.clone(), vec![[0.0, 0.0]; n_pts]);
+                    state.iface_plastic.insert(tag.clone(), vec![[0.0, 0.0]; n_pts]);
                 }
                 _ => {}
             }
@@ -978,17 +933,10 @@ where
     for (tag, spec) in &model.liners {
         if active_structures.contains(tag) {
             let is_install_stage = state.struct_activation_stage.get(tag) == Some(&stage_idx);
-            let own = if is_install_stage {
-                spec.initial_capacity_percent
-            } else {
-                100.0
-            };
+            let own = if is_install_stage { spec.initial_capacity_percent } else { 100.0 };
             let percent = stage.liner_capacity.get(tag).copied().unwrap_or(own);
-            let eff_spec = if percent < 100.0 {
-                spec.at_shotcrete_capacity(percent)?
-            } else {
-                spec.clone()
-            };
+            let eff_spec =
+                if percent < 100.0 { spec.at_shotcrete_capacity(percent)? } else { spec.clone() };
             // A stiffer section takes its share of later deformation only: what the liner carries
             // stays, and deformation counts from here on.
             if let Some((last_spec, forces)) = state.beam_last.get(tag) {
@@ -1020,7 +968,12 @@ where
         if stage.time.is_some() {
             let set = |name: &String| mesh.node_sets.get(name).into_iter().flatten().copied();
             open = free_surface_nodes(
-                mesh, &dm, &active_regions, &active_structures, &tight, &model.fixities,
+                mesh,
+                &dm,
+                &active_regions,
+                &active_structures,
+                &tight,
+                &model.fixities,
             );
             for n in stage.sealed.iter().flat_map(set) {
                 open.remove(&n);
@@ -1100,14 +1053,7 @@ where
             }
         }
     }
-    add_stage_loads(
-        mesh,
-        &dm,
-        model.analysis,
-        &stage.loads,
-        &interior_map,
-        &mut f_target,
-    )?;
+    add_stage_loads(mesh, &dm, model.analysis, &stage.loads, &interior_map, &mut f_target)?;
     if !matches!(stage.water, WaterCondition::None) {
         add_submerged_boundary_pressure(
             mesh,
@@ -1149,8 +1095,7 @@ where
         let count = if brittle(b) { sig.len() } else { 0 };
         (0..count).map(|_| AtomicBool::new(false)).collect()
     });
-    let broken =
-        Broken { points: points.collect(), lam: Cell::new(f64::NAN), tries: Cell::new(0) };
+    let broken = Broken { points: points.collect(), lam: Cell::new(f64::NAN), tries: Cell::new(0) };
 
     let eval_from_sub = |u_vec: &[f64],
                          lam: f64,
@@ -1159,34 +1104,14 @@ where
                          sub: &SubstepState|
      -> Result<(EvalResult, Option<SubstepCommitOut>)> {
         let mut f_int = vec![0.0; ndof];
-        let mut kb = if want_k {
-            Some(SparseBuilder::new(ndof))
-        } else {
-            None
-        };
+        let mut kb = if want_k { Some(SparseBuilder::new(ndof)) } else { None };
 
         let du_vec: Vec<f64> = u_vec.iter().zip(&sub.u_base).map(|(a, b)| a - b).collect();
 
-        let mut next_sig = if want_commit {
-            Some(sub.sig.clone())
-        } else {
-            None
-        };
-        let mut next_q = if want_commit {
-            Some(sub.q.clone())
-        } else {
-            None
-        };
-        let mut next_flag = if want_commit {
-            Some(sub.flag.clone())
-        } else {
-            None
-        };
-        let mut next_pe = if want_commit {
-            Some(sub.pe.clone())
-        } else {
-            None
-        };
+        let mut next_sig = if want_commit { Some(sub.sig.clone()) } else { None };
+        let mut next_q = if want_commit { Some(sub.q.clone()) } else { None };
+        let mut next_flag = if want_commit { Some(sub.flag.clone()) } else { None };
+        let mut next_pe = if want_commit { Some(sub.pe.clone()) } else { None };
 
         // 1. Continuum blocks (parallelized across elements via `rayon` when `ne >= 32`).
         for (bi, b) in mesh.continuum_blocks() {
@@ -1221,21 +1146,10 @@ where
                 }
 
                 let mut fe = vec![0.0; ndof_e];
-                let mut ke = if want_k {
-                    Some(vec![0.0; ndof_e * ndof_e])
-                } else {
-                    None
-                };
-                let mut gp_out = if want_commit {
-                    Some(Vec::with_capacity(geom.ngp))
-                } else {
-                    None
-                };
-                let mut db = if want_k {
-                    vec![0.0; 4 * ndof_e]
-                } else {
-                    Vec::new()
-                };
+                let mut ke = if want_k { Some(vec![0.0; ndof_e * ndof_e]) } else { None };
+                let mut gp_out =
+                    if want_commit { Some(Vec::with_capacity(geom.ngp)) } else { None };
+                let mut db = if want_k { vec![0.0; 4 * ndof_e] } else { Vec::new() };
 
                 for g in 0..geom.ngp {
                     let idx = e * geom.ngp + g;
@@ -1320,18 +1234,11 @@ where
                     }
                 }
 
-                Ok(ContinuumElemOut {
-                    fe,
-                    ke,
-                    gp_states: gp_out,
-                })
+                Ok(ContinuumElemOut { fe, ke, gp_states: gp_out })
             };
 
             let elem_outs: Vec<ContinuumElemOut> = if b.ne() >= 32 {
-                (0..b.ne())
-                    .into_par_iter()
-                    .map(eval_elem)
-                    .collect::<Result<Vec<_>>>()?
+                (0..b.ne()).into_par_iter().map(eval_elem).collect::<Result<Vec<_>>>()?
             } else {
                 (0..b.ne()).map(eval_elem).collect::<Result<Vec<_>>>()?
             };
@@ -1387,32 +1294,12 @@ where
         }
 
         // Biot steady pore pressure force (skipped on UndrainedC total-stress regions).
-        add_biot_pore_force(
-            mesh,
-            geoms,
-            &dm,
-            &active_regions,
-            &region_specs,
-            gp_pore,
-            &mut f_int,
-        );
+        add_biot_pore_force(mesh, geoms, &dm, &active_regions, &region_specs, gp_pore, &mut f_int);
 
         // 2. Structural & interface blocks.
-        let mut next_bar_n = if want_commit {
-            Some(sub.bar_n.clone())
-        } else {
-            None
-        };
-        let mut next_bond_q = if want_commit {
-            Some(sub.bond_q.clone())
-        } else {
-            None
-        };
-        let mut next_iface_p = if want_commit {
-            Some(sub.iface_plastic.clone())
-        } else {
-            None
-        };
+        let mut next_bar_n = if want_commit { Some(sub.bar_n.clone()) } else { None };
+        let mut next_bond_q = if want_commit { Some(sub.bond_q.clone()) } else { None };
+        let mut next_iface_p = if want_commit { Some(sub.iface_plastic.clone()) } else { None };
         let mut out_beams = BTreeMap::new();
         let mut out_bars = BTreeMap::new();
         let mut out_ifaces = BTreeMap::new();
@@ -1523,16 +1410,9 @@ where
                             }
                             InterfaceLaw::Goodman | InterfaceLaw::BartonBandis => u_ref_g,
                         };
-                        let init_tr = state
-                            .iface_init_tractions
-                            .get(tag)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        let prev_pl = sub
-                            .iface_plastic
-                            .get(tag)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
+                        let init_tr =
+                            state.iface_init_tractions.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+                        let prev_pl = sub.iface_plastic.get(tag).map(Vec::as_slice).unwrap_or(&[]);
                         let full = kept.map(|k| (&k.elements[bi], &k.model.interfaces[tag]));
                         let res = assemble_interface(
                             mesh,
@@ -1553,10 +1433,7 @@ where
                             &mut f_int,
                         )?;
                         if let Some(ref mut ipm) = next_iface_p {
-                            ipm.insert(
-                                tag.clone(),
-                                res.iter().map(|r| r.plastic_disp).collect(),
-                            );
+                            ipm.insert(tag.clone(), res.iter().map(|r| r.plastic_disp).collect());
                             out_ifaces.insert(tag.clone(), res);
                         }
                     }
@@ -1766,7 +1643,8 @@ where
     for (&bi, material) in &block_materials {
         let per_element = (state.sig[bi].len() / mesh.blocks[bi].ne().max(1)).max(1);
         let points = state.sig[bi].iter().zip(&state.q[bi]).enumerate();
-        let factors = points.map(|(i, (sig, q))| material.of(i / per_element).strength_factor(sig, q));
+        let factors =
+            points.map(|(i, (sig, q))| material.of(i / per_element).strength_factor(sig, q));
         strength_factor[bi] = factors.collect::<Option<_>>().unwrap_or_default();
     }
     let undrained_c = |r: &i32| region_specs[r].drainage == Drainage::UndrainedC;
@@ -1788,14 +1666,7 @@ where
 
     let ifaces_out = stage_ifaces
         .into_iter()
-        .map(|(k, v)| {
-            (
-                k,
-                v.into_iter()
-                    .map(|p| (p.traction, p.rel_disp, p.flag))
-                    .collect(),
-            )
-        })
+        .map(|(k, v)| (k, v.into_iter().map(|p| (p.traction, p.rel_disp, p.flag)).collect()))
         .collect();
 
     Ok(StageResult {
@@ -1844,7 +1715,8 @@ fn restart_backfilled_interfaces(
     state: &mut SolverState,
 ) {
     for (b, live) in mesh.blocks.iter().zip(&dm.live_interfaces) {
-        let Some(tag) = b.tag.as_ref().filter(|t| b.is_interface() && active_structures.contains(*t))
+        let Some(tag) =
+            b.tag.as_ref().filter(|t| b.is_interface() && active_structures.contains(*t))
         else {
             continue;
         };
@@ -1873,10 +1745,8 @@ fn restart_backfilled_interfaces(
                 let moved = |n: usize, k: usize| state.u[n][k] - u_ref[n][k];
                 let rel = [0, 1].map(|k| moved(el[n_face + a], k) - moved(el[a], k));
                 tractions[e * n_face + g] = [0.0, 0.0];
-                plastic[e * n_face + g] = [
-                    rel[1] * t[0] - rel[0] * t[1],
-                    rel[0] * t[0] + rel[1] * t[1],
-                ];
+                plastic[e * n_face + g] =
+                    [rel[1] * t[0] - rel[0] * t[1], rel[0] * t[0] + rel[1] * t[1]];
                 exposed[e * n_face + g] = plastic[e * n_face + g];
             }
         }

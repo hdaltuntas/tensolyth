@@ -13,7 +13,8 @@ pub struct NetworkDesign {
 
 impl Default for NetworkDesign {
     fn default() -> Self {
-        let kind = NetworkKind::Parallel { angle: 30.0, spacing: 2.0, length: 5.0, persistence: 1.0 };
+        let kind =
+            NetworkKind::Parallel { angle: 30.0, spacing: 2.0, length: 5.0, persistence: 1.0 };
         Self { open: false, network: JointNetwork::new("joints", kind), error: String::new() }
     }
 }
@@ -28,15 +29,24 @@ fn degrees(ui: &mut Ui, v: &mut f64, label: &str) {
 
 fn show_kind(ui: &mut Ui, kind: &mut NetworkKind) {
     let starts = [
-        ("Parallel", NetworkKind::Parallel { angle: 30.0, spacing: 2.0, length: 5.0, persistence: 1.0 }),
-        ("Cross-jointed", NetworkKind::CrossJointed { angle: 0.0, spacing: 2.0, cross_spacing: 3.0 }),
-        ("Baecher", NetworkKind::Baecher {
-            angle: 45.0,
-            angle_deviation: 10.0,
-            length: 5.0,
-            length_deviation: 1.0,
-            intensity: 0.4,
-        }),
+        (
+            "Parallel",
+            NetworkKind::Parallel { angle: 30.0, spacing: 2.0, length: 5.0, persistence: 1.0 },
+        ),
+        (
+            "Cross-jointed",
+            NetworkKind::CrossJointed { angle: 0.0, spacing: 2.0, cross_spacing: 3.0 },
+        ),
+        (
+            "Baecher",
+            NetworkKind::Baecher {
+                angle: 45.0,
+                angle_deviation: 10.0,
+                length: 5.0,
+                length_deviation: 1.0,
+                intensity: 0.4,
+            },
+        ),
         ("Voronoi", NetworkKind::Voronoi { size: 3.0 }),
     ];
     ui.horizontal(|ui| {
@@ -51,8 +61,10 @@ fn show_kind(ui: &mut Ui, kind: &mut NetworkKind) {
         NetworkKind::Parallel { angle, spacing, length, persistence } => {
             degrees(ui, angle, "Angle");
             metres(ui, spacing, "Spacing");
-            ui.add(DragValue::new(persistence).prefix("Persistence: ").speed(0.01).range(0.05..=1.0))
-                .on_hover_text("Jointed share of each row. 1 runs through.");
+            ui.add(
+                DragValue::new(persistence).prefix("Persistence: ").speed(0.01).range(0.05..=1.0),
+            )
+            .on_hover_text("Jointed share of each row. 1 runs through.");
             if *persistence < 1.0 {
                 metres(ui, length, "Joint length");
             }
@@ -69,8 +81,13 @@ fn show_kind(ui: &mut Ui, kind: &mut NetworkKind) {
             let most = *length;
             let drag = DragValue::new(length_deviation).prefix("Deviation [m]: ").speed(0.05);
             ui.add(drag.range(0.0..=most));
-            ui.add(DragValue::new(intensity).prefix("Intensity [m/m2]: ").speed(0.01).range(0.01..=20.0))
-                .on_hover_text("Length of joints in each square metre");
+            ui.add(
+                DragValue::new(intensity)
+                    .prefix("Intensity [m/m2]: ")
+                    .speed(0.01)
+                    .range(0.01..=20.0),
+            )
+            .on_hover_text("Length of joints in each square metre");
         }
         NetworkKind::Voronoi { size } => metres(ui, size, "Block size"),
         NetworkKind::Drawn { joints } => {
@@ -91,8 +108,13 @@ pub fn show_network_window(ctx: &egui::Context, cad: &mut CadState, drawing: &mu
         });
         show_kind(ui, &mut network.kind);
         if !matches!(network.kind, NetworkKind::Drawn { .. }) {
-            ui.add(DragValue::new(&mut network.variation).prefix("Irregularity: ").speed(0.01).range(0.0..=1.0))
-                .on_hover_text("Random part of spacings and positions");
+            ui.add(
+                DragValue::new(&mut network.variation)
+                    .prefix("Irregularity: ")
+                    .speed(0.01)
+                    .range(0.0..=1.0),
+            )
+            .on_hover_text("Random part of spacings and positions");
             ui.horizontal(|ui| {
                 ui.add(DragValue::new(&mut network.seed).prefix("Seed: "));
                 if ui.button("Another one").clicked() {
@@ -152,7 +174,11 @@ fn quarter(drawing: &Drawing) -> Vec<[f64; 2]> {
     let points = || drawing.regions.iter().flat_map(|r| &r.vertices);
     let end = |k: usize, low: bool| {
         let all = points().map(|p| p[k]);
-        if low { all.fold(f64::INFINITY, f64::min) } else { all.fold(f64::NEG_INFINITY, f64::max) }
+        if low {
+            all.fold(f64::INFINITY, f64::min)
+        } else {
+            all.fold(f64::NEG_INFINITY, f64::max)
+        }
     };
     let (lo, hi) = ([end(0, true), end(1, true)], [end(0, false), end(1, false)]);
     if !(lo[0] < hi[0]) {

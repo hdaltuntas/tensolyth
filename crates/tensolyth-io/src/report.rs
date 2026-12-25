@@ -67,7 +67,8 @@ fn table(out: &mut String, title: &str, head: &[&str], rows: &[Vec<String>]) {
 }
 
 fn figure(out: &mut String, svg: &str, caption: &str) {
-    let _ = writeln!(out, "<figure>{svg}<figcaption>{}</figcaption></figure>", escape_html(caption));
+    let _ =
+        writeln!(out, "<figure>{svg}<figcaption>{}</figcaption></figure>", escape_html(caption));
 }
 
 fn list<T: ToString>(items: impl IntoIterator<Item = T>) -> String {
@@ -113,8 +114,10 @@ fn water(w: &WaterCondition) -> String {
             format!("piezometric line {}", list(points))
         }
         WaterCondition::Seepage { head_bcs, flux_bcs, seepage_faces } => {
-            let heads = head_bcs.iter().map(|h| format!("h = {} m on {}", number(h.head), h.node_set));
-            let flux = flux_bcs.iter().map(|f| format!("q = {} m/s on {}", number(f.q), f.edge_set));
+            let heads =
+                head_bcs.iter().map(|h| format!("h = {} m on {}", number(h.head), h.node_set));
+            let flux =
+                flux_bcs.iter().map(|f| format!("q = {} m/s on {}", number(f.q), f.edge_set));
             let faces = seepage_faces.iter().map(|f| format!("seepage face {f}"));
             format!("seepage: {}", list(heads.chain(flux).chain(faces)))
         }
@@ -148,79 +151,163 @@ fn inputs(out: &mut String, model: &Model) {
     ];
     table(out, "Overview", &["Item", "Value"], &rows.map(|(a, b)| vec![a.into(), b]));
 
-    let rows: Vec<_> = model.materials.iter().map(|(name, m)| {
-        let (law, mut params) = parameters(&m.params);
-        if let Some(r) = &m.residual {
-            let left = parameters(&r.strength).1;
-            params += &format!("; residual at plastic strain {}: {left}", number(r.strain));
-        }
-        for set in &m.joint_sets {
-            params += &format!("; joint set: {}", parameters(set).1);
-        }
-        let drainage = match m.drainage {
-            Drainage::Drained => "drained",
-            Drainage::UndrainedA => "undrained A",
-            Drainage::UndrainedB => "undrained B",
-            Drainage::UndrainedC => "undrained C",
-        };
-        let used = model.region_material.iter().filter(|(_, n)| *n == name).map(|(r, _)| r);
-        vec![
-            name.clone(), law, params,
-            format!("{} / {}", number(m.gamma_unsat), number(m.gamma_sat)),
-            drainage.into(),
-            match m.k_angle {
-                0.0 => format!("{} / {}", number(m.k_sat[0]), number(m.k_sat[1])),
-                tilt => format!("{} / {} at {}°", number(m.k_sat[0]), number(m.k_sat[1]), number(tilt)),
-            },
-            list(used),
-        ]
-    }).collect();
-    let head = ["Material", "Law", "Parameters", "Unit weight unsat. / sat. [kN/m3]", "Drainage",
-        "Permeability kx / ky [m/s]", "Regions"];
+    let rows: Vec<_> = model
+        .materials
+        .iter()
+        .map(|(name, m)| {
+            let (law, mut params) = parameters(&m.params);
+            if let Some(r) = &m.residual {
+                let left = parameters(&r.strength).1;
+                params += &format!("; residual at plastic strain {}: {left}", number(r.strain));
+            }
+            for set in &m.joint_sets {
+                params += &format!("; joint set: {}", parameters(set).1);
+            }
+            let drainage = match m.drainage {
+                Drainage::Drained => "drained",
+                Drainage::UndrainedA => "undrained A",
+                Drainage::UndrainedB => "undrained B",
+                Drainage::UndrainedC => "undrained C",
+            };
+            let used = model.region_material.iter().filter(|(_, n)| *n == name).map(|(r, _)| r);
+            vec![
+                name.clone(),
+                law,
+                params,
+                format!("{} / {}", number(m.gamma_unsat), number(m.gamma_sat)),
+                drainage.into(),
+                match m.k_angle {
+                    0.0 => format!("{} / {}", number(m.k_sat[0]), number(m.k_sat[1])),
+                    tilt => format!(
+                        "{} / {} at {}°",
+                        number(m.k_sat[0]),
+                        number(m.k_sat[1]),
+                        number(tilt)
+                    ),
+                },
+                list(used),
+            ]
+        })
+        .collect();
+    let head = [
+        "Material",
+        "Law",
+        "Parameters",
+        "Unit weight unsat. / sat. [kN/m3]",
+        "Drainage",
+        "Permeability kx / ky [m/s]",
+        "Regions",
+    ];
     table(out, "Materials", &head, &rows);
 
-    let rows: Vec<_> = model.liners.iter().map(|(tag, l)| {
-        let mut section = Vec::new();
-        if let Some(c) = l.section.as_ref().and_then(|s| s.concrete.as_ref()) {
-            section.push(format!("concrete t = {} m, fc = {} kPa, ft = {} kPa", number(c.thickness),
-                number(c.compressive), number(c.tensile)));
-        }
-        if let Some(s) = l.section.as_ref().and_then(|s| s.steel.as_ref()) {
-            section.push(format!("steel A = {} m2 every {} m, fy = {} kPa", number(s.area),
-                number(s.spacing), number(s.yield_strength)));
-        }
-        vec![
-            tag.clone(), number(l.e), number(l.a), number(l.i), number(l.a_s), number(l.unit_weight),
-            if l.shotcrete_ea > 0.0 { format!("{} %", number(l.initial_capacity_percent)) } else { "–".into() },
-            list(section),
-        ]
-    }).collect();
-    let head = ["Liner", "E [kPa]", "A [m2/m]", "I [m4/m]", "Shear area [m2/m]",
-        "Unit weight [kN/m3]", "Fresh shotcrete stiffness", "Section"];
+    let rows: Vec<_> = model
+        .liners
+        .iter()
+        .map(|(tag, l)| {
+            let mut section = Vec::new();
+            if let Some(c) = l.section.as_ref().and_then(|s| s.concrete.as_ref()) {
+                section.push(format!(
+                    "concrete t = {} m, fc = {} kPa, ft = {} kPa",
+                    number(c.thickness),
+                    number(c.compressive),
+                    number(c.tensile)
+                ));
+            }
+            if let Some(s) = l.section.as_ref().and_then(|s| s.steel.as_ref()) {
+                section.push(format!(
+                    "steel A = {} m2 every {} m, fy = {} kPa",
+                    number(s.area),
+                    number(s.spacing),
+                    number(s.yield_strength)
+                ));
+            }
+            vec![
+                tag.clone(),
+                number(l.e),
+                number(l.a),
+                number(l.i),
+                number(l.a_s),
+                number(l.unit_weight),
+                if l.shotcrete_ea > 0.0 {
+                    format!("{} %", number(l.initial_capacity_percent))
+                } else {
+                    "–".into()
+                },
+                list(section),
+            ]
+        })
+        .collect();
+    let head = [
+        "Liner",
+        "E [kPa]",
+        "A [m2/m]",
+        "I [m4/m]",
+        "Shear area [m2/m]",
+        "Unit weight [kN/m3]",
+        "Fresh shotcrete stiffness",
+        "Section",
+    ];
     table(out, "Liners", &head, &rows);
 
-    let rows: Vec<_> = model.bolts.iter().map(|(tag, b)| {
-        let bond = b.bond.as_ref();
-        vec![
-            tag.clone(), number(b.ea), number(b.t_yield), number(b.pretension),
-            number(b.spacing_out_of_plane),
-            bond.map_or("–".into(), |b| number(b.stiffness)),
-            bond.map_or("–".into(), |b| number(b.strength)),
-        ]
-    }).collect();
-    let head = ["Bolt", "EA [kN]", "Yield [kN]", "Pretension [kN]", "Spacing [m]",
-        "Bond stiffness [kN/m2]", "Bond strength [kN/m]"];
+    let rows: Vec<_> = model
+        .bolts
+        .iter()
+        .map(|(tag, b)| {
+            let bond = b.bond.as_ref();
+            vec![
+                tag.clone(),
+                number(b.ea),
+                number(b.t_yield),
+                number(b.pretension),
+                number(b.spacing_out_of_plane),
+                bond.map_or("–".into(), |b| number(b.stiffness)),
+                bond.map_or("–".into(), |b| number(b.strength)),
+            ]
+        })
+        .collect();
+    let head = [
+        "Bolt",
+        "EA [kN]",
+        "Yield [kN]",
+        "Pretension [kN]",
+        "Spacing [m]",
+        "Bond stiffness [kN/m2]",
+        "Bond strength [kN/m]",
+    ];
     table(out, "Bolts and anchors", &head, &rows);
 
-    let rows: Vec<_> = model.interfaces.iter().map(|(tag, i)| {
-        vec![
-            tag.clone(), format!("{:?}", i.law), number(i.kn), number(i.ks), number(i.c),
-            number(i.phi), number(i.psi), number(i.sig_t),
-            if i.jcs > 0.0 { format!("{} / {}", number(i.jrc), number(i.jcs)) } else { "–".into() },
-        ]
-    }).collect();
-    let head = ["Interface", "Law", "kn [kPa/m]", "ks [kPa/m]", "c [kPa]", "phi [°]", "psi [°]",
-        "Tensile strength [kPa]", "JRC / JCS [kPa]"];
+    let rows: Vec<_> = model
+        .interfaces
+        .iter()
+        .map(|(tag, i)| {
+            vec![
+                tag.clone(),
+                format!("{:?}", i.law),
+                number(i.kn),
+                number(i.ks),
+                number(i.c),
+                number(i.phi),
+                number(i.psi),
+                number(i.sig_t),
+                if i.jcs > 0.0 {
+                    format!("{} / {}", number(i.jrc), number(i.jcs))
+                } else {
+                    "–".into()
+                },
+            ]
+        })
+        .collect();
+    let head = [
+        "Interface",
+        "Law",
+        "kn [kPa/m]",
+        "ks [kPa/m]",
+        "c [kPa]",
+        "phi [°]",
+        "psi [°]",
+        "Tensile strength [kPa]",
+        "JRC / JCS [kPa]",
+    ];
     table(out, "Interfaces and joints", &head, &rows);
 
     let regions = model.mesh.regions();
@@ -228,39 +315,65 @@ fn inputs(out: &mut String, model: &Model) {
         let gone = |r: &&i32| s.active_regions.as_ref().is_some_and(|a| !a.contains(r));
         list(regions.iter().filter(gone))
     };
-    let rows: Vec<_> = model.stages.iter().enumerate().map(|(i, s)| {
-        let loads = s.loads.iter().map(|l| match l {
-            StageLoad::Edge(e) => format!("qn = {}, qt = {} kPa on {}", number(e.qn), number(e.qt), e.edge_set),
-            StageLoad::Point(p) => {
-                let [x, y] = p.at.or(model.mesh.coords.get(p.node).copied()).unwrap_or([f64::NAN; 2]);
-                format!("({}, {}) kN at ({}, {})", number(p.fx), number(p.fy), number(x), number(y))
+    let rows: Vec<_> = model
+        .stages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let loads = s.loads.iter().map(|l| match l {
+                StageLoad::Edge(e) => {
+                    format!("qn = {}, qt = {} kPa on {}", number(e.qn), number(e.qt), e.edge_set)
+                }
+                StageLoad::Point(p) => {
+                    let [x, y] =
+                        p.at.or(model.mesh.coords.get(p.node).copied()).unwrap_or([f64::NAN; 2]);
+                    format!(
+                        "({}, {}) kN at ({}, {})",
+                        number(p.fx),
+                        number(p.fy),
+                        number(x),
+                        number(y)
+                    )
+                }
+            });
+            let mut notes: Vec<String> = Vec::new();
+            if s.load_split < 1.0 {
+                notes.push(format!("{} % of the load change", number(100.0 * s.load_split)));
             }
-        });
-        let mut notes: Vec<String> = Vec::new();
-        if s.load_split < 1.0 {
-            notes.push(format!("{} % of the load change", number(100.0 * s.load_split)));
-        }
-        if s.reset_displacements {
-            notes.push("displacements reset".into());
-        }
-        if s.drained {
-            notes.push("excess pore pressures dissipate".into());
-        }
-        if let Some(t) = &s.time {
-            notes.push(format!("lasts {} days", number(t.duration / 86_400.0)));
-            if t.transient_seepage {
-                notes.push("transient seepage".into());
+            if s.reset_displacements {
+                notes.push("displacements reset".into());
             }
-        }
-        notes.extend(s.drains.iter().map(|d| format!("drain at {} (h = {} m)", d.node_set, number(d.head))));
-        notes.extend(s.sealed.iter().map(|set| format!("{set} is sealed")));
-        if s.seismic_kh != 0.0 || s.seismic_kv != 0.0 {
-            notes.push(format!("kh = {}, kv = {}", number(s.seismic_kh), number(s.seismic_kv)));
-        }
-        notes.extend(s.material_override.iter().map(|(r, m)| format!("region {r} becomes {m}")));
-        vec![(i + 1).to_string(), s.name.clone(), excavated(s), list(&s.active_structures),
-            list(loads), water(&s.water), list(notes)]
-    }).collect();
+            if s.drained {
+                notes.push("excess pore pressures dissipate".into());
+            }
+            if let Some(t) = &s.time {
+                notes.push(format!("lasts {} days", number(t.duration / 86_400.0)));
+                if t.transient_seepage {
+                    notes.push("transient seepage".into());
+                }
+            }
+            notes.extend(
+                s.drains
+                    .iter()
+                    .map(|d| format!("drain at {} (h = {} m)", d.node_set, number(d.head))),
+            );
+            notes.extend(s.sealed.iter().map(|set| format!("{set} is sealed")));
+            if s.seismic_kh != 0.0 || s.seismic_kv != 0.0 {
+                notes.push(format!("kh = {}, kv = {}", number(s.seismic_kh), number(s.seismic_kv)));
+            }
+            notes
+                .extend(s.material_override.iter().map(|(r, m)| format!("region {r} becomes {m}")));
+            vec![
+                (i + 1).to_string(),
+                s.name.clone(),
+                excavated(s),
+                list(&s.active_structures),
+                list(loads),
+                water(&s.water),
+                list(notes),
+            ]
+        })
+        .collect();
     let head = ["#", "Stage", "Regions without ground", "Supports", "Loads", "Water", "Notes"];
     table(out, "Construction stages", &head, &rows);
 }
@@ -273,23 +386,44 @@ fn extreme(model: &Model, values: &[f64]) -> Option<(f64, [f64; 2])> {
 
 fn solution(out: &mut String, model: &Model, result: &SolveResult) {
     out.push_str("<h2>Solution</h2>\n");
-    let rows: Vec<_> = result.stages.iter().enumerate().map(|(i, s)| {
-        let budget = gravity_equilibrium_budget(model, s, i);
-        let [weight, reaction, imbalance] = match &budget {
-            Ok(b) => [number(b.total_weight), number(b.reaction_sum[1]),
-                format!("{:.2e}", b.relative_imbalance)],
-            Err(_) => ["–"; 3].map(String::from),
-        };
-        let points = s.plastic.iter().flatten().count().max(1);
-        let yielding = s.plastic.iter().flatten().filter(|f| **f != Default::default()).count();
-        vec![
-            (i + 1).to_string(), s.name.clone(), s.steps.to_string(), s.iterations.to_string(),
-            weight, reaction, imbalance,
-            format!("{:.1} %", 100.0 * yielding as f64 / points as f64),
-        ]
-    }).collect();
-    let head = ["#", "Stage", "Load steps", "Iterations", "Weight [kN/m]", "Vertical reaction [kN/m]",
-        "Weight and reaction differ by", "Yielding points"];
+    let rows: Vec<_> = result
+        .stages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let budget = gravity_equilibrium_budget(model, s, i);
+            let [weight, reaction, imbalance] = match &budget {
+                Ok(b) => [
+                    number(b.total_weight),
+                    number(b.reaction_sum[1]),
+                    format!("{:.2e}", b.relative_imbalance),
+                ],
+                Err(_) => ["–"; 3].map(String::from),
+            };
+            let points = s.plastic.iter().flatten().count().max(1);
+            let yielding = s.plastic.iter().flatten().filter(|f| **f != Default::default()).count();
+            vec![
+                (i + 1).to_string(),
+                s.name.clone(),
+                s.steps.to_string(),
+                s.iterations.to_string(),
+                weight,
+                reaction,
+                imbalance,
+                format!("{:.1} %", 100.0 * yielding as f64 / points as f64),
+            ]
+        })
+        .collect();
+    let head = [
+        "#",
+        "Stage",
+        "Load steps",
+        "Iterations",
+        "Weight [kN/m]",
+        "Vertical reaction [kN/m]",
+        "Weight and reaction differ by",
+        "Yielding points",
+    ];
     table(out, "Convergence and balance", &head, &rows);
     out.push_str("<p class=\"note\">Reactions also carry loads, uplift, and seismic forces, so weight and reaction only agree in stages without them. Forces are per radian in axisymmetry.</p>\n");
 
@@ -319,8 +453,13 @@ fn solution(out: &mut String, model: &Model, result: &SolveResult) {
             let values: Vec<f64> =
                 nodal_scalar_field(&model.mesh, s, field).iter().map(|v| v * sign).collect();
             if let Some((v, [x, y])) = extreme(model, &values).filter(|(v, _)| *v != 0.0) {
-                rows.push(vec![(i + 1).to_string(), s.name.clone(), name.into(), number(v),
-                    format!("({}, {})", number(x), number(y))]);
+                rows.push(vec![
+                    (i + 1).to_string(),
+                    s.name.clone(),
+                    name.into(),
+                    number(v),
+                    format!("({}, {})", number(x), number(y)),
+                ]);
             }
         }
     }
@@ -336,8 +475,13 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
         for (tag, forces) in &s.beams {
             let ends = || forces.iter().flatten();
             let range = |k: usize| {
-                let (lo, hi) = ends().fold((f64::MAX, f64::MIN), |(lo, hi), f| (lo.min(f[k]), hi.max(f[k])));
-                if lo > hi { "–".into() } else { format!("{} to {}", number(lo), number(hi)) }
+                let (lo, hi) =
+                    ends().fold((f64::MAX, f64::MIN), |(lo, hi), f| (lo.min(f[k]), hi.max(f[k])));
+                if lo > hi {
+                    "–".into()
+                } else {
+                    format!("{} to {}", number(lo), number(hi))
+                }
             };
             let upto: Vec<_> = result.stages[..=i].iter().enumerate().collect();
             let factor = |part| {
@@ -347,37 +491,73 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
             let safety = [("concrete", SectionPart::Concrete), ("steel", SectionPart::Steel)]
                 .into_iter()
                 .filter_map(|(name, part)| Some(format!("{name} {:.2}", factor(part)?)));
-            liners.push([stage(), vec![tag.clone(), range(0), range(1), range(2), list(safety)]].concat());
+            liners.push(
+                [stage(), vec![tag.clone(), range(0), range(1), range(2), list(safety)]].concat(),
+            );
         }
         for b in bolt_profiles(model, s) {
-            let most = |f: fn(&tensolyth_post::BoltSegment) -> f64| b.segments.iter().map(f).fold(0.0, f64::max);
+            let most = |f: fn(&tensolyth_post::BoltSegment) -> f64| {
+                b.segments.iter().map(f).fold(0.0, f64::max)
+            };
             let share = most(|p| p.axial.abs() / p.axial_limit);
             let state = [
                 (b.segments.iter().any(|p| p.yields()), "yields"),
                 (b.segments.iter().any(|p| p.slips()), "grout slips"),
             ];
-            bolts.push([stage(), vec![
-                b.label(), number(b.length()), number(most(|p| p.axial.abs())),
-                format!("{:.0} %", 100.0 * share),
-                list(state.into_iter().filter(|s| s.0).map(|s| s.1)),
-            ]].concat());
+            bolts.push(
+                [
+                    stage(),
+                    vec![
+                        b.label(),
+                        number(b.length()),
+                        number(most(|p| p.axial.abs())),
+                        format!("{:.0} %", 100.0 * share),
+                        list(state.into_iter().filter(|s| s.0).map(|s| s.1)),
+                    ],
+                ]
+                .concat(),
+            );
         }
         for c in compute_contact_resultants_with_analysis(&model.mesh, s, model.analysis) {
-            contacts.push([stage(), vec![
-                c.tag.clone(), number(c.max_pressure), number(1000.0 * c.max_gap),
-                format!("({}, {})", number(c.force[0]), number(c.force[1])),
-            ]].concat());
+            contacts.push(
+                [
+                    stage(),
+                    vec![
+                        c.tag.clone(),
+                        number(c.max_pressure),
+                        number(1000.0 * c.max_gap),
+                        format!("({}, {})", number(c.force[0]), number(c.force[1])),
+                    ],
+                ]
+                .concat(),
+            );
         }
     }
     if liners.is_empty() && bolts.is_empty() && contacts.is_empty() {
         return;
     }
     out.push_str("<h2>Supports and interfaces</h2>\n");
-    let head = ["#", "Stage", "Liner", "N [kN/m] (tension +)", "V [kN/m]", "M [kNm/m]", "Smallest safety factor"];
+    let head = [
+        "#",
+        "Stage",
+        "Liner",
+        "N [kN/m] (tension +)",
+        "V [kN/m]",
+        "M [kNm/m]",
+        "Smallest safety factor",
+    ];
     table(out, "Liner forces", &head, &liners);
-    let head = ["#", "Stage", "Bolt", "Length [m]", "Largest force [kN]", "Share of yield", "State"];
+    let head =
+        ["#", "Stage", "Bolt", "Length [m]", "Largest force [kN]", "Share of yield", "State"];
     table(out, "Bolt forces", &head, &bolts);
-    let head = ["#", "Stage", "Interface", "Largest pressure [kPa]", "Largest opening [mm]", "Resultant [kN/m]"];
+    let head = [
+        "#",
+        "Stage",
+        "Interface",
+        "Largest pressure [kPa]",
+        "Largest opening [mm]",
+        "Resultant [kN/m]",
+    ];
     table(out, "Interfaces", &head, &contacts);
 
     let Some(last) = result.last() else { return };
@@ -432,7 +612,11 @@ fn strength_reduction(out: &mut String, model: &Model, srf: &SrfResult) {
         Series { name: "Failure".into(), color: RED, points: failed, dots: true },
     ];
     let svg = chart_svg("Strength reduction", "Largest displacement [mm]", "SRF", &series);
-    figure(out, &svg, "Trials; those without equilibrium have no displacement and stand at the right edge");
+    figure(
+        out,
+        &svg,
+        "Trials; those without equilibrium have no displacement and stand at the right edge",
+    );
     if let Some(critical) = srf.critical.as_ref().and_then(|c| c.last()) {
         let shown = Figure::new("Maximum shear strain at failure", ScalarField::GammaMax);
         figure(out, &stage_svg(model, critical, &shown), "Shear band on the verge of failure");
@@ -451,7 +635,11 @@ fn figures(out: &mut String, model: &Model, stage: &StageResult) {
         let values = nodal_scalar_field(&model.mesh, stage, field);
         if values.iter().any(|v| v.is_finite() && *v != 0.0) {
             let shown = Figure::new(title, field);
-            figure(out, &stage_svg(model, stage, &shown), &format!("{title} in stage '{}'", stage.name));
+            figure(
+                out,
+                &stage_svg(model, stage, &shown),
+                &format!("{title} in stage '{}'", stage.name),
+            );
         }
     }
 }

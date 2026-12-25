@@ -163,7 +163,10 @@ pub fn stage_svg(model: &Model, stage: &StageResult, figure: &Figure) -> String 
     // Outlines in the colour of the fill close the hairline gaps between neighbours.
     let mut fill = |d: &str, color: &str| {
         if !d.is_empty() {
-            let _ = writeln!(out, "<path d=\"{d}\" fill=\"{color}\" stroke=\"{color}\" stroke-width=\"0.5\"/>");
+            let _ = writeln!(
+                out,
+                "<path d=\"{d}\" fill=\"{color}\" stroke=\"{color}\" stroke-width=\"0.5\"/>"
+            );
         }
     };
     fill(&blank, "#d6d3cb");
@@ -194,7 +197,9 @@ pub fn stage_svg(model: &Model, stage: &StageResult, figure: &Figure) -> String 
         // A wall and its interfaces are at the same place, so an interface shows only alone.
         let (d, known) = match b.etype {
             ElemType::Beam2 => (&mut liners, stage.beams.contains_key(tag)),
-            ElemType::Iface4 | ElemType::Iface6 => (&mut joints, stage.interfaces.contains_key(tag)),
+            ElemType::Iface4 | ElemType::Iface6 => {
+                (&mut joints, stage.interfaces.contains_key(tag))
+            }
             _ => (&mut bolts, stage.bars.contains_key(tag)),
         };
         if known {
@@ -322,7 +327,8 @@ pub fn export_contour_dxf(
     out.header.default_drawing_units = Units::Meters;
     let mut add = |layer: &str, elevation: f64, points: &[[f64; 2]]| {
         let mut line = LwPolyline::default();
-        let vertex = |p: &[f64; 2]| dxf::LwPolylineVertex { x: p[0], y: p[1], ..Default::default() };
+        let vertex =
+            |p: &[f64; 2]| dxf::LwPolylineVertex { x: p[0], y: p[1], ..Default::default() };
         line.vertices = points.iter().map(vertex).collect();
         let mut entity = Entity::new(EntityType::LwPolyline(line));
         entity.common.elevation = elevation;
@@ -353,10 +359,8 @@ pub fn export_contour_dxf(
             ElemType::Iface4 | ElemType::Iface6 => "JOINT",
             _ => "BOLT",
         };
-        let layer = format!("{layer}_{tag}").replace(
-            ['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', '=', '`', ','],
-            "_",
-        );
+        let layer = format!("{layer}_{tag}")
+            .replace(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', '=', '`', ','], "_");
         b.conn.chunks(b.nen()).for_each(|el| add(&layer, 0.0, &nodes(&el[..2])));
     }
     let failed = |e: String| TensoLythError::Io(format!("DXF write failed: {e}"));
@@ -441,13 +445,21 @@ pub(crate) fn chart_svg(title: &str, x: &str, y: &str, series: &[Series]) -> Str
             }
             let [px, py] = place(p);
             if s.dots {
-                let _ = writeln!(out, "<circle cx=\"{px:.1}\" cy=\"{py:.1}\" r=\"4\" fill=\"{}\"/>", s.color);
+                let _ = writeln!(
+                    out,
+                    "<circle cx=\"{px:.1}\" cy=\"{py:.1}\" r=\"4\" fill=\"{}\"/>",
+                    s.color
+                );
             }
             let _ = write!(d, "{pen}{px:.1} {py:.1}");
             pen = "L";
         }
         if !s.dots {
-            let _ = writeln!(out, "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"/>", s.color);
+            let _ = writeln!(
+                out,
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"/>",
+                s.color
+            );
         }
         // One series is named by the title.
         if series.len() > 1 {

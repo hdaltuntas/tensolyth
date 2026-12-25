@@ -56,9 +56,7 @@ impl ModifiedCamClay {
         apex_stiffness_ratio: f64,
     ) -> Result<Self> {
         if !(-1.0 < nu && nu < 0.5) || m <= 0.0 || !(0.0 < kappa && kappa < lam) || e0 <= 0.0 {
-            return Err(TensoLythError::Model(
-                "ModifiedCamClay: invalid parameters".into(),
-            ));
+            return Err(TensoLythError::Model("ModifiedCamClay: invalid parameters".into()));
         }
         let beta = (1.0 + e0) / kappa;
         let theta = (1.0 + e0) / (lam - kappa);
@@ -160,12 +158,7 @@ impl ConstitutiveModel for ModifiedCamClay {
         ];
 
         let p_old = -(sig_old[0] + sig_old[1] + sig_old[2]) / 3.0;
-        let s_old = [
-            sig_old[0] + p_old,
-            sig_old[1] + p_old,
-            sig_old[2] + p_old,
-            sig_old[3],
-        ];
+        let s_old = [sig_old[0] + p_old, sig_old[1] + p_old, sig_old[2] + p_old, sig_old[3]];
 
         // Borja-Lee logarithmic elastic trial mean pressure:
         // p_tr + p_min = (p_old.max(0) + p_min) * exp(beta * dv)
@@ -176,11 +169,7 @@ impl ConstitutiveModel for ModifiedCamClay {
         let k_tr = self.k_at(p_tr);
         let g_tr = self.g_at(k_tr);
         // Exact derivative dg_tr / d(dv): nonzero whenever p_tr > 0 and unclipped.
-        let dgtr_ddv = if p_tr > 0.0 && !clip_tr {
-            self.beta * g_tr
-        } else {
-            0.0
-        };
+        let dgtr_ddv = if p_tr > 0.0 && !clip_tr { self.beta * g_tr } else { 0.0 };
 
         let ds_tr = [
             2.0 * g_tr * de_dev[0],
@@ -188,12 +177,8 @@ impl ConstitutiveModel for ModifiedCamClay {
             2.0 * g_tr * de_dev[2],
             g_tr * de_dev[3],
         ];
-        let s_tr = [
-            s_old[0] + ds_tr[0],
-            s_old[1] + ds_tr[1],
-            s_old[2] + ds_tr[2],
-            s_old[3] + ds_tr[3],
-        ];
+        let s_tr =
+            [s_old[0] + ds_tr[0], s_old[1] + ds_tr[1], s_old[2] + ds_tr[2], s_old[3] + ds_tr[3]];
         let j2_tr =
             0.5 * (s_tr[0] * s_tr[0] + s_tr[1] * s_tr[1] + s_tr[2] * s_tr[2]) + s_tr[3] * s_tr[3];
         let q_tr = (3.0 * j2_tr).sqrt();
@@ -252,9 +237,8 @@ impl ConstitutiveModel for ModifiedCamClay {
 
         for _ in 0..60 {
             let (r, e1, e2, clip1, clip2) = eval_res(p, pc, dl);
-            let err = (r[0].abs() / pc.max(1.0))
-                .max(r[1].abs() / pc.max(1.0))
-                .max(r[2].abs() / scale);
+            let err =
+                (r[0].abs() / pc.max(1.0)).max(r[1].abs() / pc.max(1.0)).max(r[2].abs() / scale);
             if err < 1e-10 {
                 converged = true;
                 final_e1 = e1;
@@ -320,14 +304,15 @@ impl ConstitutiveModel for ModifiedCamClay {
         // onto the zero-confinement origin `(p = 0, s = 0)` instead of failing local Newton.
         if !converged {
             if p_tr < 0.0 || p <= 1e-8 * pc_old {
-                let evp_apex = (dv - (self.p_min / (p_old.max(0.0) + self.p_min)).ln() / self.beta)
-                    .min(0.0);
-                let pc_apex = (pc_old * (self.theta * evp_apex).clamp(-50.0, 50.0).exp())
-                    .max(self.p_min);
+                let evp_apex =
+                    (dv - (self.p_min / (p_old.max(0.0) + self.p_min)).ln() / self.beta).min(0.0);
+                let pc_apex =
+                    (pc_old * (self.theta * evp_apex).clamp(-50.0, 50.0).exp()).max(self.p_min);
                 let k_min = self.k_at(0.0) * self.apex_stiffness_ratio;
                 let g_min = self.g_at(k_min);
                 let dep = Self::elastic_d_from_kg(k_min, g_min);
-                let dq_p = ((2.0 / 9.0) * evp_apex * evp_apex + (q_tr / (3.0 * g_tr)).powi(2)).sqrt();
+                let dq_p =
+                    ((2.0 / 9.0) * evp_apex * evp_apex + (q_tr / (3.0 * g_tr)).powi(2)).sqrt();
                 return Ok(MaterialOutput {
                     sig: [0.0; 4],
                     q: vec![ep_bar_old + dq_p, pc_apex],
@@ -341,12 +326,7 @@ impl ConstitutiveModel for ModifiedCamClay {
         }
 
         let denom = 1.0 + 6.0 * g_tr * dl / m2;
-        let s_new = [
-            s_tr[0] / denom,
-            s_tr[1] / denom,
-            s_tr[2] / denom,
-            s_tr[3] / denom,
-        ];
+        let s_new = [s_tr[0] / denom, s_tr[1] / denom, s_tr[2] / denom, s_tr[3] / denom];
         let sig = [s_new[0] - p, s_new[1] - p, s_new[2] - p, s_new[3]];
         let q_new = q_tr / denom;
         let deps_q_p = 2.0 * dl * q_new / m2;
@@ -373,12 +353,10 @@ impl ConstitutiveModel for ModifiedCamClay {
         };
         let dqtr_ddv = dqtr_dgtr * dgtr_ddv;
         // At fixed (p, pc, dl), q = q_tr(dv) / (1 + 6 * g_tr(dv) * dl / m^2):
-        let dq_ddv_fixed =
-            (dqtr_ddv / denom) - (q_new / denom) * (6.0 * dl / m2) * dgtr_ddv;
+        let dq_ddv_fixed = (dqtr_ddv / denom) - (q_new / denom) * (6.0 * dl / m2) * dgtr_ddv;
         let dr2_ddv_fixed = 2.0 * q_new * dq_ddv_fixed / m2;
 
-        let sol_dv =
-            solve_small(j, [d1, 0.0, -dr2_ddv_fixed]).unwrap_or([k_tr, 0.0, 0.0]);
+        let sol_dv = solve_small(j, [d1, 0.0, -dr2_ddv_fixed]).unwrap_or([k_tr, 0.0, 0.0]);
         let sol_dq =
             solve_small(j, [0.0, 0.0, -2.0 * q_new / (m2 * denom)]).unwrap_or([0.0, 0.0, 0.0]);
 
@@ -395,12 +373,7 @@ impl ConstitutiveModel for ModifiedCamClay {
             [0.0, 0.0, 0.0, 0.5],
         ];
         let n_s = if q_tr > 1e-30 {
-            [
-                s_tr[0] / q_tr,
-                s_tr[1] / q_tr,
-                s_tr[2] / q_tr,
-                s_tr[3] / q_tr,
-            ]
+            [s_tr[0] / q_tr, s_tr[1] / q_tr, s_tr[2] / q_tr, s_tr[3] / q_tr]
         } else {
             [0.0; 4]
         };

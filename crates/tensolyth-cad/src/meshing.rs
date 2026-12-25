@@ -41,10 +41,7 @@ pub struct MeshGrading {
 
 impl Default for MeshGrading {
     fn default() -> Self {
-        Self {
-            h_near: 0.5,
-            growth: 0.25,
-        }
+        Self { h_near: 0.5, growth: 0.25 }
     }
 }
 
@@ -86,7 +83,8 @@ impl Drawing {
             let best = points.into_iter().min_by(|&a, &b| off(a).total_cmp(&off(b)));
             best.filter(|&q| off(q) <= near)
         };
-        let loops = faces.iter().flat_map(|f| std::iter::once(&f.face.outline).chain(&f.face.holes));
+        let loops =
+            faces.iter().flat_map(|f| std::iter::once(&f.face.outline).chain(&f.face.holes));
         let mut corners = Vec::new();
         let mut on_edges = Vec::new();
         for ring in loops {
@@ -101,9 +99,7 @@ impl Drawing {
             }
         }
         let inside = faces.iter().any(|f| f.face.contains(p));
-        closest(corners)
-            .or_else(|| closest(on_edges))
-            .or_else(|| inside.then_some(p))
+        closest(corners).or_else(|| closest(on_edges)).or_else(|| inside.then_some(p))
     }
 
     /// Forget load points without a load.
@@ -141,10 +137,7 @@ impl Drawing {
                 base = Box::new(DistanceSize::new(near, h, 1.0 + grading.growth, &lines, vec![])?);
             }
         }
-        Ok(CompositeSize {
-            base,
-            zones: self.refinement_zones.clone(),
-        })
+        Ok(CompositeSize { base, zones: self.refinement_zones.clone() })
     }
 
     /// Voids and polygons drawn inside other ones, such as pits and tunnels.
@@ -213,7 +206,11 @@ mod tests {
         let largest = |near: bool| {
             let selected = graded.iter().filter(|(c, _)| {
                 let off = (c[0] - 8.0).abs();
-                if near { off < 0.5 && c[1] > 11.0 } else { off > 20.0 }
+                if near {
+                    off < 0.5 && c[1] > 11.0
+                } else {
+                    off > 20.0
+                }
             });
             selected.map(|(_, area)| *area).fold(0.0, f64::max)
         };
@@ -229,12 +226,7 @@ mod tests {
         let base = tensolyth_examples::surcharge_elastic().unwrap();
         let mut model = transfer_model(&base, d.to_mesh(ElemType::T6).unwrap());
         let node = crate::nearest_node(&model.mesh, at).unwrap();
-        let load = PointLoad {
-            node,
-            at: Some(at),
-            fx: 0.0,
-            fy: -100.0,
-        };
+        let load = PointLoad { node, at: Some(at), fx: 0.0, fy: -100.0 };
         model.stages[0].loads = vec![StageLoad::Point(load)];
         for size in [3.0, 0.9, 1.7] {
             d.mesh_size = size;

@@ -165,9 +165,11 @@ fn spline_points(s: &Spline) -> Option<Vec<[f64; 2]>> {
     for span in (degree..n).filter(|&i| knots[i + 1] > knots[i]) {
         let (lo, hi) = (knots[span], knots[span + 1]);
         let first = usize::from(!fine.is_empty());
-        fine.extend((first..=PER_SPAN).map(|i| {
-            spline_point(s, degree, span, lo + (hi - lo) * i as f64 / PER_SPAN as f64)
-        }));
+        fine.extend(
+            (first..=PER_SPAN).map(|i| {
+                spline_point(s, degree, span, lo + (hi - lo) * i as f64 / PER_SPAN as f64)
+            }),
+        );
     }
     Some(thinned(&fine))
 }
@@ -177,7 +179,8 @@ fn thinned(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let mut out: Vec<[f64; 2]> = points.first().copied().into_iter().collect();
     let mut turned = 0.0;
     for w in points.windows(3) {
-        let (a, b) = ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [w[2][0] - w[1][0], w[2][1] - w[1][1]]);
+        let (a, b) =
+            ([w[1][0] - w[0][0], w[1][1] - w[0][1]], [w[2][0] - w[1][0], w[2][1] - w[1][1]]);
         turned += (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs();
         if turned >= MAX_TURN {
             out.push(w[1]);
@@ -211,8 +214,7 @@ fn entity_shape(entity: &EntityType) -> Option<Shape> {
         }
         EntityType::Polyline(p) if !p.is_3d_polygon_mesh() && !p.is_polyface_mesh() => {
             let drawn = p.vertices().filter(|v| !v.is_spline_frame_control_point());
-            let vertices: Vec<_> =
-                drawn.map(|v| ([v.location.x, v.location.y], v.bulge)).collect();
+            let vertices: Vec<_> = drawn.map(|v| ([v.location.x, v.location.y], v.bulge)).collect();
             (mirrored(bulged_points(&vertices, p.is_closed()), p.normal.z), false)
         }
         EntityType::Arc(a) => {
@@ -255,9 +257,9 @@ fn join_pieces(mut pieces: Vec<Vec<[f64; 2]>>, tol: f64) -> Vec<Vec<[f64; 2]>> {
                 if dist(first, last) <= tol || !meets_one(last) {
                     break;
                 }
-                let next = pieces.iter().position(|q| {
-                    dist(q[0], last) <= tol || dist(q[q.len() - 1], last) <= tol
-                });
+                let next = pieces
+                    .iter()
+                    .position(|q| dist(q[0], last) <= tol || dist(q[q.len() - 1], last) <= tol);
                 let Some(i) = next else { break };
                 let mut piece = pieces.remove(i);
                 if dist(piece[0], last) > tol {
@@ -277,10 +279,7 @@ fn join_pieces(mut pieces: Vec<Vec<[f64; 2]>>, tol: f64) -> Vec<Vec<[f64; 2]>> {
 pub fn import_dxf(path: &Path, scale: f64) -> Result<DxfImport> {
     let file = dxf::Drawing::load_file(path)
         .map_err(|e| TensoLythError::Cad(format!("DXF load failed: {e}")))?;
-    let mut out = DxfImport {
-        drawing: Drawing::new(1.0),
-        ..Default::default()
-    };
+    let mut out = DxfImport { drawing: Drawing::new(1.0), ..Default::default() };
     let units = file.header.default_drawing_units;
     if !matches!(units, Units::Unitless | Units::Meters) && scale == 1.0 {
         out.notes.push(format!("the file is in {units:?}, but coordinates were read as metres"));
@@ -334,9 +333,8 @@ impl DxfImport {
         }
         let is_outline =
             matches!(kind, LayerKind::External | LayerKind::Excavation | LayerKind::Void);
-        let (pieces, whole): (Vec<Shape>, Vec<Shape>) = shapes
-            .into_iter()
-            .partition(|s| s.piece || is_outline || *kind == LayerKind::Water);
+        let (pieces, whole): (Vec<Shape>, Vec<Shape>) =
+            shapes.into_iter().partition(|s| s.piece || is_outline || *kind == LayerKind::Water);
         let joined = join_pieces(pieces.into_iter().map(|s| s.points).collect(), tol);
         for mut points in whole.into_iter().map(|s| s.points).chain(joined) {
             points.dedup_by(|b, a| dist(*a, *b) <= tol);
@@ -432,11 +430,7 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
         let mut line = LwPolyline::default();
         line.vertices = points
             .iter()
-            .map(|p| dxf::LwPolylineVertex {
-                x: p[0],
-                y: p[1],
-                ..Default::default()
-            })
+            .map(|p| dxf::LwPolylineVertex { x: p[0], y: p[1], ..Default::default() })
             .collect();
         line.set_is_closed(closed);
         let mut entity = Entity::new(EntityType::LwPolyline(line));
@@ -497,8 +491,7 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
     if let Some(WaterCondition::PiezoLine { polyline }) = water {
         add("WATER".into(), polyline, false);
     }
-    out.save_file(path)
-        .map_err(|e| TensoLythError::Cad(format!("DXF save failed: {e}")))
+    out.save_file(path).map_err(|e| TensoLythError::Cad(format!("DXF save failed: {e}")))
 }
 
 #[cfg(test)]
@@ -569,14 +562,16 @@ mod tests {
         d.add_bolts("nail", BoltKind::FullyBonded, 0.0, &[([30.0, 20.0], [31.0, 15.0])]).unwrap();
         d.add_bolts("end", BoltKind::EndAnchored, 0.0, &[([34.0, 20.0], [35.0, 15.0])]).unwrap();
 
-        let beds = NetworkKind::Parallel { angle: 0.0, spacing: 1.0, length: 0.0, persistence: 1.0 };
+        let beds =
+            NetworkKind::Parallel { angle: 0.0, spacing: 1.0, length: 0.0, persistence: 1.0 };
         let mut cracks = JointNetwork::new("cracks", beds);
         cracks.area = vec![[26.0, 1.0], [29.0, 1.0], [29.0, 7.0], [26.0, 7.0]];
         d.add_network(cracks).unwrap();
 
         let mut model = tensolyth_examples::surcharge_elastic().unwrap();
         model.mesh = d.to_mesh(ElemType::T3).unwrap();
-        let mut active = model.mesh.regions().into_iter().collect::<std::collections::BTreeSet<_>>();
+        let mut active =
+            model.mesh.regions().into_iter().collect::<std::collections::BTreeSet<_>>();
         active.remove(&2);
         model.stages[0].active_regions = Some(active);
         let water = vec![[0.0, 12.0], [40.0, 14.0]];
@@ -588,7 +583,8 @@ mod tests {
         assert_eq!(back.notes, Vec::<String>::new());
         assert_eq!(back.water, water);
         let e = back.drawing;
-        let layers: Vec<&str> = e.regions.iter().map(|r| r.name.split('_').next().unwrap()).collect();
+        let layers: Vec<&str> =
+            e.regions.iter().map(|r| r.name.split('_').next().unwrap()).collect();
         assert_eq!(layers, ["external", "excavation", "material", "void"]);
         for (a, b) in d.regions.iter().zip(&e.regions) {
             // Coordinates are written with twelve decimals.

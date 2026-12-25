@@ -67,12 +67,7 @@ impl Surface {
                 }));
             }
         }
-        Self {
-            regions,
-            triangles,
-            centers,
-            edges: edges.into_iter().collect(),
-        }
+        Self { regions, triangles, centers, edges: edges.into_iter().collect() }
     }
 
     /// Append what the shape functions give at the centers of the quadrilaterals.
@@ -84,7 +79,8 @@ impl Surface {
                 (_, 0..=3) => -0.25,
                 _ => 0.5,
             };
-            let terms: Vec<_> = el.iter().enumerate().map(|(i, &n)| (nodal[n], weight(i))).collect();
+            let terms: Vec<_> =
+                el.iter().enumerate().map(|(i, &n)| (nodal[n], weight(i))).collect();
             sum(&terms)
         }));
         all
@@ -101,9 +97,7 @@ impl Surface {
 
     /// Positions of all vertices, with the centers of quadrilaterals.
     pub fn positions(&self, nodes: &[[f64; 2]]) -> Vec<[f64; 2]> {
-        self.with_centers(nodes, |terms| {
-            [0, 1].map(|k| terms.iter().map(|(p, w)| p[k] * w).sum())
-        })
+        self.with_centers(nodes, |terms| [0, 1].map(|k| terms.iter().map(|(p, w)| p[k] * w).sum()))
     }
 }
 
@@ -163,9 +157,8 @@ pub fn scale_number(value: f64, (lo, hi): Range) -> String {
 /// Lowest and highest of the values that exist.
 pub fn value_range(values: impl IntoIterator<Item = f64>) -> Option<Range> {
     let known = values.into_iter().filter(|v| v.is_finite());
-    known.fold(None, |r: Option<Range>, v| {
-        Some(r.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
-    })
+    known
+        .fold(None, |r: Option<Range>, v| Some(r.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v)))))
 }
 
 fn corner_count(etype: ElemType) -> usize {

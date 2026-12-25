@@ -17,21 +17,16 @@ fn lined_tunnel(section: &TunnelSection, half_width: f64, rock: MaterialSpec) ->
     let mut d = Drawing::new(half_width / 8.0);
     d.add_rectangle("rock", 1, -half_width, -half_width, 2.0 * half_width, 2.0 * half_width);
     d.add_refinement_zone("tunnel", section.center, 2.0 * section.radius, 0.2 * section.radius);
-    let layout = TunnelLayout::Excavation {
-        lined: true,
-        interface: true,
-    };
+    let layout = TunnelLayout::Excavation { lined: true, interface: true };
     let tunnel = d.add_natm_tunnel(section, layout).unwrap();
     let mut base = tensolyth_examples::surcharge_elastic().unwrap();
     let name = base.materials.keys().next().unwrap().clone();
     base.materials.insert(name, rock);
-    base.initial =
-        InitialStress::constant_field([-PRESSURE, -PRESSURE, -PRESSURE, 0.0], false);
+    base.initial = InitialStress::constant_field([-PRESSURE, -PRESSURE, -PRESSURE, 0.0], false);
     base.stages.clear();
     let mut model = transfer_model(&base, d.to_mesh(ElemType::T6).unwrap());
-    model.fixities = ["bottom", "top", "left", "right"]
-        .map(|side| Fixity::new(side, true, true))
-        .into();
+    model.fixities =
+        ["bottom", "top", "left", "right"].map(|side| Fixity::new(side, true, true)).into();
     append_tunnel_stages(&mut model, &tunnel, RELAXATION).unwrap();
     for support in tunnel.parts.iter().flat_map(|p| &p.supports) {
         let mut spec = LiningSystem::default().to_liner_spec().unwrap();
@@ -88,8 +83,8 @@ fn lining_of_a_tunnel_in_three_parts_closes_step_by_step() {
     };
     let base = tensolyth_examples::surcharge_elastic().unwrap();
     let name = base.materials.keys().next().unwrap();
-    let rock = MaterialSpec::mohr_coulomb(name, 5e5, 0.25, 250.0, 32.0, 0.0, 0.0)
-        .with_rankine_apex(true);
+    let rock =
+        MaterialSpec::mohr_coulomb(name, 5e5, 0.25, 250.0, 32.0, 0.0, 0.0).with_rankine_apex(true);
     let model = lined_tunnel(&section, 40.0, rock);
     let res = run_model(&model).unwrap();
     let installed: Vec<usize> = res.stages.iter().map(|s| s.beams.len()).collect();

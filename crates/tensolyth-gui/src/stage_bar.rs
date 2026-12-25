@@ -50,22 +50,12 @@ pub fn show_stage_tabs(
                 };
                 item(ui, true, "Duplicate", StageAction::Duplicate(i));
                 item(ui, i > 0, "Move earlier", StageAction::MoveEarlier(i));
-                item(
-                    ui,
-                    i + 1 < stages.len(),
-                    "Move later",
-                    StageAction::MoveLater(i),
-                );
+                item(ui, i + 1 < stages.len(), "Move later", StageAction::MoveLater(i));
                 ui.separator();
                 // Stage edits have no undo, so deleting takes a second click.
                 ui.add_enabled_ui(stages.len() > 1, |ui| {
                     ui.menu_button("Delete", |ui| {
-                        item(
-                            ui,
-                            true,
-                            &format!("Delete '{}'", st.name),
-                            StageAction::Delete(i),
-                        );
+                        item(ui, true, &format!("Delete '{}'", st.name), StageAction::Delete(i));
                     });
                 });
             });
@@ -148,10 +138,7 @@ fn unused_name(stages: &[Stage], wanted: &str) -> String {
     if !taken(wanted) {
         return wanted.to_string();
     }
-    (2..)
-        .map(|k| format!("{wanted} {k}"))
-        .find(|n| !taken(n))
-        .unwrap_or_default()
+    (2..).map(|k| format!("{wanted} {k}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -174,11 +161,7 @@ mod tests {
             active_regions: Some(BTreeSet::from([1])),
             active_structures: BTreeSet::from(["wall".into()]),
             material_override: BTreeMap::from([(1, "grouted".into())]),
-            loads: vec![StageLoad::Edge(EdgeLoad {
-                edge_set: "top".into(),
-                qn: 20.0,
-                qt: 0.0,
-            })],
+            loads: vec![StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: 20.0, qt: 0.0 })],
             water: WaterCondition::piezo(vec![[0.0, 4.0]]).unwrap(),
             load_split: 0.4,
             reset_displacements: true,

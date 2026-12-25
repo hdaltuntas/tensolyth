@@ -22,11 +22,8 @@ pub fn rectangle_mixed(
     }
     let frac = (nx_quad as f64) / ((nx_quad + nx_tri) as f64);
     let x_split = lx * frac;
-    let (q_type, t_type) = if quadratic {
-        (ElemType::Q8, ElemType::T6)
-    } else {
-        (ElemType::Q4, ElemType::T3)
-    };
+    let (q_type, t_type) =
+        if quadratic { (ElemType::Q8, ElemType::T6) } else { (ElemType::Q4, ElemType::T3) };
     let left = rectangle_at(0.0, 0.0, x_split, ly, nx_quad, ny, q_type, 1)?;
     let right = rectangle_at(x_split, 0.0, lx - x_split, ly, nx_tri, ny, t_type, 2)?;
     let mut merged = merge_meshes(&[left, right], 1e-9)?;
@@ -48,9 +45,7 @@ pub fn rectangle_mixed(
     merged.edge_sets.insert("right".into(), right_edges);
     merged.edge_sets.insert("boundary".into(), crate::topology::boundary_edges(&merged));
     merged.node_sets = crate::structured::node_sets_from_edges(&merged.edge_sets);
-    merged
-        .node_sets
-        .insert("all".into(), (0..merged.nn()).collect());
+    merged.node_sets.insert("all".into(), (0..merged.nn()).collect());
     merged.validate()?;
     Ok(merged)
 }

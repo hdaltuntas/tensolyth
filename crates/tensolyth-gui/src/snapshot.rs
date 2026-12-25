@@ -70,7 +70,8 @@ pub fn render(size: Vec2, scale: f32, draw: impl FnMut(&egui::Context)) -> Pictu
         screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
         ..Default::default()
     };
-    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point =
+        Some(scale);
     let output = ctx.run(input, draw);
     let mut textures = HashMap::new();
     for (id, delta) in &output.textures_delta.set {
@@ -82,7 +83,8 @@ pub fn render(size: Vec2, scale: f32, draw: impl FnMut(&egui::Context)) -> Pictu
     for part in ctx.tessellate(output.shapes, output.pixels_per_point) {
         let Primitive::Mesh(mesh) = part.primitive else { continue };
         let Some(texture) = textures.get(&mesh.texture_id) else { continue };
-        let clip = [part.clip_rect.min, part.clip_rect.max].map(|p| (p.to_vec2() * scale).to_pos2());
+        let clip =
+            [part.clip_rect.min, part.clip_rect.max].map(|p| (p.to_vec2() * scale).to_pos2());
         for t in mesh.indices.chunks_exact(3) {
             let corners = [0, 1, 2].map(|k| {
                 let v = mesh.vertices[t[k] as usize];
@@ -106,9 +108,9 @@ impl Picture {
             area = -area;
         }
         let span = |c: fn(Pos2) -> f32, limit: usize| {
-            let (lo, hi) = v.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
-                (lo.min(c(v.pos)), hi.max(c(v.pos)))
-            });
+            let (lo, hi) = v
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(c(v.pos)), hi.max(c(v.pos))));
             let (lo, hi) = (lo.max(c(clip[0])), hi.min(c(clip[1])));
             let end = (hi - 0.5).ceil().clamp(0.0, limit as f32) as usize;
             ((lo - 0.5).ceil().clamp(0.0, limit as f32) as usize)..end
@@ -126,7 +128,8 @@ impl Picture {
                 if !(0..3).all(inside) {
                     continue;
                 }
-                let mix = |f: &dyn Fn(usize) -> f32| (0..3).map(|k| w[k] / area * f(k)).sum::<f32>();
+                let mix =
+                    |f: &dyn Fn(usize) -> f32| (0..3).map(|k| w[k] / area * f(k)).sum::<f32>();
                 let texel = texture.at(mix(&|k| v[k].uv.x), mix(&|k| v[k].uv.y));
                 let color: [f32; 4] = std::array::from_fn(|c| mix(&|k| colors[k][c]) * texel[c]);
                 let below = &mut self.pixels[y * self.width + x];

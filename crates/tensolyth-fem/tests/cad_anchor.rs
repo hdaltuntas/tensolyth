@@ -66,10 +66,8 @@ fn anchor_holds_the_wall_back() {
     let (mut model, ground) = anchored_wall(150.0);
     let all = [&WALL[..], &["anchor", "anchor_bond"]].concat();
     let mut move_with = |structures: &[&str]| {
-        model.stages = vec![
-            stage("install", structures, None),
-            stage("dig", structures, Some(&ground)),
-        ];
+        model.stages =
+            vec![stage("install", structures, None), stage("dig", structures, Some(&ground))];
         let res = run_model(&model).unwrap();
         let force = res.stages[1].bars.get("anchor").map(|f| f[0]);
         (wall_head_movement(&model, &res.stages[1]), force)
@@ -159,7 +157,8 @@ fn interface_profiles_run_along_the_wall() {
     }
     // Slip that remains is where the interface has reached its strength, not where it only bends.
     let last = &res.stages[1];
-    let points: Vec<_> = interface_profiles(&model.mesh, last).into_iter().flat_map(|p| p.points).collect();
+    let points: Vec<_> =
+        interface_profiles(&model.mesh, last).into_iter().flat_map(|p| p.points).collect();
     assert!(points.iter().any(|p| p.row.status == "slip" && p.row.plastic_slip.abs() > 1e-5));
     assert!(points.iter().all(|p| p.row.plastic_slip.is_finite()));
 }

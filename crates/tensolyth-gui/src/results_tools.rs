@@ -18,8 +18,8 @@ use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::Model;
 use tensolyth_post::{
     beam_force_profile, bolt_profiles, compute_contact_resultants, extract_contact_history,
-    extract_contact_results, gravity_equilibrium_budget, interface_profiles, principal_stresses, spr_stress,
-    EquilibriumBudget, ScalarField, StressSign,
+    extract_contact_results, gravity_equilibrium_budget, interface_profiles, principal_stresses,
+    spr_stress, EquilibriumBudget, ScalarField, StressSign,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,8 +331,18 @@ pub fn show_query_window(
                         rw.query_pick = if on { mode } else { QueryPick::Off };
                     }
                 };
-                pick(ui, QueryPick::Line, "Pick Line", "Click the corners; double-click or Enter ends the line");
-                pick(ui, QueryPick::Outline, "Pick Excavation", "Click near an excavation or tunnel to follow its outline");
+                pick(
+                    ui,
+                    QueryPick::Line,
+                    "Pick Line",
+                    "Click the corners; double-click or Enter ends the line",
+                );
+                pick(
+                    ui,
+                    QueryPick::Outline,
+                    "Pick Excavation",
+                    "Click near an excavation or tunnel to follow its outline",
+                );
                 ui.checkbox(&mut rw.query_all_stages, "Overlay all stages");
             });
             egui::CollapsingHeader::new(format!("Corners ({})", rw.query.len())).show(ui, |ui| {
@@ -371,7 +381,8 @@ pub fn show_query_window(
                 if let (Some(k), Some(path)) = (shown, dialog.save_file()) {
                     let mut profile = profiles[k].clone();
                     profile.values.iter_mut().for_each(|v| *v *= factor);
-                    if let Err(e) = tensolyth_io::export_query_profile_csv(&path, &profile, &label) {
+                    if let Err(e) = tensolyth_io::export_query_profile_csv(&path, &profile, &label)
+                    {
                         rw.query_error = e.to_string();
                     } else {
                         rw.query_error.clear();
@@ -626,10 +637,7 @@ pub fn show_interpret_window(
                 return;
             }
             ui.horizontal(|ui| {
-                if ui
-                    .button(if rw.interpret_playing { "Pause" } else { "Play Stages" })
-                    .clicked()
-                {
+                if ui.button(if rw.interpret_playing { "Pause" } else { "Play Stages" }).clicked() {
                     rw.interpret_playing = !rw.interpret_playing;
                 }
                 if ui.button("Prev").clicked() && *selected_stage > 0 {
@@ -710,29 +718,27 @@ pub fn show_mesh_quality_window(
         return;
     }
     let mut open = rw.show_mesh_quality;
-    egui::Window::new("Mesh Quality Diagnostics")
-        .open(&mut open)
-        .show(ctx, |ui| {
-            if let Some(m) = model {
-                let fallback_q;
-                let q = match cached_quality {
-                    Some(cq) => cq,
-                    None => {
-                        fallback_q = mesh_quality(&m.mesh);
-                        &fallback_q
-                    }
-                };
-                ui.monospace(format!("Nodes:              {}", q.num_nodes));
-                ui.monospace(format!("Continuum Elements: {}", q.num_continuum_elements));
-                ui.monospace(format!("Min Angle:          {:.2} deg", q.min_angle_deg));
-                ui.monospace(format!("Max Angle:          {:.2} deg", q.max_angle_deg));
-                ui.monospace(format!("Min Area:           {:.4e} m2", q.min_area));
-                ui.monospace(format!("Max Aspect Ratio:   {:.2}", q.max_aspect_ratio));
-                ui.monospace(format!("Invalid Elements:   {}", q.invalid_elements));
-            } else {
-                ui.label("No active mesh.");
-            }
-        });
+    egui::Window::new("Mesh Quality Diagnostics").open(&mut open).show(ctx, |ui| {
+        if let Some(m) = model {
+            let fallback_q;
+            let q = match cached_quality {
+                Some(cq) => cq,
+                None => {
+                    fallback_q = mesh_quality(&m.mesh);
+                    &fallback_q
+                }
+            };
+            ui.monospace(format!("Nodes:              {}", q.num_nodes));
+            ui.monospace(format!("Continuum Elements: {}", q.num_continuum_elements));
+            ui.monospace(format!("Min Angle:          {:.2} deg", q.min_angle_deg));
+            ui.monospace(format!("Max Angle:          {:.2} deg", q.max_angle_deg));
+            ui.monospace(format!("Min Area:           {:.4e} m2", q.min_area));
+            ui.monospace(format!("Max Aspect Ratio:   {:.2}", q.max_aspect_ratio));
+            ui.monospace(format!("Invalid Elements:   {}", q.invalid_elements));
+        } else {
+            ui.label("No active mesh.");
+        }
+    });
     rw.show_mesh_quality = open;
 }
 
@@ -771,11 +777,7 @@ pub fn paint_bcs_and_loads(
                 }
                 let p = world_to_screen(deformed_coord(nid));
                 if fx.ux && fx.uy {
-                    let tri = vec![
-                        p,
-                        p + egui::vec2(-5.0, 8.0),
-                        p + egui::vec2(5.0, 8.0),
-                    ];
+                    let tri = vec![p, p + egui::vec2(-5.0, 8.0), p + egui::vec2(5.0, 8.0)];
                     painter.add(egui::Shape::closed_line(tri, egui::Stroke::new(1.2_f32, fix_col)));
                 } else if fx.ux {
                     painter.circle_stroke(
@@ -795,9 +797,7 @@ pub fn paint_bcs_and_loads(
     }
 
     if let Some(stage) = stage_cfg {
-        paint_loads(painter, model, outlines, stage, |n| {
-            world_to_screen(deformed_coord(n))
-        });
+        paint_loads(painter, model, outlines, stage, |n| world_to_screen(deformed_coord(n)));
     }
 }
 
@@ -904,11 +904,7 @@ pub fn show_balance_audit_window(
                         b.total_weight,
                         b.vertical_imbalance,
                         b.relative_imbalance,
-                        if b.has_prior_pretension_or_curing {
-                            " [pretension/curing]"
-                        } else {
-                            ""
-                        }
+                        if b.has_prior_pretension_or_curing { " [pretension/curing]" } else { "" }
                     ));
                 }
             }

@@ -122,7 +122,12 @@ pub struct History {
 
 impl History {
     /// Start with nothing to undo, as after opening a project.
-    pub fn new(drawing: &Drawing, model: Option<&Model>, outdated: bool, from_drawing: bool) -> Self {
+    pub fn new(
+        drawing: &Drawing,
+        model: Option<&Model>,
+        outdated: bool,
+        from_drawing: bool,
+    ) -> Self {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
@@ -196,8 +201,7 @@ impl History {
 
     pub fn undo(&mut self) -> Option<Document> {
         let previous = self.undo.pop()?;
-        self.redo
-            .push(std::mem::replace(&mut self.current, previous));
+        self.redo.push(std::mem::replace(&mut self.current, previous));
         Some(self.current.document())
     }
 

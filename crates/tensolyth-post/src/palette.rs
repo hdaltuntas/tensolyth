@@ -10,13 +10,7 @@ pub enum Palette {
 }
 
 impl Palette {
-    pub const ALL: [Self; 5] = [
-        Self::Turbo,
-        Self::Viridis,
-        Self::Coolwarm,
-        Self::Blues,
-        Self::Jet,
-    ];
+    pub const ALL: [Self; 5] = [Self::Turbo, Self::Viridis, Self::Coolwarm, Self::Blues, Self::Jet];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -31,9 +25,7 @@ impl Palette {
     /// Colour at `t` from 0 (lowest value) to 1.
     pub fn color(self, t: f64) -> [u8; 3] {
         let t = t.clamp(0.0, 1.0);
-        let rgb = |c: [f64; 3]| {
-            c.map(|v| (255.0 * v.clamp(0.0, 1.0)).round() as u8)
-        };
+        let rgb = |c: [f64; 3]| c.map(|v| (255.0 * v.clamp(0.0, 1.0)).round() as u8);
         match self {
             // Polynomial fit published with the palette (Mikhailov, Google, 2019).
             Self::Turbo => rgb([

@@ -120,7 +120,12 @@ fn numbered(path: &Path, stage: usize) -> PathBuf {
 }
 
 impl StageFiles {
-    fn write(&self, model: &Model, result: &SolveResult, only: Option<usize>) -> tensolyth_core::Result<()> {
+    fn write(
+        &self,
+        model: &Model,
+        result: &SolveResult,
+        only: Option<usize>,
+    ) -> tensolyth_core::Result<()> {
         let mesh = &model.mesh;
         if let (Some(path), None) = (&self.vtu, only) {
             let files = export_pvd(path, mesh, result)?;
@@ -133,7 +138,9 @@ impl StageFiles {
             let figure = Figure::new("TensoLyth", self.field);
             type Export<'a> = &'a dyn Fn(&Path, &StageResult) -> tensolyth_core::Result<()>;
             let exports: [(&Option<PathBuf>, &str, Export); 6] = [
-                (if only.is_some() { &self.vtu } else { &None }, "VTU", &|p, s| export_vtu(p, mesh, s)),
+                (if only.is_some() { &self.vtu } else { &None }, "VTU", &|p, s| {
+                    export_vtu(p, mesh, s)
+                }),
                 (&self.csv, "nodes CSV", &|p, s| export_nodes_csv(p, mesh, s)),
                 (&self.beams_csv, "beams CSV", &|p, s| export_beams_csv(p, s)),
                 (&self.bolts_csv, "bolts CSV", &|p, s| export_bolts_csv(p, model, s)),
@@ -222,13 +229,7 @@ fn load_any(path: &PathBuf) -> tensolyth_core::Result<tensolyth_model::Model> {
 fn main() {
     let cli = Cli::parse();
     let res = match cli.command {
-        Commands::Run {
-            input,
-            save,
-            html,
-            files,
-            choice,
-        } => (|| -> tensolyth_core::Result<()> {
+        Commands::Run { input, save, html, files, choice } => (|| -> tensolyth_core::Result<()> {
             let model = load_any(&input)?;
             // A wrong number should not wait for the solver.
             let only = choice.index(model.stages.len())?;
@@ -238,10 +239,7 @@ fn main() {
                     p.stage_index, p.stage_name, p.lam, p.iter, p.rel_force
                 );
             })?;
-            println!(
-                "TensoLyth solved {} stage(s) successfully.",
-                result.stages.len()
-            );
+            println!("TensoLyth solved {} stage(s) successfully.", result.stages.len());
             if let Some(last) = result.last() {
                 let max_u = last
                     .u
@@ -262,65 +260,56 @@ fn main() {
             }
             Ok(())
         })(),
-        Commands::Srf {
-            input,
-            f_first,
-            growth,
-            tol,
-            f_min,
-            f_max,
-            exclude,
-            save,
-            html,
-            files,
-        } => (|| -> tensolyth_core::Result<()> {
-            let model = load_any(&input)?;
-            if let Some(name) = exclude.iter().find(|n| !model.materials.contains_key(*n)) {
-                return Err(tensolyth_core::TensoLythError::Model(format!(
-                    "--exclude: there is no material '{name}'"
-                )));
-            }
-            let opts = SrfOptions {
-                f_first,
-                growth,
-                tol,
-                f_min,
-                f_max,
-                excluded_materials: exclude.into_iter().collect(),
-                ..SrfOptions::default()
-            };
-            let srf = strength_reduction(&model, &opts, None)?;
-            println!(
-                "TensoLyth SRF = {:.4} (bracket [{:.4}, {:.4}], {} trials)",
-                srf.factor,
-                srf.bracket.0,
-                srf.bracket.1,
-                srf.trials.len()
-            );
-            if let Some(critical) = &srf.critical {
-                files.write(&model, critical, Some(0))?;
-            }
-            // Only a report or a project needs the stages at full strength.
-            let result = match (&html, &save) {
-                (None, None) => return Ok(()),
-                _ => run_model_with_callbacks(&model, None, |_| {})?,
-            };
-            if let Some(p) = html {
-                export_html_report(&p, &model, &result, Some(&srf))?;
-                println!("  Exported HTML Report -> {}", p.display());
-            }
-            if let Some(p) = save {
-                let bundle = ProjectBundle {
-                    model: Some(model),
-                    result: Some(result),
-                    srf_result: Some(srf),
-                    ..Default::default()
+        Commands::Srf { input, f_first, growth, tol, f_min, f_max, exclude, save, html, files } => {
+            (|| -> tensolyth_core::Result<()> {
+                let model = load_any(&input)?;
+                if let Some(name) = exclude.iter().find(|n| !model.materials.contains_key(*n)) {
+                    return Err(tensolyth_core::TensoLythError::Model(format!(
+                        "--exclude: there is no material '{name}'"
+                    )));
+                }
+                let opts = SrfOptions {
+                    f_first,
+                    growth,
+                    tol,
+                    f_min,
+                    f_max,
+                    excluded_materials: exclude.into_iter().collect(),
+                    ..SrfOptions::default()
                 };
-                save_project_bundle(&p, &bundle)?;
-                println!("  Saved project -> {}", p.display());
-            }
-            Ok(())
-        })(),
+                let srf = strength_reduction(&model, &opts, None)?;
+                println!(
+                    "TensoLyth SRF = {:.4} (bracket [{:.4}, {:.4}], {} trials)",
+                    srf.factor,
+                    srf.bracket.0,
+                    srf.bracket.1,
+                    srf.trials.len()
+                );
+                if let Some(critical) = &srf.critical {
+                    files.write(&model, critical, Some(0))?;
+                }
+                // Only a report or a project needs the stages at full strength.
+                let result = match (&html, &save) {
+                    (None, None) => return Ok(()),
+                    _ => run_model_with_callbacks(&model, None, |_| {})?,
+                };
+                if let Some(p) = html {
+                    export_html_report(&p, &model, &result, Some(&srf))?;
+                    println!("  Exported HTML Report -> {}", p.display());
+                }
+                if let Some(p) = save {
+                    let bundle = ProjectBundle {
+                        model: Some(model),
+                        result: Some(result),
+                        srf_result: Some(srf),
+                        ..Default::default()
+                    };
+                    save_project_bundle(&p, &bundle)?;
+                    println!("  Saved project -> {}", p.display());
+                }
+                Ok(())
+            })()
+        }
         Commands::Check { input } => (|| -> tensolyth_core::Result<()> {
             let model = load_any(&input)?;
             model.validate()?;
@@ -336,10 +325,8 @@ fn main() {
                 return Ok(());
             }
             let target = id.unwrap();
-            let ex = tensolyth_examples::EXAMPLES
-                .iter()
-                .find(|e| e.id == target)
-                .ok_or_else(|| {
+            let ex =
+                tensolyth_examples::EXAMPLES.iter().find(|e| e.id == target).ok_or_else(|| {
                     tensolyth_core::TensoLythError::Model(format!("unknown example '{target}'"))
                 })?;
             let model = (ex.build)()?;
@@ -349,7 +336,10 @@ fn main() {
             files.write(&model, &res, only)
         })(),
         Commands::Benchmark => (|| -> tensolyth_core::Result<()> {
-            println!("{:<26} {:>7} {:>9} {:>12} {}", "Benchmark", "Stages", "Time(ms)", "Max|u|(m)", "Status");
+            println!(
+                "{:<26} {:>7} {:>9} {:>12} {}",
+                "Benchmark", "Stages", "Time(ms)", "Max|u|(m)", "Status"
+            );
             println!("{}", "-".repeat(68));
             let mut failed = 0usize;
             for ex in tensolyth_examples::EXAMPLES {
@@ -407,7 +397,9 @@ mod tests {
         assert_eq!(choice(None, true).index(3).unwrap(), None);
         assert!(choice(Some(0), false).index(3).is_err());
         assert!(choice(Some(4), false).index(3).is_err());
-        assert!(Cli::try_parse_from(["x", "run", "a.json", "--stage", "1", "--all-stages"]).is_err());
+        assert!(
+            Cli::try_parse_from(["x", "run", "a.json", "--stage", "1", "--all-stages"]).is_err()
+        );
         assert_eq!(numbered(Path::new("out/run.csv"), 1), Path::new("out/run_002.csv"));
     }
 

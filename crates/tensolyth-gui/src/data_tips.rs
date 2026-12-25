@@ -53,7 +53,8 @@ pub fn describe(
     let Some(st) = result else { return out };
 
     // The nearest of each kind of support.
-    let near = |best: &Option<(f32, String)>, d: f32| d < REACH && best.as_ref().is_none_or(|b| d < b.0);
+    let near =
+        |best: &Option<(f32, String)>, d: f32| d < REACH && best.as_ref().is_none_or(|b| d < b.0);
     let mut liner: Option<(f32, String)> = None;
     for (_, b) in model.mesh.structural_blocks().filter(|(_, b)| b.etype == ElemType::Beam2) {
         let Some((tag, forces)) = b.tag.as_ref().and_then(|t| Some((t, st.beams.get(t)?))) else {
@@ -63,7 +64,8 @@ pub fn describe(
             let (d, t) = to_segment(p, [nodes[el[0]], nodes[el[1]]]);
             if near(&liner, d) {
                 let [n, v, m] = [0, 1, 2].map(|k| f[k] + t * (g[k] - f[k]));
-                let text = format!("Liner {tag}: N = {n:.1} kN/m, V = {v:.1} kN/m, M = {m:.2} kNm/m");
+                let text =
+                    format!("Liner {tag}: N = {n:.1} kN/m, V = {v:.1} kN/m, M = {m:.2} kNm/m");
                 liner = Some((d, text));
             }
         }
@@ -73,7 +75,8 @@ pub fn describe(
         for s in &b.segments {
             let (d, t) = to_segment(p, s.nodes.map(|n| nodes[n]));
             if near(&bolt, d) {
-                let mut text = format!("Bolt {}: T = {:.1} of {:.1} kN", b.label(), s.axial, s.axial_limit);
+                let mut text =
+                    format!("Bolt {}: T = {:.1} of {:.1} kN", b.label(), s.axial, s.axial_limit);
                 if let Some([q, r]) = s.bond {
                     text += &format!(", bond {:.1} kN/m", (q + t * (r - q)).abs());
                 }

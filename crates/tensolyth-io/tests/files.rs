@@ -39,7 +39,8 @@ fn solved(build: fn() -> tensolyth_core::Result<Model>) -> (Model, SolveResult) 
 fn bits(s: &StageResult) -> Vec<u64> {
     let pairs = s.u.iter().chain(&s.reactions).flatten();
     let fours = s.stress.iter().chain(&s.strain).flatten().flatten();
-    let ones = [&s.eps_p, &s.pore, &s.excess_pore, &s.strength_factor].into_iter().flatten().flatten();
+    let ones =
+        [&s.eps_p, &s.pore, &s.excess_pore, &s.strength_factor].into_iter().flatten().flatten();
     let nodal = s.rz.iter().chain(s.head.iter().flatten());
     pairs.chain(fours).chain(ones).chain(nodal).map(|v| v.to_bits()).collect()
 }
@@ -124,7 +125,10 @@ fn advanced_laws_and_networks_come_back() {
 
     let mut drawing = Drawing::new(1.0);
     drawing.add_rectangle("ground", 1, 0.0, 0.0, 20.0, 10.0);
-    let kinds = [NetworkKind::Voronoi { size: 2.0 }, NetworkKind::Drawn { joints: vec![[[1.0, 1.0], [2.0, 3.0]]] }];
+    let kinds = [
+        NetworkKind::Voronoi { size: 2.0 },
+        NetworkKind::Drawn { joints: vec![[[1.0, 1.0], [2.0, 3.0]]] },
+    ];
     for kind in kinds {
         drawing.add_network(JointNetwork::new("cracks", kind)).unwrap();
     }
@@ -142,8 +146,12 @@ fn advanced_laws_and_networks_come_back() {
 
     let html = html_report(&model, &run_model(&model).unwrap(), None);
     for part in [
-        "hardening soil", "g0 = 120000", "residual at plastic strain 0.02: c = 20", "joint set: angle = 60",
-        "BartonBandis", "8.5 / 40000",
+        "hardening soil",
+        "g0 = 120000",
+        "residual at plastic strain 0.02: c = 20",
+        "joint set: angle = 60",
+        "BartonBandis",
+        "8.5 / 40000",
     ] {
         assert!(html.contains(part), "{part} is missing");
     }
@@ -157,7 +165,9 @@ fn older_damaged_and_newer_files() {
     save_project(&path, &model, Some(&result)).unwrap();
     let new = members(&path);
     let replaced = |name: &str, bytes: Vec<u8>| {
-        let one = |(n, b): &(String, Vec<u8>)| (n.clone(), if n == name { bytes.clone() } else { b.clone() });
+        let one = |(n, b): &(String, Vec<u8>)| {
+            (n.clone(), if n == name { bytes.clone() } else { b.clone() })
+        };
         new.iter().map(one).collect::<Vec<_>>()
     };
 
@@ -194,7 +204,8 @@ fn array(vtu: &str, name: &str) -> Vec<f64> {
     let start = vtu.find(&format!("Name=\"{name}\"")).unwrap_or_else(|| panic!("no {name}"));
     let text = &vtu[start..];
     let line = &text[..text.find("</DataArray>").unwrap()];
-    let raw = base64::engine::general_purpose::STANDARD.decode(&line[line.find('>').unwrap() + 1..]);
+    let raw =
+        base64::engine::general_purpose::STANDARD.decode(&line[line.find('>').unwrap() + 1..]);
     let raw = raw.unwrap();
     assert_eq!(u64::from_le_bytes(raw[..8].try_into().unwrap()) as usize, raw.len() - 8);
     raw[8..].chunks(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect()
@@ -277,14 +288,22 @@ fn report_covers_the_analysis() {
     let (model, result) = solved(tensolyth_examples::rs2_b5_embedded_tieback);
     let html = html_report(&model, &result, None);
     for part in [
-        "<h3>Materials</h3>", "<h3>Liners</h3>", "<h3>Bolts and anchors</h3>",
-        "<h3>Construction stages</h3>", "<h3>Convergence and balance</h3>",
-        "<h3>Extremes in the ground</h3>", "<h3>Liner forces</h3>", "<h3>Bolt forces</h3>",
-        "wall: moment", "Contours of the last stage",
+        "<h3>Materials</h3>",
+        "<h3>Liners</h3>",
+        "<h3>Bolts and anchors</h3>",
+        "<h3>Construction stages</h3>",
+        "<h3>Convergence and balance</h3>",
+        "<h3>Extremes in the ground</h3>",
+        "<h3>Liner forces</h3>",
+        "<h3>Bolt forces</h3>",
+        "wall: moment",
+        "Contours of the last stage",
     ] {
         assert!(html.contains(part), "{part} is missing");
     }
-    assert!(!html.contains("Strength reduction") && !html.contains("NaN") && !html.contains(">inf"));
+    assert!(
+        !html.contains("Strength reduction") && !html.contains("NaN") && !html.contains(">inf")
+    );
     assert_eq!(html.matches("<svg").count(), html.matches("</svg>").count());
 
     let slope = tensolyth_examples::plaxis_bishop_slope().unwrap();

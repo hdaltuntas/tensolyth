@@ -142,7 +142,8 @@ pub fn insert_joints(mesh: &Mesh, joints: &[(&str, &str)]) -> Result<Mesh> {
         if kept_sets.contains(name.as_str()) || name.starts_with("__") {
             continue;
         }
-        let added: Vec<usize> = nodes.iter().filter_map(|n| copies.get(n)).flatten().copied().collect();
+        let added: Vec<usize> =
+            nodes.iter().filter_map(|n| copies.get(n)).flatten().copied().collect();
         nodes.extend(added);
         nodes.sort_unstable();
         nodes.dedup();
@@ -150,11 +151,7 @@ pub fn insert_joints(mesh: &Mesh, joints: &[(&str, &str)]) -> Result<Mesh> {
 
     for (set, tag, edges) in lines {
         let Some(first) = edges.first() else { continue };
-        let etype = if first.len() == 3 {
-            ElemType::Iface6
-        } else {
-            ElemType::Iface4
-        };
+        let etype = if first.len() == 3 { ElemType::Iface6 } else { ElemType::Iface4 };
         // The normal of an interface points to the left of its first face, to the second face.
         let mut faces: [Vec<Vec<usize>>; 2] = Default::default();
         for edge in &edges {
@@ -166,11 +163,8 @@ pub fn insert_joints(mesh: &Mesh, joints: &[(&str, &str)]) -> Result<Mesh> {
                 (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
             };
             let first_is_left = el.iter().map(side).sum::<f64>() > 0.0;
-            let (left, right) = if first_is_left {
-                (beside[0], beside[1])
-            } else {
-                (beside[1], beside[0])
-            };
+            let (left, right) =
+                if first_is_left { (beside[0], beside[1]) } else { (beside[1], beside[0]) };
             faces[0].push(in_element(right, edge));
             faces[1].push(in_element(left, edge));
         }
@@ -242,9 +236,9 @@ mod tests {
         let on_joint = |n: &&usize| (mesh.coords[**n][0] - 5.0).abs() < 1e-9;
         assert_eq!(mesh.node_sets["bottom"].iter().filter(on_joint).count(), 2);
         for edge in mesh.edge_sets["bottom"].iter().chain(&mesh.edge_sets["top"]) {
-            let owned = mesh.continuum_blocks().any(|(_, b)| {
-                b.conn.chunks(b.nen()).any(|el| edge.iter().all(|n| el.contains(n)))
-            });
+            let owned = mesh
+                .continuum_blocks()
+                .any(|(_, b)| b.conn.chunks(b.nen()).any(|el| edge.iter().all(|n| el.contains(n))));
             assert!(owned, "loads must act on the ground");
         }
     }

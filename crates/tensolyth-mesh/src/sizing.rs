@@ -47,14 +47,10 @@ impl DistanceSize {
         points: Vec<[f64; 2]>,
     ) -> Result<Self> {
         if !h_min.is_finite() || !h_max.is_finite() || !(0.0 < h_min && h_min <= h_max) {
-            return Err(TensoLythError::Mesh(
-                "DistanceSize requires 0 < h_min <= h_max".into(),
-            ));
+            return Err(TensoLythError::Mesh("DistanceSize requires 0 < h_min <= h_max".into()));
         }
         if !growth.is_finite() || growth < 1.0 {
-            return Err(TensoLythError::Mesh(
-                "DistanceSize requires growth >= 1.0".into(),
-            ));
+            return Err(TensoLythError::Mesh("DistanceSize requires growth >= 1.0".into()));
         }
         let mut segments = Vec::new();
         for &(pts, closed) in lines {
@@ -73,13 +69,7 @@ impl DistanceSize {
                 "DistanceSize requires at least one line or point".into(),
             ));
         }
-        Ok(Self {
-            h_min,
-            h_max,
-            growth,
-            segments,
-            points,
-        })
+        Ok(Self { h_min, h_max, growth, segments, points })
     }
 
     pub fn distance(&self, x: f64, y: f64) -> f64 {

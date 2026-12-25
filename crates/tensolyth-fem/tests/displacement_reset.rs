@@ -20,12 +20,7 @@ fn with_reset_stage(mut model: Model) -> (StageResult, StageResult) {
 }
 
 fn largest_displacement(stage: &StageResult) -> f64 {
-    stage
-        .u
-        .iter()
-        .map(|u| u[0].hypot(u[1]))
-        .filter(|d| d.is_finite())
-        .fold(0.0, f64::max)
+    stage.u.iter().map(|u| u[0].hypot(u[1])).filter(|d| d.is_finite()).fold(0.0, f64::max)
 }
 
 /// Largest difference relative to the largest value.
@@ -58,7 +53,8 @@ fn contact_pressure_survives() {
     model.stages.truncate(1); // compressed
     let tag = model.interfaces.keys().next().unwrap().clone();
     let (before, after) = with_reset_stage(model);
-    let pressure = |s: &StageResult| -> Vec<f64> { s.interfaces[&tag].iter().map(|p| p.0[0]).collect() };
+    let pressure =
+        |s: &StageResult| -> Vec<f64> { s.interfaces[&tag].iter().map(|p| p.0[0]).collect() };
     let diff = difference(&pressure(&before), &pressure(&after));
     assert!(diff < 1e-6, "contact pressure changed by {:.2} %", 100.0 * diff);
 }

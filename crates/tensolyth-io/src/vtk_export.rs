@@ -185,7 +185,9 @@ pub fn export_vtu(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result<()> {
         r#"        <DataArray type="UInt8" Name="types" format="binary">{}</DataArray>"#,
         encode(cells.types.iter().copied())
     );
-    out.push_str("      </Cells>\n      <PointData Vectors=\"displacement\" Scalars=\"von_mises\">\n");
+    out.push_str(
+        "      </Cells>\n      <PointData Vectors=\"displacement\" Scalars=\"von_mises\">\n",
+    );
     floats(&mut out, "displacement", 3, &vectors(&stage.u));
     floats(&mut out, "reaction", 3, &vectors(&stage.reactions));
     let effective = spr_stress(mesh, stage);
@@ -195,11 +197,9 @@ pub fn export_vtu(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result<()> {
             floats(&mut out, name, 6, &tensors(stress));
         }
     }
-    for (name, field) in [
-        ("s1", ScalarField::S1),
-        ("s3", ScalarField::S3),
-        ("von_mises", ScalarField::VonMises),
-    ] {
+    for (name, field) in
+        [("s1", ScalarField::S1), ("s3", ScalarField::S3), ("von_mises", ScalarField::VonMises)]
+    {
         let values = effective.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN));
         floats(&mut out, name, 1, &values.collect::<Vec<_>>());
     }

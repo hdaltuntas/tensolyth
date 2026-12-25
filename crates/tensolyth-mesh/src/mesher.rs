@@ -74,21 +74,12 @@ impl Domain {
         name: Option<String>,
         edge_names: Vec<Option<String>>,
     ) -> &mut Self {
-        self.polygons.push(PolygonDef {
-            vertices,
-            region,
-            hole,
-            name,
-            edge_names,
-        });
+        self.polygons.push(PolygonDef { vertices, region, hole, name, edge_names });
         self
     }
 
     pub fn add_line(&mut self, vertices: Vec<[f64; 2]>, name: impl Into<String>) -> &mut Self {
-        self.lines.push(LineDef {
-            vertices,
-            name: name.into(),
-        });
+        self.lines.push(LineDef { vertices, name: name.into() });
         self
     }
 
@@ -97,18 +88,12 @@ impl Domain {
         vertices: Vec<[f64; 2]>,
         name: impl Into<String>,
     ) -> &mut Self {
-        self.embedded.push(LineDef {
-            vertices,
-            name: name.into(),
-        });
+        self.embedded.push(LineDef { vertices, name: name.into() });
         self
     }
 
     pub fn add_point(&mut self, coord: [f64; 2], name: impl Into<String>) -> &mut Self {
-        self.points.push(PointDef {
-            coord,
-            name: name.into(),
-        });
+        self.points.push(PointDef { coord, name: name.into() });
         self
     }
 
@@ -123,11 +108,8 @@ impl Domain {
         for poly in self.polygons.iter().filter(|p| p.vertices.len() >= 3) {
             for (i, &a) in poly.vertices.iter().enumerate() {
                 let b = poly.vertices[(i + 1) % poly.vertices.len()];
-                let name = poly
-                    .edge_names
-                    .get(i)
-                    .and_then(|o| o.as_deref())
-                    .or(poly.name.as_deref());
+                let name =
+                    poly.edge_names.get(i).and_then(|o| o.as_deref()).or(poly.name.as_deref());
                 out.push((a, b, name));
             }
         }
@@ -246,9 +228,7 @@ pub fn polygon_signed_area(poly: &[[f64; 2]]) -> f64 {
 /// Generate a conforming unstructured T3 or T6 mesh from a `Domain` with uniform target size `h`.
 pub fn unstructured_mesh(domain: &Domain, h: f64, etype: ElemType) -> Result<Mesh> {
     if !h.is_finite() || h <= 0.0 {
-        return Err(TensoLythError::Mesh(
-            "target mesh size h must be finite and positive".into(),
-        ));
+        return Err(TensoLythError::Mesh("target mesh size h must be finite and positive".into()));
     }
     unstructured_mesh_sized(domain, &crate::sizing::ConstantSize(h), etype)
 }
@@ -279,9 +259,7 @@ pub fn unstructured_mesh_sized(
     let h_min = size_field.min_size();
     let h_max = size_field.max_size();
     if !h_min.is_finite() || h_min <= 0.0 || !h_max.is_finite() || h_max < h_min {
-        return Err(TensoLythError::Mesh(
-            "size_field must produce finite positive sizes".into(),
-        ));
+        return Err(TensoLythError::Mesh("size_field must produce finite positive sizes".into()));
     }
     match etype {
         ElemType::T3 | ElemType::T6 => {}
@@ -297,9 +275,7 @@ pub fn unstructured_mesh_sized(
         }
     }
     if domain.polygons.is_empty() {
-        return Err(TensoLythError::Mesh(
-            "domain must contain at least one polygon".into(),
-        ));
+        return Err(TensoLythError::Mesh("domain must contain at least one polygon".into()));
     }
 
     let arr = domain.arrangement()?;
@@ -311,11 +287,7 @@ pub fn unstructured_mesh_sized(
         cdt.insert(Point2::new(p[0], p[1]))
             .map_err(|e| TensoLythError::Mesh(format!("CDT vertex insert failed: {e}")))
     };
-    let handles = arr
-        .nodes
-        .iter()
-        .map(|&p| insert_pt(&mut cdt, p))
-        .collect::<Result<Vec<_>>>()?;
+    let handles = arr.nodes.iter().map(|&p| insert_pt(&mut cdt, p)).collect::<Result<Vec<_>>>()?;
 
     // March along each arrangement edge once with the local size_field step so graded boundaries
     // refine smoothly and regions sharing an edge share its subdivision.
@@ -328,9 +300,7 @@ pub fn unstructured_mesh_sized(
         let mut s = 0.0_f64;
         loop {
             let t = s / len;
-            let h_loc = size_field
-                .size_at(a[0] + t * dx, a[1] + t * dy)
-                .max(h_min);
+            let h_loc = size_field.size_at(a[0] + t * dx, a[1] + t * dy).max(h_min);
             if len - s <= 1.35 * h_loc {
                 break;
             }
@@ -484,10 +454,7 @@ pub fn unstructured_mesh_sized(
             let tri_edges = [(n0, n1), (n1, n2), (n2, n0)];
             for &(u, v) in &tri_edges {
                 let key = if u < v { (u, v) } else { (v, u) };
-                edge_counts
-                    .entry(key)
-                    .and_modify(|e| e.2 += 1)
-                    .or_insert((u, v, 1));
+                edge_counts.entry(key).and_modify(|e| e.2 += 1).or_insert((u, v, 1));
             }
             if etype == ElemType::T3 {
                 conn.extend_from_slice(&[n0, n1, n2]);
@@ -526,10 +493,7 @@ pub fn unstructured_mesh_sized(
 
     for (&(k0, k1), &(u, v, count)) in &edge_counts {
         if count == 1 {
-            edge_sets
-                .entry("boundary".into())
-                .or_default()
-                .push(make_edge(u, v));
+            edge_sets.entry("boundary".into()).or_default().push(make_edge(u, v));
         }
         let pu = coords[k0];
         let pv = coords[k1];
@@ -544,11 +508,7 @@ pub fn unstructured_mesh_sized(
                 let sdy = sb[1] - sa[1];
                 let len2 = (sdx * sdx + sdy * sdy).max(1e-30);
                 // Orient sub-edge strictly along `sa -> sb` (NOT random first-triangle order!).
-                let (u_dir, v_dir) = if edx * sdx + edy * sdy >= 0.0 {
-                    (k0, k1)
-                } else {
-                    (k1, k0)
-                };
+                let (u_dir, v_dir) = if edx * sdx + edy * sdy >= 0.0 { (k0, k1) } else { (k1, k0) };
                 let t_mid = ((mx - sa[0]) * sdx + (my - sa[1]) * sdy) / len2;
                 named_buckets.entry(name.clone()).or_default().push((
                     seg_seq,
@@ -627,11 +587,7 @@ mod tests {
     fn assert_refined(domain: &Domain, h: f64) {
         let mesh = unstructured_mesh(domain, h, ElemType::T3).unwrap();
         let quality = mesh_quality(&mesh);
-        assert!(
-            quality.min_angle_deg > 24.0,
-            "min angle {}",
-            quality.min_angle_deg
-        );
+        assert!(quality.min_angle_deg > 24.0, "min angle {}", quality.min_angle_deg);
         for (_, b) in mesh.continuum_blocks() {
             for e in 0..b.ne() {
                 let tri: Vec<[f64; 2]> = b.elem(e).iter().map(|&n| mesh.coords[n]).collect();
