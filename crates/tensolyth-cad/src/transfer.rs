@@ -4,8 +4,9 @@ use crate::regions::covering_old_regions;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use tensolyth_core::ElemType;
 use tensolyth_model::{
-    BoltSpec, BondSlipSpec, ConstitutiveParams, ElementBlock, Fixity, InterfaceLaw, InterfaceSpec,
-    LinerSpec, Mesh, Model, PointLoad, StageLoad, WaterCondition,
+    lay_liner_layers, BoltSpec, BondSlipSpec, ConstitutiveParams, ElementBlock, Fixity,
+    InterfaceLaw, InterfaceSpec, LinerSpec, Mesh, Model, PointLoad, SpringPlace, StageLoad,
+    WaterCondition,
 };
 
 /// Starting properties for a bolt or, if `bonded`, for a grouted bar.
@@ -20,7 +21,23 @@ pub fn default_bolt_spec(tag: &str, bonded: bool) -> BoltSpec {
             name: format!("{tag}_grout"),
             stiffness: 5e4,
             strength: 120.0,
+            friction: 0.0,
+            perimeter: 0.0,
         }),
+        tension_only: false,
+    }
+}
+
+/// Starting properties for a geogrid, per metre out of the plane.
+pub fn default_geogrid_spec(tag: &str) -> BoltSpec {
+    BoltSpec {
+        name: tag.to_string(),
+        ea: 1000.0,
+        t_yield: 50.0,
+        pretension: 0.0,
+        spacing_out_of_plane: 1.0,
+        bond: None,
+        tension_only: true,
     }
 }
 
@@ -51,6 +68,9 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
                             initial_capacity_percent: 100.0,
                             section: None,
                             permeable: false,
+                            yields_at: None,
+                            offset: 0.0,
+                            layer_of: None,
                         },
                     );
                     newly_added_tags.push(tag.clone());
@@ -58,17 +78,19 @@ pub fn populate_missing_structure_specs(model: &mut Model) {
             }
             ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3 => {
                 if !model.bolts.contains_key(tag) {
-                    let spec = default_bolt_spec(tag, b.etype == ElemType::Bond4);
+                    let spec = if model.mesh.edge_sets.contains_key(tag) {
+                        default_geogrid_spec(tag)
+                    } else {
+                        default_bolt_spec(tag, b.etype == ElemType::Bond4)
+                    };
                     model.bolts.insert(tag.clone(), spec);
                     newly_added_tags.push(tag.clone());
                 }
             }
-            ElemType::Iface4 | ElemType::Iface6 => {
-                if !model.interfaces.contains_key(tag) {
-                    let spec = default_interface_spec(model, b, tag);
-                    model.interfaces.insert(tag.clone(), spec);
-                    newly_added_tags.push(tag.clone());
-                }
+            ElemType::Iface4 | ElemType::Iface6 if !model.interfaces.contains_key(tag) => {
+                let spec = default_interface_spec(model, b, tag);
+                model.interfaces.insert(tag.clone(), spec);
+                newly_added_tags.push(tag.clone());
             }
             _ => {}
         }
@@ -204,7 +226,8 @@ fn filter_water_sets(water: &mut WaterCondition, mesh: &Mesh) {
 ///
 /// A region ID present in both meshes keeps its assignments. A new region takes the material,
 /// overrides, and active/excavated state of the old region it mostly lies in.
-pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
+pub fn transfer_model(old_model: &Model, mut new_mesh: Mesh) -> Model {
+    lay_liner_layers(&mut new_mesh, &old_model.liners);
     let default_mat = old_model.materials.keys().next().cloned().unwrap_or_else(|| "soil".into());
 
     let new_regions: BTreeSet<i32> = new_mesh.regions().into_iter().collect();
@@ -306,6 +329,22 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
         filter_water_sets(&mut st.water, &new_mesh);
         st.drains.retain(|d| new_mesh.node_sets.contains_key(&d.node_set));
         st.sealed.retain(|s| new_mesh.node_sets.contains_key(s));
+        st.fixities.retain(|f| new_mesh.node_sets.contains_key(&f.node_set));
+        st.released.retain(|s| new_mesh.node_sets.contains_key(s));
+        st.springs.retain(|s| match &s.place {
+            SpringPlace::Nodes(set) => new_mesh.node_sets.contains_key(set),
+            SpringPlace::Bed(set) => new_mesh.edge_sets.contains_key(set),
+        });
+        for shares in [&mut st.core_support, &mut st.core_softening] {
+            let of = |&r: &i32| Some((r, *shares.get(&predecessor(r)?)?));
+            *shares = new_regions.iter().filter_map(of).collect();
+        }
+        if let Some(d) = &mut st.dynamics {
+            let exists = |s: &String| new_mesh.edge_sets.contains_key(s);
+            d.free_field.retain(exists);
+            d.viscous.retain(exists);
+            d.compliant_base = d.compliant_base.take().filter(exists);
+        }
         if let Some(time) = &mut st.time {
             time.transient_seepage &= matches!(st.water, WaterCondition::Seepage { .. });
         }
@@ -331,4 +370,64 @@ pub fn transfer_model(old_model: &Model, new_mesh: Mesh) -> Model {
     activate_new_structures(&mut model, new_tags.cloned().collect());
     populate_missing_structure_specs(&mut model);
     model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CadLineKind, Drawing};
+    use tensolyth_model::{Dynamics, LinerSpec, Spring, Stage};
+
+    #[test]
+    fn stage_places_layers_and_geogrids_survive_a_new_mesh() {
+        let mut d = Drawing::new(2.0);
+        d.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 10.0);
+        d.add_line("bench", vec![[0.0, 6.0], [20.0, 6.0]], CadLineKind::Split);
+        d.add_line("wall", vec![[8.0, 10.0], [8.0, 3.0]], CadLineKind::Pile);
+        d.add_line("grid", vec![[10.0, 8.0], [18.0, 8.0]], CadLineKind::Geogrid);
+        let base = tensolyth_examples::surcharge_elastic().unwrap();
+        let mut model = transfer_model(&base, d.remesh(ElemType::T6, None).unwrap());
+        assert!(model.bolts["grid"].tension_only && !model.bolts["grid"].name.is_empty());
+
+        let coat = LinerSpec {
+            layer_of: Some("wall".into()),
+            offset: 0.2,
+            ..model.liners["wall"].clone()
+        };
+        model.liners.insert("coat".into(), LinerSpec { name: "coat".into(), ..coat });
+        let mut stage = Stage::new("last");
+        stage.fixities = vec![Fixity::new("top", true, false), Fixity::new("gone", true, false)];
+        stage.released = vec!["left".into(), "gone".into()];
+        let bed = |set: &str| Spring {
+            name: set.into(),
+            place: SpringPlace::Bed(set.into()),
+            stiffness: [1.0, 0.0],
+            compression_only: false,
+        };
+        stage.springs = vec![bed("bottom"), bed("gone")];
+        let upper = d.region_faces(Some(&model.mesh)).unwrap();
+        let upper = upper.iter().find(|f| f.face.contains([3.0, 8.0])).unwrap().region;
+        stage.core_softening.insert(upper, 40.0);
+        stage.dynamics = Some(Dynamics {
+            free_field: vec!["left".into(), "gone".into()],
+            compliant_base: Some("gone".into()),
+            ..Dynamics::new(1.0, 10)
+        });
+        stage.active_structures.insert("coat".into());
+        model.stages.push(stage);
+
+        d.mesh_size = 1.5;
+        let model = transfer_model(&model, d.remesh(ElemType::T6, Some(&model.mesh)).unwrap());
+        model.validate().unwrap();
+        let stage = model.stages.last().unwrap();
+        assert_eq!((stage.fixities.len(), stage.springs.len()), (1, 1));
+        assert_eq!(stage.released, ["left"]);
+        assert_eq!(stage.core_softening, BTreeMap::from([(upper, 40.0)]));
+        let shaking = stage.dynamics.as_ref().unwrap();
+        assert_eq!((shaking.free_field.len(), &shaking.compliant_base), (1, &None));
+        assert!(stage.active_structures.contains("coat"));
+        let of =
+            |tag: &str| model.mesh.blocks.iter().find(|b| b.tag.as_deref() == Some(tag)).unwrap();
+        assert_eq!(of("coat").conn, of("wall").conn);
+    }
 }

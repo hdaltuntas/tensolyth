@@ -19,7 +19,8 @@ pub struct BoltSegment {
     /// Force between bar and grout per length at both ends [kN/m], which adds to the axial force
     /// along `s`. `None` for free parts and in results from older files.
     pub bond: Option<[f64; 2]>,
-    pub bond_limit: Option<f64>,
+    /// Largest `bond` at both ends, which grows with the ground pressure for friction bolts.
+    pub bond_limit: Option<[f64; 2]>,
     pub grouted: bool,
 }
 
@@ -34,7 +35,7 @@ impl BoltSegment {
     /// Whether the grout slips along part of the segment.
     pub fn slips(&self) -> bool {
         let (Some(q), Some(limit)) = (self.bond, self.bond_limit) else { return false };
-        q.iter().any(|q| q.abs() >= AT_LIMIT * limit)
+        q.iter().zip(limit).any(|(q, limit)| q.abs() >= AT_LIMIT * limit)
     }
 }
 
@@ -71,18 +72,24 @@ struct Piece<'a> {
 pub fn bolt_profiles(model: &Model, stage: &StageResult) -> Vec<BoltProfile> {
     let mut grout: Vec<Piece> = Vec::new();
     let mut free: Vec<Piece> = Vec::new();
+    // Bars that follow each other, such as those of a geogrid, are one.
+    let mut runs: Vec<Vec<Piece>> = Vec::new();
     for (_, b) in model.mesh.structural_blocks() {
         let Some(tag) = b.tag.as_deref().filter(|t| stage.bars.contains_key(*t)) else { continue };
+        let mut bars: Vec<Option<Piece>> = Vec::new();
         for element in 0..b.ne() {
             let el = b.elem(element);
             let piece = |nodes, slip| Piece { tag, etype: b.etype, element, nodes, slip };
             match b.etype {
                 ElemType::Bond4 => grout.push(piece([el[0], el[1]], [el[2], el[3]])),
                 ElemType::Tendon3 => free.push(piece([el[0], el[1]], [usize::MAX, el[2]])),
-                ElemType::Bar2 => free.push(piece([el[0], el[1]], [usize::MAX; 2])),
+                ElemType::Bar2 => bars.push(Some(piece([el[0], el[1]], [usize::MAX; 2]))),
                 _ => {}
             }
         }
+        let ends: Vec<[usize; 2]> = bars.iter().flatten().map(|p| p.nodes).collect();
+        let run = |chain: Vec<usize>| chain.into_iter().filter_map(|i| bars[i].take()).collect();
+        runs.extend(chains(&ends).into_iter().map(run));
     }
 
     // Slip nodes belong to one bolt each, so they tell which elements form a bolt.
@@ -107,6 +114,7 @@ pub fn bolt_profiles(model: &Model, stage: &StageResult) -> Vec<BoltProfile> {
         parts.insert(0, (p, false));
         bolts.push(parts);
     }
+    bolts.extend(runs.iter().map(|run| run.iter().map(|p| (p, false)).collect()));
     let alone = bonds.into_iter().filter(|chain| !chain.is_empty());
     bolts.extend(alone.map(|chain| chain.into_iter().map(|i| (&grout[i], false)).collect()));
 
@@ -141,9 +149,14 @@ fn segment(
     let grouted = p.etype == ElemType::Bond4;
     let bond = stage.bonds.get(p.tag).filter(|_| grouted).and_then(|q| q.get(p.element));
     let mut bond = bond.map(|q| q.map(|v| v * spacing));
+    // Older files have no limits of their own; those of plain grout are the same everywhere.
+    let limit = stage.bond_limits.get(p.tag).and_then(|l| l.get(p.element));
+    let limit = limit.map(|l| l.map(|v| v * spacing));
+    let mut limit = limit.or(spec.bond.as_ref().map(|b| [b.strength; 2])).filter(|_| grouted);
     let mut nodes = p.nodes;
     if reversed {
         nodes.reverse();
+        limit = limit.map(|[a, b]| [b, a]);
         // Read the other way, a force towards the start is one towards the end.
         bond = bond.map(|q| [-q[1], -q[0]]);
     }
@@ -153,7 +166,7 @@ fn segment(
         axial: stage.bars.get(p.tag)?.get(p.element)? * spacing,
         axial_limit: spec.t_yield,
         bond,
-        bond_limit: spec.bond.as_ref().filter(|_| grouted).map(|b| b.strength),
+        bond_limit: limit,
         grouted,
     })
 }

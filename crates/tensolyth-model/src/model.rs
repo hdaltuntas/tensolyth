@@ -1,8 +1,8 @@
 //! Top-level finite element Model definition and full cross-reference validation (L1).
 
-use crate::boundary::{Displacement, Fixity, StageLoad, WaterCondition};
+use crate::boundary::{Displacement, Fixity, PoreRule, SpringPlace, StageLoad, WaterCondition};
 use crate::materials::{BoltSpec, InterfaceLaw, InterfaceSpec, LinerSpec, MaterialSpec};
-use crate::mesh::Mesh;
+use crate::mesh::{ElementBlock, Mesh};
 use crate::stages::{InitialStress, InitialStressMode, NonlinearMethod, SolverSettings, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +32,30 @@ pub struct Model {
     pub interfaces: BTreeMap<String, InterfaceSpec>,
 }
 
+/// Give each liner that is a layer of another one its own elements along the same line, unless it has
+/// them already.
+pub fn lay_liner_layers(mesh: &mut Mesh, liners: &BTreeMap<String, LinerSpec>) {
+    for (tag, liner) in liners {
+        let has =
+            |t: &String, b: &&ElementBlock| b.etype == ElemType::Beam2 && b.tag.as_ref() == Some(t);
+        let Some(base) = &liner.layer_of else { continue };
+        if mesh.blocks.iter().any(|b| has(tag, &b)) {
+            continue;
+        }
+        if let Some(block) = mesh.blocks.iter().find(|b| has(base, b)) {
+            let block = ElementBlock { tag: Some(tag.clone()), ..block.clone() };
+            mesh.blocks.push(block);
+        }
+    }
+}
+
 impl Model {
+    /// Supports in a stage: those of the model that it does not release, and its own.
+    pub fn supports<'a>(&'a self, stage: &'a Stage) -> impl Iterator<Item = &'a Fixity> {
+        let kept = self.fixities.iter().filter(|f| !stage.released.contains(&f.node_set));
+        kept.chain(&stage.fixities)
+    }
+
     /// Stiffness of the shotcrete in a lining in a stage [%], as the solver uses it.
     pub fn shotcrete_percent(&self, tag: &str, stage: usize) -> f64 {
         let Some(liner) = self.liners.get(tag) else { return 100.0 };
@@ -112,13 +135,11 @@ impl Model {
                         )));
                     }
                 }
-                ElemType::Iface4 | ElemType::Iface6 => {
-                    if !self.interfaces.contains_key(tag) {
-                        return Err(TensoLythError::Model(format!(
-                            "{:?} block '{tag}' has no matching InterfaceSpec in model.interfaces",
-                            b.etype
-                        )));
-                    }
+                ElemType::Iface4 | ElemType::Iface6 if !self.interfaces.contains_key(tag) => {
+                    return Err(TensoLythError::Model(format!(
+                        "{:?} block '{tag}' has no matching InterfaceSpec in model.interfaces",
+                        b.etype
+                    )));
                 }
                 _ => {}
             }
@@ -184,6 +205,21 @@ impl Model {
                 )));
             }
         }
+        self.fixities.iter().try_for_each(Fixity::validate)?;
+        for liner in self.liners.values() {
+            if let Some(base) = &liner.layer_of {
+                if self.liners.get(base).is_none_or(|b| b.layer_of.is_some()) {
+                    return Err(TensoLythError::Model(format!(
+                        "liner '{}' is a layer of '{base}', which is not a liner of its own",
+                        liner.name
+                    )));
+                }
+            }
+        }
+        self.check_pore_rules(&self.initial.pore_rules, "initial")?;
+        for stage in &self.stages {
+            self.check_stage_places(stage)?;
+        }
         for d in &self.displacements {
             if !self.mesh.node_sets.contains_key(&d.node_set) {
                 return Err(TensoLythError::Model(format!(
@@ -243,6 +279,7 @@ impl Model {
             for load in &stage.loads {
                 match load {
                     StageLoad::Edge(el) => {
+                        el.validate()?;
                         if !self.mesh.edge_sets.contains_key(&el.edge_set) {
                             return Err(TensoLythError::Model(format!(
                                 "stage '{}' edge load references unknown edge_set '{}'",
@@ -276,5 +313,134 @@ impl Model {
             }
         }
         Ok(())
+    }
+
+    fn check_pore_rules(&self, rules: &BTreeMap<String, PoreRule>, place: &str) -> Result<()> {
+        match rules.keys().find(|m| !self.materials.contains_key(*m)) {
+            Some(material) => Err(TensoLythError::Model(format!(
+                "{place}: pore pressure for unknown material '{material}'"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Check the sets and names that supports, springs, and moving boundaries of a stage refer to.
+    fn check_stage_places(&self, stage: &Stage) -> Result<()> {
+        let fail =
+            |what: String| Err(TensoLythError::Model(format!("stage '{}': {what}", stage.name)));
+        self.check_pore_rules(&stage.pore_rules, &format!("stage '{}'", stage.name))?;
+        let mut nodes: Vec<&String> = stage.fixities.iter().map(|f| &f.node_set).collect();
+        nodes.extend(&stage.released);
+        let mut edges: Vec<&String> = Vec::new();
+        let mut names = BTreeSet::new();
+        for spring in &stage.springs {
+            match &spring.place {
+                SpringPlace::Nodes(set) => nodes.push(set),
+                SpringPlace::Bed(set) => edges.push(set),
+            }
+            if !names.insert(&spring.name) {
+                return fail(format!("two springs are called '{}'", spring.name));
+            }
+        }
+        if let Some(dynamics) = &stage.dynamics {
+            edges.extend(dynamics.open_edges());
+            if self.analysis != Analysis::PlaneStrain {
+                return fail("dynamic stages need plane strain".into());
+            }
+        }
+        if let Some(set) = nodes.into_iter().find(|s| !self.mesh.node_sets.contains_key(*s)) {
+            return fail(format!("unknown node_set '{set}'"));
+        }
+        if let Some(set) = edges.into_iter().find(|s| !self.mesh.edge_sets.contains_key(*s)) {
+            return fail(format!("unknown edge_set '{set}'"));
+        }
+        let active = |r: &i32| stage.active_regions.as_ref().is_none_or(|a| a.contains(r));
+        if let Some(r) = stage.core_support.keys().find(|r| active(r)) {
+            return fail(format!("region {r} has a core support but is not excavated"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Spring;
+
+    fn square() -> Model {
+        let coords = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let block = ElementBlock::new(ElemType::Q4, vec![0, 1, 2, 3], Some(1), None).unwrap();
+        let nodes = BTreeMap::from([("bottom".to_string(), vec![0, 1])]);
+        let edges = BTreeMap::from([("bottom".to_string(), vec![vec![0, 1]])]);
+        Model {
+            analysis: Analysis::PlaneStrain,
+            mesh: Mesh::new(coords, vec![block], nodes, edges),
+            materials: BTreeMap::from([(
+                "ground".to_string(),
+                MaterialSpec::elastic("ground", 1e4, 0.3, 18.0),
+            )]),
+            region_material: BTreeMap::from([(1, "ground".to_string())]),
+            fixities: vec![Fixity::new("bottom", true, true)],
+            displacements: Vec::new(),
+            stages: vec![Stage::new("first")],
+            initial: InitialStress::none(),
+            settings: SolverSettings::default(),
+            liners: BTreeMap::new(),
+            bolts: BTreeMap::new(),
+            interfaces: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn names_must_exist() {
+        square().validate().unwrap();
+        let broken: [(&str, fn(&mut Model)); 6] = [
+            ("material", |m| {
+                m.region_material.insert(1, "sand".into());
+            }),
+            ("support", |m| m.fixities[0].node_set = "top".into()),
+            ("staged support", |m| m.stages[0].fixities.push(Fixity::new("top", true, true))),
+            ("released", |m| m.stages[0].released.push("top".into())),
+            ("spring", |m| {
+                m.stages[0].springs.push(Spring {
+                    name: "bed".into(),
+                    place: SpringPlace::Bed("top".into()),
+                    stiffness: [1e3, 0.0],
+                    compression_only: false,
+                })
+            }),
+            ("pore rule", |m| {
+                m.stages[0].pore_rules.insert("sand".into(), PoreRule::Dry);
+            }),
+        ];
+        for (what, change) in broken {
+            let mut model = square();
+            change(&mut model);
+            assert!(model.validate().is_err(), "{what}");
+        }
+    }
+
+    #[test]
+    fn staged_supports_add_to_the_lasting_ones() {
+        let mut model = square();
+        model.stages[0].fixities.push(Fixity::new("bottom", true, false));
+        let mut free = Stage::new("second");
+        free.released.push("bottom".into());
+        model.stages.push(free);
+        assert_eq!(model.supports(&model.stages[0]).count(), 2);
+        assert_eq!(model.supports(&model.stages[1]).count(), 0);
+    }
+
+    #[test]
+    fn old_model_files_open() {
+        let mut json = serde_json::to_value(square()).unwrap();
+        let new = ["fixities", "released", "springs", "pore_rules", "core_support", "dynamics"];
+        let stage = json["stages"][0].as_object_mut().unwrap();
+        new.iter().for_each(|k| drop(stage.remove(*k)));
+        let initial = json["initial"].as_object_mut().unwrap();
+        ["principal", "k0_z", "locked", "pore_rules"].iter().for_each(|k| drop(initial.remove(*k)));
+        let back: Model = serde_json::from_value(json).unwrap();
+        assert_eq!(back.stages, square().stages);
+        assert_eq!(back.initial, square().initial);
     }
 }

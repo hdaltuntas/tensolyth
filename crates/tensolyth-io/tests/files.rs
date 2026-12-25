@@ -233,7 +233,10 @@ fn paraview_files_hold_supports_and_all_stages() {
     let supports: usize = model.mesh.structural_blocks().map(|(_, b)| b.ne()).sum();
     assert_eq!(axial.len(), ground + supports);
     assert!(axial[..ground].iter().all(|v| v.is_nan()));
-    assert!(axial[ground..].iter().all(|v| v.is_finite()));
+    // Interfaces are the only supports without an axial force.
+    let blocks = model.mesh.structural_blocks();
+    let has_force = blocks.flat_map(|(_, b)| vec![!b.etype.is_interface(); b.ne()]);
+    assert!(axial[ground..].iter().zip(has_force).all(|(v, force)| v.is_finite() == force));
     let largest = st.bars.values().flatten().fold(0.0_f64, |m, v| m.max(*v));
     assert!(axial.contains(&largest));
     assert_eq!(array(&vtu, "stress").len(), 6 * model.mesh.nn());
@@ -249,7 +252,7 @@ fn bolt_table_has_a_row_for_each_segment() {
     let text = std::fs::read_to_string(dir.file("b.csv")).unwrap();
     let rows: Vec<&str> = text.lines().collect();
     assert_eq!(rows.len(), 1 + last.bars.values().map(Vec::len).sum::<usize>());
-    assert!(rows.iter().all(|r| r.split(',').count() == 16));
+    assert!(rows.iter().all(|r| r.split(',').count() == 17));
 }
 
 #[test]
@@ -312,6 +315,50 @@ fn report_covers_the_analysis() {
     let html = html_report(&slope, &run_model(&slope).unwrap(), Some(&srf));
     assert!(html.contains(&format!("<strong>{:.3}</strong>", srf.factor)));
     assert!(html.contains("Maximum shear strain at failure") && !html.contains("NaN"));
+}
+
+#[test]
+fn springs_shaking_and_pore_rules_come_back() {
+    use tensolyth_model::*;
+    let dir = TempDir::new("motion");
+    let mut model = tensolyth_examples::surcharge_elastic().unwrap();
+    let soil = model.materials.keys().next().unwrap().clone();
+    let last = model.stages.last_mut().unwrap();
+    last.springs = vec![Spring {
+        name: "bed".into(),
+        place: SpringPlace::Bed("top".into()),
+        stiffness: [500.0, 0.0],
+        compression_only: false,
+    }];
+    last.pore_rules.insert(soil, PoreRule::Overburden { ru: 0.2 });
+    let mut shaking = last.following("shaking");
+    shaking.fixities = vec![Fixity::sliding("left", Roller::Normal)];
+    shaking.dynamics = Some(Dynamics {
+        record: vec![[0.0, 0.0], [0.1, 1.0], [0.2, 0.0]],
+        watch: vec![WatchPoint { name: "crest".into(), at: [0.0, 100.0] }],
+        ..Dynamics::new(0.3, 12)
+    });
+    model.stages.push(shaking);
+    let result = run_model(&model).unwrap();
+
+    let path = dir.file("a.tlproj");
+    save_project(&path, &model, Some(&result)).unwrap();
+    let (again, back) = load_project(&path).unwrap();
+    assert_eq!(again.stages, model.stages);
+    let (a, b) = (result.last().unwrap(), back.unwrap().stages.pop().unwrap());
+    assert_eq!(a.springs, b.springs);
+    let (a, b) = (a.dynamic.as_ref().unwrap(), b.dynamic.unwrap());
+    assert_eq!((&a.points, &a.peak_acceleration), (&b.points, &b.peak_acceleration));
+
+    export_vtu(&dir.file("a.vtu"), &model.mesh, result.last().unwrap()).unwrap();
+    let vtu = std::fs::read_to_string(dir.file("a.vtu")).unwrap();
+    assert_eq!(array(&vtu, "peak_acceleration").len(), model.mesh.nn());
+    let html = html_report(&model, &result, None);
+    for part in ["Ru = 0.2", "<h3>Springs</h3>", "held across its surface", "acceleration of crest"]
+    {
+        assert!(html.contains(part), "{part} is missing");
+    }
+    assert!(!html.contains("NaN"));
 }
 
 #[test]

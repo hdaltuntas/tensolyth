@@ -270,7 +270,13 @@ impl Drawing {
                 }
             };
             if !rest.is_empty() {
+                let before = std::mem::take(&mut fixity.node_set);
                 fixity.node_set = self.add_boundary_group("restraint", rest);
+                for stage in &mut model.stages {
+                    if stage.released.contains(&before) {
+                        stage.released.push(fixity.node_set.clone());
+                    }
+                }
                 kept.push(fixity);
             }
         }
@@ -305,6 +311,9 @@ fn referenced_sets(model: &Model) -> HashSet<&str> {
         }));
         out.extend(stage.drains.iter().map(|d| d.node_set.as_str()));
         out.extend(stage.sealed.iter().map(String::as_str));
+        out.extend(stage.fixities.iter().map(|f| f.node_set.as_str()));
+        out.extend(stage.springs.iter().map(|s| s.place.set()));
+        out.extend(stage.dynamics.iter().flat_map(|d| d.open_edges()).map(String::as_str));
         of_water(&stage.water, &mut out);
     }
     out
@@ -359,8 +368,12 @@ mod tests {
         let right = segment(&d, [14.0, 10.0]);
         assert_eq!(right.ends.map(|p| p[1]), [10.0, 10.0]);
         let name = d.add_boundary_group("load", vec![right.span]);
-        m.stages[0].loads =
-            vec![StageLoad::Edge(EdgeLoad { edge_set: name.clone(), qn: 50.0, qt: 0.0 })];
+        m.stages[0].loads = vec![StageLoad::Edge(EdgeLoad {
+            edge_set: name.clone(),
+            qn: 50.0,
+            qt: 0.0,
+            ..EdgeLoad::default()
+        })];
         let m = remesh(&d, &m);
         assert_eq!(set_range(&m, &name, 0), (8.0, 20.0));
         assert_eq!(m.stages[0].loads.len(), 1);
@@ -385,7 +398,7 @@ mod tests {
 
         // Free the left side above the bench, then fix the same piece fully.
         let upper = segment(&d, [0.0, 8.0]).span;
-        d.restrain(&mut m, &[upper.clone()], false, false).unwrap();
+        d.restrain(&mut m, std::slice::from_ref(&upper), false, false).unwrap();
         let mut m = remesh(&d, &m);
         assert_eq!(held(&m, [0.0, 10.0]), (false, false));
         assert_eq!(held(&m, [0.0, 3.0]), (true, false));
@@ -405,7 +418,7 @@ mod tests {
         let end = if top.ends[0][0] == 8.0 { 0 } else { 1 };
         let corner = top.end_span(end);
         assert_eq!(d.point_of(&corner), Some([8.0, 10.0]));
-        d.restrain(&mut m, &[corner.clone()], false, true).unwrap();
+        d.restrain(&mut m, std::slice::from_ref(&corner), false, true).unwrap();
         let mut m = remesh(&d, &m);
         assert_eq!(held(&m, [8.0, 10.0]), (false, true));
         assert_eq!(held(&m, [9.0, 10.0]), (false, false));

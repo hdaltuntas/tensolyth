@@ -11,3 +11,6 @@ tensolyth-core = { workspace = true }
 tensolyth-model = { workspace = true }
 spade = { workspace = true }
 serde = { workspace = true }
+
+[lints]
+workspace = true

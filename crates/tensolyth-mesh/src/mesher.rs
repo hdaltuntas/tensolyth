@@ -1,10 +1,14 @@
 //! Unstructured triangular mesh generation (Constrained Delaunay + Ruppert refinement)
 //! using `spade`, supporting multi-region polygons, holes, embedded lines, and T3/T6 output.
 
+use crate::arcs::{arc_centers, onto_arc};
 use crate::planar::PlanarArrangement;
+use crate::quads::{to_quadratic, triangles_to_quads, ArcEdges};
+use crate::radial::{rays, ring_nodes};
+use crate::smoothing::{corner_quality, key, smooth_mesh, Triangles};
 use crate::structured::node_sets_from_edges;
 use spade::{ConstrainedDelaunayTriangulation, Point2, RefinementParameters, Triangulation};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_model::{ElementBlock, Mesh};
 
@@ -59,6 +63,10 @@ pub struct Domain {
     pub embedded: Vec<LineDef>,
     pub points: Vec<PointDef>,
     pub seeds: Vec<RegionSeed>,
+    /// Put the nodes between the vertices of arcs (see `arc_centers`) on the arc.
+    pub curved: bool,
+    /// Indices of polygons with rings of nodes around them, and the largest number of rings.
+    pub rings: Vec<(usize, usize)>,
 }
 
 impl Domain {
@@ -118,6 +126,14 @@ impl Domain {
                 out.push((w[0], w[1], Some(&line.name)));
             }
         }
+        out
+    }
+
+    /// Center of the arc behind each of `segments`.
+    fn segment_arcs(&self) -> Vec<Option<[f64; 2]>> {
+        let polygons = self.polygons.iter().filter(|p| p.vertices.len() >= 3);
+        let mut out: Vec<_> = polygons.flat_map(|p| arc_centers(&p.vertices, true)).collect();
+        out.extend(self.lines.iter().flat_map(|l| arc_centers(&l.vertices, false)));
         out
     }
 
@@ -250,7 +266,7 @@ impl crate::sizing::SizeField for Scaled<'_> {
 
 /// Generate a conforming unstructured mesh from a `Domain` using a graded `SizeField`
 /// (e.g., `DistanceSize` or `CompositeSize` with local circular `RefinementZone`s). `Q4` and `Q8`
-/// elements come from dividing triangles of twice the size.
+/// elements come from joining and dividing triangles of twice the size.
 pub fn unstructured_mesh_sized(
     domain: &Domain,
     size_field: &dyn crate::sizing::SizeField,
@@ -261,19 +277,18 @@ pub fn unstructured_mesh_sized(
     if !h_min.is_finite() || h_min <= 0.0 || !h_max.is_finite() || h_max < h_min {
         return Err(TensoLythError::Mesh("size_field must produce finite positive sizes".into()));
     }
-    match etype {
-        ElemType::T3 | ElemType::T6 => {}
-        ElemType::Q4 | ElemType::Q8 => {
-            let coarse = Scaled(size_field, 2.0);
-            let triangles = unstructured_mesh_sized(domain, &coarse, ElemType::T3)?;
-            return crate::quads::triangles_to_quads(&triangles, etype);
-        }
+    let quads = match etype {
+        ElemType::T3 | ElemType::T6 => false,
+        ElemType::Q4 | ElemType::Q8 => true,
         _ => {
             return Err(TensoLythError::Mesh(
                 "unstructured_mesh only produces T3, T6, Q4, or Q8 elements".into(),
             ));
         }
-    }
+    };
+    let coarse = Scaled(size_field, 2.0);
+    let (size_field, h_min, h_max): (&dyn crate::sizing::SizeField, f64, f64) =
+        if quads { (&coarse, 2.0 * h_min, 2.0 * h_max) } else { (size_field, h_min, h_max) };
     if domain.polygons.is_empty() {
         return Err(TensoLythError::Mesh("domain must contain at least one polygon".into()));
     }
@@ -291,26 +306,32 @@ pub fn unstructured_mesh_sized(
 
     // March along each arrangement edge once with the local size_field step so graded boundaries
     // refine smoothly and regions sharing an edge share its subdivision.
+    let mut between: HashMap<(usize, usize), Vec<[f64; 2]>> = HashMap::new();
     for &(i, j) in &arr.edges {
-        let (a, b) = (arr.nodes[i], arr.nodes[j]);
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let len = dx.hypot(dy);
+        let points = march(arr.nodes[i], arr.nodes[j], size_field, h_min);
         let mut prev = handles[i];
-        let mut s = 0.0_f64;
-        loop {
-            let t = s / len;
-            let h_loc = size_field.size_at(a[0] + t * dx, a[1] + t * dy).max(h_min);
-            if len - s <= 1.35 * h_loc {
-                break;
-            }
-            s += h_loc;
-            let t = s / len;
-            let curr = insert_pt(&mut cdt, [a[0] + t * dx, a[1] + t * dy])?;
+        for &p in &points {
+            let curr = insert_pt(&mut cdt, p)?;
             cdt.add_constraint_and_split(prev, curr, |pos| pos);
             prev = curr;
         }
         cdt.add_constraint_and_split(prev, handles[j], |pos| pos);
+        between.insert((i, j), points);
+    }
+
+    let arcs = if domain.curved { domain.segment_arcs() } else { Vec::new() };
+    let arcs = chains_on_arcs(&arr, &arcs);
+    let mut in_ring = Vec::new();
+    for &(polygon, layers) in &domain.rings {
+        let front = outline_nodes(domain, polygon, &arr, &between);
+        let is_free = |p: [f64; 2], gap: f64| {
+            classify_point(p).is_some()
+                && arr.edges.iter().all(|&(i, j)| off_segment(p, arr.nodes[i], arr.nodes[j]) > gap)
+                && arr.nodes.iter().all(|n| (n[0] - p[0]).hypot(n[1] - p[1]) > gap)
+        };
+        for p in ring_nodes(front, layers, size_field, is_free) {
+            in_ring.push(insert_pt(&mut cdt, p)?);
+        }
     }
 
     // Push the convex hull clear of the model. Otherwise the slivers between a gently undulating
@@ -399,7 +420,7 @@ pub fn unstructured_mesh_sized(
     // Extract vertices & classify faces by centroid.
     let mut v_to_id: HashMap<_, usize> = HashMap::new();
     let mut coords: Vec<[f64; 2]> = Vec::new();
-    let mut region_tris: BTreeMap<i32, Vec<[usize; 3]>> = BTreeMap::new();
+    let mut cells: Vec<([usize; 3], i32)> = Vec::new();
 
     for face in cdt.inner_faces() {
         let verts = face.vertices();
@@ -432,49 +453,47 @@ pub fn unstructured_mesh_sized(
             ids.swap(1, 2);
         }
         if area2.abs() > 1e-18 {
-            region_tris.entry(reg).or_default().push(ids);
+            cells.push((ids, reg));
         }
     }
 
-    if region_tris.is_empty() {
+    if cells.is_empty() {
         return Err(TensoLythError::Mesh(
             "unstructured_mesh produced no triangles inside domain".into(),
         ));
     }
 
-    // Optionally promote T3 -> T6 by inserting midside nodes on unique undirected edges.
-    // Use BTreeMap for `edge_counts` so edge order is 100% deterministic across runs.
-    let mut midside_map: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut blocks = Vec::new();
-    let mut edge_counts: BTreeMap<(usize, usize), (usize, usize, usize)> = BTreeMap::new();
-
-    for (&reg, tris) in &region_tris {
-        let mut conn = Vec::with_capacity(tris.len() * etype.nen());
-        for &[n0, n1, n2] in tris {
-            let tri_edges = [(n0, n1), (n1, n2), (n2, n0)];
-            for &(u, v) in &tri_edges {
-                let key = if u < v { (u, v) } else { (v, u) };
-                edge_counts.entry(key).and_modify(|e| e.2 += 1).or_insert((u, v, 1));
-            }
-            if etype == ElemType::T3 {
-                conn.extend_from_slice(&[n0, n1, n2]);
-            } else {
-                let mut mids = [0usize; 3];
-                for (k, &(u, v)) in tri_edges.iter().enumerate() {
-                    let key = if u < v { (u, v) } else { (v, u) };
-                    mids[k] = *midside_map.entry(key).or_insert_with(|| {
-                        let id = coords.len();
-                        let pu = coords[u];
-                        let pv = coords[v];
-                        coords.push([0.5 * (pu[0] + pv[0]), 0.5 * (pu[1] + pv[1])]);
-                        id
-                    });
-                }
-                conn.extend_from_slice(&[n0, n1, n2, mids[0], mids[1], mids[2]]);
-            }
-        }
-        blocks.push(ElementBlock::new(etype, conn, Some(reg), None)?);
+    let id = |v: spade::handles::FixedVertexHandle| v_to_id.get(&v).copied();
+    let constraints = cdt.undirected_edges().filter(|e| e.is_constraint_edge());
+    let kept: BTreeSet<(usize, usize)> = constraints
+        .filter_map(|e| {
+            let [a, b] = e.vertices().map(|v| id(v.fix()));
+            Some(key(a?, b?))
+        })
+        .collect();
+    let mut fixed = vec![false; coords.len()];
+    let on_lines = kept.iter().flat_map(|&(a, b)| [a, b]);
+    for n in on_lines.chain(handles.iter().chain(&in_ring).filter_map(|&v| id(v))) {
+        fixed[n] = true;
     }
+    let mut triangles = Triangles { coords, cells, kept, fixed, max_area };
+    triangles.improve();
+    let Triangles { coords, cells, kept, mut fixed, .. } = triangles;
+
+    // Use BTreeMap for `edge_counts` so edge order is 100% deterministic across runs.
+    let mut region_tris: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
+    let mut edge_counts: BTreeMap<(usize, usize), (usize, usize, usize)> = BTreeMap::new();
+    for (tri, reg) in cells {
+        region_tris.entry(reg).or_default().extend(tri);
+        for i in 0..3 {
+            let (u, v) = (tri[i], tri[(i + 1) % 3]);
+            edge_counts.entry(key(u, v)).and_modify(|e| e.2 += 1).or_insert((u, v, 1));
+        }
+    }
+    let blocks = region_tris
+        .into_iter()
+        .map(|(reg, conn)| ElementBlock::new(ElemType::T3, conn, Some(reg), None))
+        .collect::<Result<Vec<_>>>()?;
 
     // Build boundary and topologically ordered, direction-consistent named edge sets.
     let mut edge_sets: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
@@ -482,18 +501,9 @@ pub fn unstructured_mesh_sized(
         BTreeMap::new();
     let seg_tol = (h * 1e-4).max(1e-7);
 
-    let make_edge = |u: usize, v: usize| -> Vec<usize> {
-        if etype == ElemType::T6 {
-            let key = if u < v { (u, v) } else { (v, u) };
-            vec![u, v, midside_map[&key]]
-        } else {
-            vec![u, v]
-        }
-    };
-
     for (&(k0, k1), &(u, v, count)) in &edge_counts {
         if count == 1 {
-            edge_sets.entry("boundary".into()).or_default().push(make_edge(u, v));
+            edge_sets.entry("boundary".into()).or_default().push(vec![u, v]);
         }
         let pu = coords[k0];
         let pv = coords[k1];
@@ -514,7 +524,7 @@ pub fn unstructured_mesh_sized(
                     seg_seq,
                     t_mid,
                     (k0, k1),
-                    make_edge(u_dir, v_dir),
+                    vec![u_dir, v_dir],
                 ));
             }
         }
@@ -545,7 +555,149 @@ pub fn unstructured_mesh_sized(
     }
     node_sets.insert("all".into(), (0..coords.len()).collect());
 
-    Ok(Mesh::new(coords, blocks, node_sets, edge_sets))
+    let mut mesh = Mesh::new(coords, blocks, node_sets, edge_sets);
+    let mut arc_edges = put_on_arcs(&mut mesh, &arcs, &kept, seg_tol);
+    if quads {
+        mesh = triangles_to_quads(&mesh, &kept, &mut arc_edges, &mut fixed)?;
+    }
+    if quads || !arc_edges.is_empty() {
+        smooth_mesh(&mut mesh, &fixed);
+    }
+    match etype {
+        ElemType::T6 | ElemType::Q8 => to_quadratic(&mesh, &arc_edges),
+        _ => Ok(mesh),
+    }
+}
+
+/// Points dividing the segment from `a` to `b` into pieces of about the local size.
+fn march(
+    a: [f64; 2],
+    b: [f64; 2],
+    size: &dyn crate::sizing::SizeField,
+    least: f64,
+) -> Vec<[f64; 2]> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len = d[0].hypot(d[1]);
+    let at = |s: f64| [a[0] + s / len * d[0], a[1] + s / len * d[1]];
+    let mut s = 0.0_f64;
+    let mut out = Vec::new();
+    loop {
+        let [x, y] = at(s);
+        let h = size.size_at(x, y).max(least);
+        if len - s <= 1.35 * h {
+            return out;
+        }
+        s += h;
+        out.push(at(s));
+    }
+}
+
+/// Edges of the arrangement on arcs as `(start, end, center)`. Where another line ends on the chord
+/// of an arc, the edges beside that point stay straight.
+type ArcPieces = Vec<([f64; 2], [f64; 2], [f64; 2])>;
+
+fn chains_on_arcs(arr: &PlanarArrangement, centers: &[Option<[f64; 2]>]) -> ArcPieces {
+    let mut out = ArcPieces::new();
+    for (chain, center) in arr.chains.iter().zip(centers) {
+        let (Some(c), Some(&first)) = (*center, chain.first()) else { continue };
+        let radius = |n: usize| (arr.nodes[n][0] - c[0]).hypot(arr.nodes[n][1] - c[1]);
+        let r = radius(first);
+        let on = |n: usize| (radius(n) - r).abs() < 1e-3 * r;
+        let pieces = chain.windows(2).filter(|w| on(w[0]) && on(w[1]));
+        out.extend(pieces.map(|w| (arr.nodes[w[0]], arr.nodes[w[1]], c)));
+    }
+    out
+}
+
+/// Nodes along a polygon with the direction away from it.
+fn outline_nodes(
+    domain: &Domain,
+    polygon: usize,
+    arr: &PlanarArrangement,
+    between: &HashMap<(usize, usize), Vec<[f64; 2]>>,
+) -> crate::radial::Rays {
+    let sides = |p: &PolygonDef| if p.vertices.len() >= 3 { p.vertices.len() } else { 0 };
+    let first: usize = domain.polygons[..polygon].iter().map(sides).sum();
+    let poly = &domain.polygons[polygon];
+    let centers = arc_centers(&poly.vertices, true);
+    let mut points = Vec::new();
+    for (chain, center) in arr.chains[first..first + sides(poly)].iter().zip(centers) {
+        for w in chain.windows(2) {
+            points.push((arr.nodes[w[0]], center));
+            let forward = between.get(&(w[0], w[1])).cloned();
+            let backward = || {
+                let mut points = between.get(&(w[1], w[0])).cloned().unwrap_or_default();
+                points.reverse();
+                points
+            };
+            let start = arr.nodes[w[0]];
+            points.extend(
+                forward
+                    .unwrap_or_else(backward)
+                    .into_iter()
+                    .map(|p| (center.map_or(p, |c| onto_arc(p, c, start)), center)),
+            );
+        }
+    }
+    if polygon_signed_area(&poly.vertices) < 0.0 {
+        points.reverse();
+    }
+    rays(&points)
+}
+
+/// Move the nodes between the ends of arc pieces onto the arc. Returns the mesh edges on arcs.
+fn put_on_arcs(
+    mesh: &mut Mesh,
+    pieces: &ArcPieces,
+    kept: &BTreeSet<(usize, usize)>,
+    tol: f64,
+) -> ArcEdges {
+    let mut edges = ArcEdges::new();
+    let mut targets: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
+    for &(a, b, center) in pieces {
+        let on = |n: usize| point_on_segment(mesh.coords[n], a, b, tol);
+        for &(u, v) in kept.iter().filter(|&&(u, v)| on(u) && on(v)) {
+            edges.insert((u, v), center);
+            for n in [u, v] {
+                let p = mesh.coords[n];
+                let is_end = |e: [f64; 2]| (p[0] - e[0]).hypot(p[1] - e[1]) <= tol;
+                if !is_end(a) && !is_end(b) {
+                    targets.insert(n, onto_arc(p, center, a));
+                }
+            }
+        }
+    }
+    let old = mesh.coords.clone();
+    for (&n, &p) in &targets {
+        mesh.coords[n] = p;
+    }
+    // Drawn with few vertices and meshed finely, an arc may bulge past the nearest nodes.
+    loop {
+        let mut spoiled = BTreeSet::new();
+        for t in mesh.blocks.iter().flat_map(|b| b.conn.chunks(3)) {
+            let moved = || t.iter().copied().filter(|&n| mesh.coords[n] != old[n]);
+            let pts = [t[0], t[1], t[2]].map(|n| mesh.coords[n]);
+            if moved().next().is_some() && corner_quality(&pts) < 0.15 {
+                spoiled.extend(moved());
+            }
+        }
+        if spoiled.is_empty() {
+            break;
+        }
+        for n in spoiled {
+            mesh.coords[n] = old[n];
+            edges.retain(|&(u, v), _| u != n && v != n);
+        }
+    }
+    edges
+}
+
+/// Distance of a point from a segment.
+fn off_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len2 = (d[0] * d[0] + d[1] * d[1]).max(f64::MIN_POSITIVE);
+    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / len2).clamp(0.0, 1.0);
+    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
 }
 
 fn point_on_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2], tol: f64) -> bool {
@@ -645,5 +797,93 @@ mod tests {
         let areas = region_areas(&unstructured_mesh(&dom, 1.0, ElemType::T6).unwrap());
         assert!((areas[&2] - 12.0).abs() < 1e-6);
         assert!((areas[&7] - 12.0).abs() < 1e-6);
+    }
+
+    /// A round tunnel in a block, with a layer boundary crossing the ground above it.
+    fn tunnel(curved: bool, layers: usize) -> Domain {
+        let mut dom = Domain::new();
+        dom.add_polygon(rect(-20.0, -20.0, 20.0, 20.0), 1, false, None, vec![]);
+        dom.add_polygon(circle(0.0, 0.0, 4.0, 24), 0, true, Some("wall".into()), vec![]);
+        dom.add_line(vec![[-20.0, 11.0], [20.0, 11.0]], "layer");
+        dom.curved = curved;
+        dom.rings = vec![(1, layers)];
+        dom
+    }
+
+    fn radius(p: [f64; 2]) -> f64 {
+        p[0].hypot(p[1])
+    }
+
+    #[test]
+    fn quadrilaterals_are_well_shaped_and_keep_lines() {
+        for etype in [ElemType::Q4, ElemType::Q8] {
+            let mesh = unstructured_mesh(&tunnel(false, 0), 1.0, etype).unwrap();
+            mesh.validate().unwrap();
+            assert!(mesh.blocks.iter().all(|b| b.etype == etype));
+            let q = mesh_quality(&mesh);
+            assert!(q.min_angle_deg > 25.0 && q.max_angle_deg < 155.0, "{q:?}");
+            // Most nodes inside the ground join four elements.
+            let mut joins = vec![0; mesh.nn()];
+            for b in &mesh.blocks {
+                for el in b.conn.chunks(b.nen()) {
+                    el[..4].iter().for_each(|&n| joins[n] += 1);
+                }
+            }
+            let corners = joins.iter().filter(|&&j| j > 0).count();
+            let regular = joins.iter().filter(|&&j| j == 4).count();
+            assert!(10 * regular > 6 * corners, "{regular} of {corners}");
+            let length: f64 = mesh.edge_sets["layer"]
+                .iter()
+                .map(|e| {
+                    let (a, b) = (mesh.coords[e[0]], mesh.coords[e[1]]);
+                    assert_eq!((a[1], b[1]), (11.0, 11.0));
+                    b[0] - a[0]
+                })
+                .sum();
+            assert!((length - 40.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn boundary_nodes_lie_on_the_true_arc() {
+        for etype in [ElemType::T3, ElemType::T6, ElemType::Q4, ElemType::Q8] {
+            for h in [2.0, 0.4] {
+                let on_wall = |curved: bool| {
+                    let mesh = unstructured_mesh(&tunnel(curved, 0), h, etype).unwrap();
+                    mesh.validate().unwrap();
+                    let off = |&n: &usize| (radius(mesh.coords[n]) - 4.0).abs();
+                    mesh.node_sets["wall"].iter().map(off).fold(0.0, f64::max)
+                };
+                assert!(on_wall(true) < 1e-9, "{etype:?} {h}: {}", on_wall(true));
+                if etype != ElemType::T3 || h < 1.0 {
+                    assert!(on_wall(false) > 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rings_give_a_radial_mesh() {
+        for etype in [ElemType::T3, ElemType::Q8] {
+            let mesh = unstructured_mesh(&tunnel(true, 3), 2.0, etype).unwrap();
+            mesh.validate().unwrap();
+            let mut rings: BTreeMap<i64, usize> = BTreeMap::new();
+            for (_, b) in mesh.continuum_blocks() {
+                let nodes: BTreeSet<usize> = b.conn.iter().copied().collect();
+                for n in nodes {
+                    let r = radius(mesh.coords[n]);
+                    *rings.entry((1e6 * r).round() as i64).or_default() += 1;
+                }
+            }
+            let full: Vec<f64> =
+                rings.iter().filter(|(_, n)| **n >= 24).map(|(r, _)| 1e-6 * *r as f64).collect();
+            assert!(full.len() >= 4, "{etype:?}: {rings:?}");
+            assert!((full[0] - 4.0).abs() < 1e-6 && full[3] < 11.0);
+        }
+        // Rings stop at the layer boundary instead of crowding it.
+        let mesh = unstructured_mesh(&tunnel(true, 30), 2.0, ElemType::T6).unwrap();
+        mesh.validate().unwrap();
+        let q = mesh_quality(&mesh);
+        assert!(q.min_angle_deg > 24.0, "{q:?}");
     }
 }

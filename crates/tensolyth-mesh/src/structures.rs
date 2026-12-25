@@ -35,6 +35,16 @@ pub fn add_beams(mesh: &Mesh, edge_set: &str, tag: &str) -> Result<Mesh> {
     Ok(out)
 }
 
+/// Add `BAR2` elements along a named edge set, such as those of a geogrid. They stick to the ground
+/// unless there are interfaces between them.
+pub fn add_bars_along(mesh: &Mesh, edge_set: &str, tag: &str) -> Result<Mesh> {
+    let mut out = add_beams(mesh, edge_set, tag)?;
+    if let Some(block) = out.blocks.last_mut() {
+        block.etype = ElemType::Bar2;
+    }
+    Ok(out)
+}
+
 /// Add a single 2-node `BAR2` (end-anchored bolt/anchor) between `head_node` and `anchor_node`.
 pub fn add_bar(mesh: &Mesh, head_node: usize, anchor_node: usize, tag: &str) -> Result<Mesh> {
     if head_node >= mesh.nn() || anchor_node >= mesh.nn() || head_node == anchor_node {

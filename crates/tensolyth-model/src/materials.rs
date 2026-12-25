@@ -11,16 +11,12 @@ pub fn hoek_diederichs_ratio(gsi: f64, d: f64) -> f64 {
 /// Drucker-Prager Mohr-Coulomb matching convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum DpMatch {
+    #[default]
     PlaneStrain,
     Outer,
     Inner,
-}
-
-impl Default for DpMatch {
-    fn default() -> Self {
-        Self::PlaneStrain
-    }
 }
 
 /// Strongly typed constitutive parameter set (eliminates float coercion bugs on JSON round-trip).
@@ -646,6 +642,40 @@ impl MaterialSpec {
         }
     }
 
+    /// The same ground with its stiffness reduced to a share of it.
+    pub fn with_stiffness_share(&self, share: f64) -> Self {
+        let mut copy = self.clone();
+        match &mut copy.params {
+            ConstitutiveParams::Elastic { e, .. }
+            | ConstitutiveParams::MohrCoulomb { e, .. }
+            | ConstitutiveParams::DruckerPrager { e, .. }
+            | ConstitutiveParams::VonMises { e, .. }
+            | ConstitutiveParams::HoekBrown { e, .. } => *e *= share,
+            ConstitutiveParams::TransverselyIsotropic { e, e_n, g_n, .. } => {
+                *e *= share;
+                *e_n *= share;
+                *g_n *= share;
+            }
+            ConstitutiveParams::HardeningSoil { e50, eoed, eur, small_strain, .. } => {
+                *e50 *= share;
+                *eoed *= share;
+                *eur *= share;
+                if let Some(small) = small_strain {
+                    small.g0 *= share;
+                }
+            }
+            ConstitutiveParams::SoftSoil { lam_star, kappa_star, .. } => {
+                *lam_star /= share;
+                *kappa_star /= share;
+            }
+            ConstitutiveParams::ModifiedCamClay { lam, kappa, .. } => {
+                *lam /= share;
+                *kappa /= share;
+            }
+        }
+        copy
+    }
+
     /// True if this material has plastic strength parameters that can be reduced in SRF.
     pub fn is_plastic(&self) -> bool {
         !self.joint_sets.is_empty()
@@ -916,7 +946,7 @@ impl MaterialSpec {
                     || !mi.is_finite()
                     || mi <= 0.0
                     || !(0.0..=1.0).contains(&d)
-                    || !(0.0 <= psi && psi < 90.0)
+                    || !(0.0..90.0).contains(&psi)
                 {
                     return Err(TensoLythError::Model(format!(
                         "material '{}': invalid Hoek-Brown parameters",
@@ -1101,13 +1131,38 @@ pub struct LinerSpec {
     pub shotcrete_ei: f64,
     #[serde(default = "default_100")]
     pub initial_capacity_percent: f64,
-    /// What the section is made of, for checking its strength. The solver does not use it.
+    /// What the section is made of, for checking its strength. The solver uses it only for
+    /// `LinerStrength::Section`.
     #[serde(default)]
     pub section: Option<LinerSection>,
     /// Lets water through, unlike a wall or a sealed lining.
     #[serde(default)]
     pub permeable: bool,
+    /// Forces that the section can take before it yields. `None` stays elastic.
+    #[serde(default)]
+    pub yields_at: Option<LinerStrength>,
+    /// Distance of the middle of the section from the drawn line, to the left of its direction [m].
+    #[serde(default)]
+    pub offset: f64,
+    /// Lining that this one is a layer of. It follows the same line and has its own stages.
+    #[serde(default)]
+    pub layer_of: Option<String>,
 }
+
+/// Fully plastic strength of a liner per metre out of plane.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinerStrength {
+    /// From the concrete and steel of `LinerSpec::section`, or of a plain section without it.
+    Section,
+    /// Compression and tension without moment [kN/m], and the moment without axial force [kNm/m].
+    /// The moment falls linearly towards both.
+    Given { compression: f64, tension: f64, moment: f64 },
+}
+
+/// Moment and axial force that a section carries at most: `a_n * n + a_m * m <= limit` for each
+/// `[a_n, a_m, limit]`, with tension and the moment that pulls on the left side positive.
+pub type YieldSides = Vec<[f64; 3]>;
 
 /// Concrete and steel of a liner, each optional. They share the forces by stiffness.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1192,6 +1247,46 @@ impl LinerSection {
         [ea, concrete[1] + steel[1] + apart]
     }
 
+    /// Corners `[n, m]`, counterclockwise, of the forces per metre that the section carries when all
+    /// of it yields, in tension on one side of a line and in compression on the other. The steel
+    /// counts as two flanges with its area and plastic moment.
+    fn plastic_corners(&self, cured: f64) -> Vec<[f64; 2]> {
+        const STRIPS: usize = 24;
+        // Position to the left, tension, and compression that a part of the section carries.
+        let mut parts: Vec<[f64; 3]> = Vec::new();
+        if let Some(c) = &self.concrete {
+            let strip = c.thickness / STRIPS as f64;
+            for i in 0..STRIPS {
+                let y = -0.5 * c.thickness + (i as f64 + 0.5) * strip;
+                parts.push([y, c.tensile * cured * strip, c.compressive * cured * cured * strip]);
+            }
+        }
+        if let Some(s) = &self.steel {
+            // Flanges as far apart as they are in a section of the same inertia.
+            let arm = (s.inertia / s.area).sqrt().min(0.5 * s.height);
+            let force = 0.5 * s.area * s.yield_strength / s.spacing;
+            parts.extend([-arm, arm].map(|y| [s.offset + y, force, force]));
+        }
+        parts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        // Axial forces act in the elastic centre, where the liner has its axis.
+        let steel = self.steel.as_ref().map_or([0.0; 2], |s| [s.e * s.area / s.spacing, s.offset]);
+        let concrete = self.concrete.as_ref().map_or(0.0, |c| c.e * c.thickness);
+        let axis = steel[0] * steel[1] / (steel[0] + concrete).max(1e-30);
+        let forces = |stretched: &dyn Fn(usize) -> bool| {
+            parts.iter().enumerate().fold([0.0; 2], |[n, m], (i, [y, tension, compression])| {
+                let f = if stretched(i) { *tension } else { -compression };
+                [n + f, m + f * (y - axis)]
+            })
+        };
+        let count = parts.len();
+        // From all in tension over the left side in tension to all in compression, and back.
+        let there = (0..count).map(|k| forces(&|i| i >= k));
+        let back = (0..count).map(|k| forces(&|i| i < k));
+        let mut corners: Vec<[f64; 2]> = there.collect();
+        corners.extend(back);
+        corners
+    }
+
     pub fn validate(&self) -> Result<()> {
         let positive = |v: &[f64]| v.iter().all(|v| v.is_finite() && *v > 0.0);
         let concrete = self.concrete.as_ref().is_none_or(|c| {
@@ -1254,7 +1349,59 @@ impl LinerSpec {
                 self.name
             )));
         }
+        if let Some(LinerStrength::Given { compression, tension, moment }) = self.yields_at {
+            if ![compression, tension, moment].iter().all(|v| v.is_finite() && *v > 0.0) {
+                return Err(TensoLythError::Model(format!(
+                    "liner '{}': the strengths must be positive",
+                    self.name
+                )));
+            }
+        }
+        if !self.offset.is_finite() || self.layer_of.as_ref() == Some(&self.name) {
+            return Err(TensoLythError::Model(format!(
+                "liner '{}': invalid offset or layer",
+                self.name
+            )));
+        }
         self.section.as_ref().map_or(Ok(()), LinerSection::validate)
+    }
+
+    /// Sides of the region of axial forces and moments that the section can take. `cured` is the
+    /// share of the final stiffness that shotcrete has reached; its strengths follow from the usual
+    /// relations E ~ sqrt(fc) and ft ~ sqrt(fc). Empty if the liner stays elastic.
+    pub fn yield_sides(&self, cured: f64) -> YieldSides {
+        let corners: Vec<[f64; 2]> = match self.yields_at {
+            None => return Vec::new(),
+            Some(LinerStrength::Given { compression, tension, moment }) => {
+                let k = cured * cured;
+                vec![
+                    [tension * k, 0.0],
+                    [0.0, moment * k],
+                    [-compression * k, 0.0],
+                    [0.0, -moment * k],
+                ]
+            }
+            Some(LinerStrength::Section) => {
+                let plain;
+                let section = match &self.section {
+                    Some(section) => section,
+                    None => {
+                        plain = LinerSection::plain(self);
+                        &plain
+                    }
+                };
+                section.plastic_corners(cured)
+            }
+        };
+        let next = corners.iter().cycle().skip(1);
+        let sides = corners.iter().zip(next).filter_map(|(a, b)| {
+            let (dn, dm) = (b[0] - a[0], b[1] - a[1]);
+            let length = dn.hypot(dm);
+            // Corners go around counterclockwise in the plane of axial force and moment.
+            let (a_n, a_m) = (dm / length, -dn / length);
+            (length > 1e-9).then_some([a_n, a_m, a_n * a[0] + a_m * a[1]])
+        });
+        sides.collect()
     }
 
     /// Let the whole section stiffen like shotcrete, or none of it.
@@ -1287,7 +1434,7 @@ impl LinerSpec {
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
             section: self.section.clone(),
-            permeable: self.permeable,
+            ..self.clone()
         })
     }
 }
@@ -1295,18 +1442,14 @@ impl LinerSpec {
 /// Contact law type for interface elements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum InterfaceLaw {
+    #[default]
     Goodman,
     UnilateralNormal,
     /// Rough rock joint (Barton and Bandis): `phi` is the residual friction, and `jrc` and `jcs`
     /// add to it at low normal stress.
     BartonBandis,
-}
-
-impl Default for InterfaceLaw {
-    fn default() -> Self {
-        Self::Goodman
-    }
 }
 
 /// Zero-thickness Goodman or unilateral normal contact interface specification.
@@ -1560,15 +1703,31 @@ pub struct BondSlipSpec {
     pub name: String,
     pub stiffness: f64,
     pub strength: f64,
+    /// Friction angle between the bolt or grout and the rock [deg], which adds to the strength with
+    /// the pressure of the ground on `perimeter`: friction bolts and cable bolts.
+    #[serde(default)]
+    pub friction: f64,
+    /// [m]
+    #[serde(default)]
+    pub perimeter: f64,
 }
 
 impl BondSlipSpec {
+    /// Strength per length under the pressure `confinement` of the ground [kN/m].
+    pub fn strength_under(&self, confinement: f64) -> f64 {
+        self.strength + self.friction.to_radians().tan() * self.perimeter * confinement.max(0.0)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty()
             || !self.stiffness.is_finite()
             || self.stiffness <= 0.0
             || !self.strength.is_finite()
-            || self.strength <= 0.0
+            || self.strength < 0.0
+            || !(0.0..90.0).contains(&self.friction)
+            || !self.perimeter.is_finite()
+            || self.perimeter < 0.0
+            || self.strength + self.friction * self.perimeter <= 0.0
         {
             return Err(TensoLythError::Model(format!(
                 "bond-slip '{}': invalid name, stiffness, or strength",
@@ -1591,6 +1750,9 @@ pub struct BoltSpec {
     pub spacing_out_of_plane: f64,
     #[serde(default)]
     pub bond: Option<BondSlipSpec>,
+    /// Goes slack instead of taking compression, like cables, geotextiles, and geogrids.
+    #[serde(default)]
+    pub tension_only: bool,
 }
 
 impl BoltSpec {

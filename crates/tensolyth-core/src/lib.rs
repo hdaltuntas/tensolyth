@@ -93,9 +93,10 @@ pub enum Analysis {
 }
 
 /// Drainage formulation for geotechnical materials.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Drainage {
     #[serde(rename = "drained")]
+    #[default]
     Drained,
     #[serde(rename = "A")]
     UndrainedA,
@@ -105,26 +106,16 @@ pub enum Drainage {
     UndrainedC,
 }
 
-impl Default for Drainage {
-    fn default() -> Self {
-        Self::Drained
-    }
-}
-
 /// Gauss point plastic state flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
+#[derive(Default)]
 pub enum PlasticFlag {
+    #[default]
     Elastic = 0,
     Shear = 1,
     Tension = 2,
     Apex = 3,
-}
-
-impl Default for PlasticFlag {
-    fn default() -> Self {
-        Self::Elastic
-    }
 }
 
 /// Unified error type for TensoLyth.
@@ -160,3 +151,51 @@ pub type Strain4 = [f64; 4];
 
 /// 4x4 constitutive tangent matrix (row-major).
 pub type Tangent4 = [[f64; 4]; 4];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [ElemType; 10] = [
+        ElemType::T3,
+        ElemType::T6,
+        ElemType::Q4,
+        ElemType::Q8,
+        ElemType::Beam2,
+        ElemType::Bar2,
+        ElemType::Iface4,
+        ElemType::Iface6,
+        ElemType::Bond4,
+        ElemType::Tendon3,
+    ];
+
+    #[test]
+    fn element_kinds_agree_with_their_node_counts() {
+        for e in ALL {
+            assert!(!(e.is_continuum() && e.is_interface()));
+            assert_eq!(e.is_quadratic(), e.is_continuum() && e.nodes_per_edge() == 3, "{e:?}");
+            let corners = if e.is_quadratic() { e.nen() / 2 } else { e.nen() };
+            assert!(!e.is_continuum() || matches!(corners, 3 | 4), "{e:?}");
+        }
+        assert_eq!(ALL.iter().filter(|e| e.is_interface()).count(), 2);
+    }
+
+    /// Names in project files must not change.
+    #[test]
+    fn names_in_files_are_stable() {
+        let text = |v: serde_json::Result<String>| v.unwrap();
+        assert_eq!(text(serde_json::to_string(&ALL[..2])), r#"["T3","T6"]"#);
+        assert_eq!(text(serde_json::to_string(&Analysis::PlaneStrain)), r#""plane_strain""#);
+        let drainage =
+            [Drainage::Drained, Drainage::UndrainedA, Drainage::UndrainedB, Drainage::UndrainedC];
+        assert_eq!(text(serde_json::to_string(&drainage)), r#"["drained","A","B","C"]"#);
+        let back: [Drainage; 4] = serde_json::from_str(r#"["drained","A","B","C"]"#).unwrap();
+        assert_eq!(back, drainage);
+    }
+
+    #[test]
+    fn errors_name_their_source() {
+        assert_eq!(TensoLythError::Mesh("flat".into()).to_string(), "mesh error: flat");
+        assert_eq!(TensoLythError::Cancelled.to_string(), "solver cancelled");
+    }
+}

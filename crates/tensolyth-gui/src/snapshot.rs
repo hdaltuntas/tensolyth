@@ -85,7 +85,7 @@ pub fn render(size: Vec2, scale: f32, draw: impl FnMut(&egui::Context)) -> Pictu
         let Some(texture) = textures.get(&mesh.texture_id) else { continue };
         let clip =
             [part.clip_rect.min, part.clip_rect.max].map(|p| (p.to_vec2() * scale).to_pos2());
-        for t in mesh.indices.chunks_exact(3) {
+        for t in mesh.indices.as_chunks::<3>().0 {
             let corners = [0, 1, 2].map(|k| {
                 let v = mesh.vertices[t[k] as usize];
                 Vertex { pos: (v.pos.to_vec2() * scale).to_pos2(), ..v }

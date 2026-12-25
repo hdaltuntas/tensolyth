@@ -1,5 +1,9 @@
 //! Full Material Library, RS2-style Stage Manager, Boundary/Load, and Structure Editors.
 
+use crate::conditions::{
+    add_layer, remove_layer, show_bolt_details, show_directions, show_edge_load,
+    show_initial_details, show_liner_details, show_stage_conditions, Picks,
+};
 use crate::law_editor::{show_advanced_law, show_interface_law, show_weakening};
 use crate::stage_bar::add_stage;
 use std::collections::BTreeSet;
@@ -52,6 +56,8 @@ pub struct EditorWindows {
     pub new_iface_tv: f64,
 
     pub initial_level: f64,
+    pub picks: Picks,
+    pub initial_pore_material: String,
 }
 
 impl Default for EditorWindows {
@@ -91,6 +97,8 @@ impl Default for EditorWindows {
             new_iface_r: 0.67,
             new_iface_tv: 0.1,
             initial_level: 0.0,
+            picks: Picks::default(),
+            initial_pore_material: String::new(),
         }
     }
 }
@@ -692,6 +700,8 @@ pub fn show_stage_manager(
                 }
             });
             modified |= show_initial_stress(ui, &mut ed.initial_level, model, *selected_stage);
+            let picked = &mut ed.initial_pore_material;
+            modified |= show_initial_details(ui, &mut model.initial, &mat_names, picked);
             ui.separator();
 
             // Stage timeline strip.
@@ -709,6 +719,7 @@ pub fn show_stage_manager(
             ui.separator();
 
             if *selected_stage < model.stages.len() {
+                modified |= show_stage_conditions(ui, model, *selected_stage, &mut ed.picks);
                 modified |= show_curing(ui, &mut model.stages, *selected_stage, &model.liners);
             }
             if let Some(st) = model.stages.get_mut(*selected_stage) {
@@ -751,9 +762,8 @@ pub fn show_stage_manager(
 
                 // Active continuum regions (excavation toggles).
                 ui.label("Active Regions (uncheck to excavate):");
-                let active_set = st
-                    .active_regions
-                    .get_or_insert_with(|| all_regions.iter().copied().collect::<BTreeSet<_>>());
+                let all: BTreeSet<i32> = all_regions.iter().copied().collect();
+                let mut active_set = st.active_regions.clone().unwrap_or_else(|| all.clone());
                 ui.horizontal_wrapped(|ui| {
                     for &r in &all_regions {
                         let mut on = active_set.contains(&r);
@@ -763,6 +773,7 @@ pub fn show_stage_manager(
                             } else {
                                 active_set.remove(&r);
                             }
+                            st.active_regions = (active_set != all).then(|| active_set.clone());
                             modified = true;
                         }
                     }
@@ -976,6 +987,7 @@ pub fn show_stage_manager(
                             edge_set: ed.new_load_edge.clone(),
                             qn: ed.new_load_qn,
                             qt: ed.new_load_qt,
+                            ..EdgeLoad::default()
                         }));
                         modified = true;
                     }
@@ -991,6 +1003,8 @@ pub fn show_stage_manager(
                                 ui.label(&el.edge_set);
                                 value(ui, &mut el.qn, "qn: ");
                                 value(ui, &mut el.qt, "qt: ");
+                                let id = egui::Id::new(("load_profile", *selected_stage, li));
+                                modified |= show_edge_load(ui, id, el);
                             }
                             StageLoad::Point(pl) => {
                                 ui.label(match pl.at {
@@ -1223,9 +1237,10 @@ pub fn show_boundary_editor(
         });
         ui.separator();
         let mut rem = None;
-        for (i, fx) in model.fixities.iter().enumerate() {
+        for (i, fx) in model.fixities.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("{}: ux={}, uy={}, rz={}", fx.node_set, fx.ux, fx.uy, fx.rz));
+                ui.label(format!("{}:", fx.node_set));
+                modified |= show_directions(ui, fx);
                 if ui.small_button("x").clicked() {
                     rem = Some(i);
                 }
@@ -1265,6 +1280,7 @@ pub fn show_structure_editor(
             }
             ui.separator();
             ui.strong(format!("Liners ({})", model.liners.len()));
+            let mut layer = None;
             for (tag, l) in &mut model.liners {
                 // The shotcrete keeps its share of the section.
                 let share = [l.shotcrete_ea / (l.e * l.a), l.shotcrete_ei / (l.e * l.i)];
@@ -1296,7 +1312,23 @@ pub fn show_structure_editor(
                             .range(1.0..=100.0);
                         modified |= ui.add(drag).changed();
                     }
+                    let hint = "Another lining along the same line, with stages of its own";
+                    if ui.small_button("+ Layer").on_hover_text(hint).clicked() {
+                        layer = Some((tag.clone(), true));
+                    }
+                    if l.layer_of.is_some() && ui.small_button("Remove layer").clicked() {
+                        layer = Some((tag.clone(), false));
+                    }
                 });
+                modified |= show_liner_details(ui, l);
+            }
+            if let Some((tag, add)) = layer {
+                if add {
+                    add_layer(model, &tag);
+                } else {
+                    remove_layer(model, &tag);
+                }
+                modified = true;
             }
             if ui.button("+ Default Liner").clicked() {
                 let n = format!("liner_{}", model.liners.len() + 1);
@@ -1315,6 +1347,9 @@ pub fn show_structure_editor(
                         initial_capacity_percent: 100.0,
                         section: None,
                         permeable: false,
+                        yields_at: None,
+                        offset: 0.0,
+                        layer_of: None,
                     },
                 );
                 modified = true;
@@ -1336,6 +1371,7 @@ pub fn show_structure_editor(
                         )
                         .changed();
                 });
+                modified |= show_bolt_details(ui, b);
                 if let Some(ref mut bond) = b.bond {
                     ui.horizontal(|ui| {
                         ui.weak("  grout bond:");
@@ -1359,6 +1395,7 @@ pub fn show_structure_editor(
                         pretension: 0.0,
                         spacing_out_of_plane: 1.5,
                         bond: None,
+                        tension_only: false,
                     },
                 );
                 modified = true;

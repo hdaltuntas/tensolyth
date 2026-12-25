@@ -9,7 +9,7 @@
 use crate::assembly::DofMap;
 use crate::elements::edge_shape_1d;
 use crate::linsolve::SparseBuilder;
-use tensolyth_core::{Analysis, ElemType, PlasticFlag, Result, TensoLythError};
+use tensolyth_core::{Analysis, ElemType, PlasticFlag, Result, Stress4, TensoLythError};
 use tensolyth_model::{BoltSpec, ElementBlock, InterfaceLaw, InterfaceSpec, LinerSpec, Mesh};
 
 /// Shear strength gained per unit of compression just after an interface closes. Where friction and
@@ -58,12 +58,13 @@ pub fn beam2_stiffness_and_forces(
         [0.0, k_6, k_2, 0.0, -k_6, k_4],
     ];
 
-    // Transformation T (local = T * global):
+    // Transformation T (local = T * global). Turning a node moves an axis on its left backwards.
+    let e = spec.offset;
     let t = [
-        [c, s, 0.0, 0.0, 0.0, 0.0],
+        [c, s, -e, 0.0, 0.0, 0.0],
         [-s, c, 0.0, 0.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, c, s, 0.0],
+        [0.0, 0.0, 0.0, c, s, -e],
         [0.0, 0.0, 0.0, -s, c, 0.0],
         [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
     ];
@@ -155,6 +156,12 @@ pub fn add_liner_body_forces(
                 f_ext[d[0]] += fx;
                 f_ext[d[1]] += fy;
             }
+            // Weight beside the line also turns it.
+            let turn = dm.rz_dof[nid];
+            if turn != usize::MAX {
+                let (c, s) = ((p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l);
+                f_ext[turn] -= spec.offset * (s * fy + c * fx);
+            }
         }
     }
 }
@@ -205,7 +212,7 @@ pub fn assemble_beams(
                 let [n, v, m] = locked[end];
                 fg[3 * end] += sign * (c * n - s * v);
                 fg[3 * end + 1] += sign * (s * n + c * v);
-                fg[3 * end + 2] += sign * m;
+                fg[3 * end + 2] += sign * (m - spec.offset * n);
                 for (f, f0) in ef[end].iter_mut().zip([n, v, m]) {
                     *f += f0;
                 }
@@ -233,6 +240,186 @@ pub fn assemble_beams(
     Ok(forces)
 }
 
+/// Forces and moments in the elements of a liner that yields, and how far its ends have turned
+/// plastically [rad].
+#[derive(Debug, Clone, Default)]
+pub struct HingedBeams {
+    pub forces: Vec<BeamEndForces>,
+    pub hinges: Vec<[f64; 2]>,
+}
+
+/// Bring the forces `trial` back to the sides `a . s <= limit` along the shortest way in the energy
+/// of the stiffness `k`. Returns the forces, the plastic deformation, and the remaining stiffness.
+#[allow(clippy::type_complexity)]
+fn return_to_sides(
+    k: [[f64; 3]; 3],
+    trial: [f64; 3],
+    sides: &[([f64; 3], f64)],
+) -> Option<([f64; 3], [f64; 3], [[f64; 3]; 3])> {
+    let dot = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let through = |a: &[f64; 3]| k.map(|row| dot(&row, a));
+    let scale = sides.iter().map(|s| s.1.abs()).fold(1e-9, f64::max);
+    let mut active: Vec<usize> = Vec::new();
+    for _ in 0..200 {
+        // Multipliers of the active sides: `(A k A^T) m = A trial - limit`.
+        let n = active.len();
+        let mut m = vec![vec![0.0; 2 * n + 1]; n];
+        for (i, &si) in active.iter().enumerate() {
+            let ka = through(&sides[si].0);
+            for (j, &sj) in active.iter().enumerate() {
+                m[i][j] = dot(&sides[sj].0, &ka);
+            }
+            m[i][n + i] = 1.0;
+            m[i][2 * n] = dot(&sides[si].0, &trial) - sides[si].1;
+        }
+        let largest = m.iter().enumerate().map(|(i, r)| r[i]).fold(0.0, f64::max);
+        let mut dependent = false;
+        for i in 0..n {
+            let pivot =
+                (i..n).max_by(|&a, &b| m[a][i].abs().total_cmp(&m[b][i].abs())).unwrap_or(i);
+            m.swap(i, pivot);
+            if m[i][i].abs() < 1e-10 * largest {
+                dependent = true;
+                break;
+            }
+            for r in (0..n).filter(|&r| r != i) {
+                let f = m[r][i] / m[i][i];
+                for c in 0..=2 * n {
+                    m[r][c] -= f * m[i][c];
+                }
+            }
+        }
+        if dependent {
+            active.remove(0);
+            continue;
+        }
+        let of = |i: usize, c: usize| m[i][c] / m[i][i];
+        let pulls = (0..n).filter(|&i| of(i, 2 * n) < -1e-12 * scale / largest.max(1e-300));
+        if let Some(i) = pulls.min_by(|&a, &b| of(a, 2 * n).total_cmp(&of(b, 2 * n))) {
+            active.remove(i);
+            continue;
+        }
+        let mut plastic = [0.0; 3];
+        for (i, &si) in active.iter().enumerate() {
+            (0..3).for_each(|c| plastic[c] += of(i, 2 * n) * sides[si].0[c]);
+        }
+        let back = through(&plastic);
+        let s: [f64; 3] = std::array::from_fn(|c| trial[c] - back[c]);
+        let beyond = |i: usize| dot(&sides[i].0, &s) - sides[i].1;
+        let outside =
+            (0..sides.len()).filter(|i| !active.contains(i) && beyond(*i) > 1e-10 * scale);
+        if let Some(worst) = outside.max_by(|&a, &b| beyond(a).total_cmp(&beyond(b))) {
+            active.push(worst);
+            continue;
+        }
+        let mut left = k;
+        for (i, &si) in active.iter().enumerate() {
+            let ka = through(&sides[si].0);
+            for (j, &sj) in active.iter().enumerate() {
+                let kb = through(&sides[sj].0);
+                for r in 0..3 {
+                    for c in 0..3 {
+                        left[r][c] -= ka[r] * of(i, n + j) * kb[c];
+                    }
+                }
+            }
+        }
+        return Some((s, plastic, left));
+    }
+    None
+}
+
+/// Assemble a `BEAM2` block whose ends yield under axial force and moment within `sides`, from the
+/// forces and hinges `before` and the displacements `du` since then.
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_hinged_beams(
+    mesh: &Mesh,
+    block: &ElementBlock,
+    spec: &LinerSpec,
+    sides: &[[f64; 3]],
+    analysis: Analysis,
+    dm: &DofMap,
+    du: &[f64],
+    before: Option<&HingedBeams>,
+    mut kb: Option<&mut SparseBuilder>,
+    f_int: &mut [f64],
+) -> Result<HingedBeams> {
+    // The moment at the start turns the element the way that its left side is pulled, the one at
+    // the end the other way.
+    let ends: Vec<([f64; 3], f64)> = sides
+        .iter()
+        .flat_map(|&[n, m, limit]| [([n, m, 0.0], limit), ([n, 0.0, -m], limit)])
+        .collect();
+    let mut out = HingedBeams::default();
+    for e in 0..block.ne() {
+        let el = block.elem(e);
+        let (p0, p1) = (mesh.coords[el[0]], mesh.coords[el[1]]);
+        let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+        let elastic = beam2_stiffness_and_forces(p0, p1, spec, &[0.0; 6])?.0;
+        let (c, s) = ((p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l);
+        let o = spec.offset;
+        // Stretch, and turns of both ends against the chord, from the nodal displacements.
+        let b: [[f64; 6]; 3] = [
+            [-c, -s, o, c, s, -o],
+            [-s / l, c / l, 1.0, s / l, -c / l, 0.0],
+            [-s / l, c / l, 0.0, s / l, -c / l, 1.0],
+        ];
+        // Loads that deform the element by one unit of each: the chord stays where it is.
+        let unit: [[f64; 6]; 3] = [
+            [0.0, 0.0, 0.0, c, s, 0.0],
+            [0.0, 0.0, 1.0, -o * c, -o * s, 0.0],
+            [0.0, 0.0, 0.0, o * c, o * s, 1.0],
+        ];
+        let k: [[f64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let f: [f64; 6] =
+                    std::array::from_fn(|r| (0..6).map(|q| elastic[r][q] * unit[j][q]).sum());
+                (0..6).map(|r| unit[i][r] * f[r]).sum()
+            })
+        });
+        let dofs = [
+            dm.u_dof[el[0]][0],
+            dm.u_dof[el[0]][1],
+            dm.rz_dof[el[0]],
+            dm.u_dof[el[1]][0],
+            dm.u_dof[el[1]][1],
+            dm.rz_dof[el[1]],
+        ];
+        let [start, end] = before.map_or([[0.0; 3]; 2], |b| b.forces[e]);
+        let mut trial = [end[0], -start[2], end[2]];
+        for i in 0..3 {
+            let bend = |r: usize| (0..6).map(|q| b[r][q] * du[dofs[q]]).sum::<f64>();
+            trial[i] += (0..3).map(|r| k[i][r] * bend(r)).sum::<f64>();
+        }
+        let Some((forces, plastic, left)) = return_to_sides(k, trial, &ends) else {
+            return Err(TensoLythError::MaterialIntegration(format!(
+                "the liner '{}' finds no forces within its strength",
+                spec.name
+            )));
+        };
+        let r_fac = seg_radius_factor(analysis, p0, p1);
+        for (r, &d) in dofs.iter().enumerate() {
+            f_int[d] += r_fac * (0..3).map(|i| b[i][r] * forces[i]).sum::<f64>();
+            if let Some(kb) = kb.as_deref_mut() {
+                for (q, &d2) in dofs.iter().enumerate() {
+                    let v: f64 = (0..3)
+                        .flat_map(|i| (0..3).map(move |j| (i, j)))
+                        .map(|(i, j)| b[i][r] * left[i][j] * b[j][q])
+                        .sum();
+                    // Ends that turn freely on both sides still need some stiffness.
+                    let least = if r == q && r % 3 == 2 { 1e-9 * elastic[r][r] } else { 0.0 };
+                    kb.add(d, d2, r_fac * (v + least));
+                }
+            }
+        }
+        let shear = -(forces[1] + forces[2]) / l;
+        out.forces.push([[forces[0], shear, -forces[1]], [forces[0], shear, forces[2]]]);
+        let turned = before.map_or([0.0; 2], |b| b.hinges[e]);
+        out.hinges.push([turned[0] + plastic[1].abs(), turned[1] + plastic[2].abs()]);
+    }
+    Ok(out)
+}
+
 /// Assemble active `BAR2` block using incremental displacement `du = u_curr - u_sub_base`
 /// from committed axial force `prev_n` (preserving irreversible plastic elongation on unloading).
 #[allow(clippy::too_many_arguments)]
@@ -257,6 +444,10 @@ pub fn assemble_bars(
         let el = block.elem(e);
         let n0 = el[0];
         let n1 = el[1];
+        if !dm.grounded[n0] || !dm.grounded[n1] {
+            axial.push(0.0);
+            continue;
+        }
         let p0 = mesh.coords[n0];
         let p1 = mesh.coords[n1];
         let dx = p1[0] - p0[0];
@@ -272,14 +463,17 @@ pub fn assemble_bars(
         let ddl = (du[dofs[2]] - du[dofs[0]]) * c + (du[dofs[3]] - du[dofs[1]]) * s;
         let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
         let n_trial = n_old + (ea_2d / l) * ddl;
-        let (n_force, k_ax) = if n_trial > ty_2d {
+        let (n_kept, k_ax) = if n_trial > ty_2d {
             (ty_2d, 0.0)
+        } else if spec.tension_only {
+            (n_trial, if n_trial > 0.0 { ea_2d / l } else { 0.0 })
         } else if n_trial < -ty_2d {
             (-ty_2d, 0.0)
         } else {
             (n_trial, ea_2d / l)
         };
-        axial.push(n_force);
+        axial.push(n_kept);
+        let n_force = if spec.tension_only { n_kept.max(0.0) } else { n_kept };
         let bvec = [-c, -s, c, s];
         for i in 0..4 {
             f_int[dofs[i]] += bvec[i] * n_force * r_fac;
@@ -298,6 +492,10 @@ pub fn assemble_bars(
 }
 
 /// Assemble embedded bonded bar (`BOND4`) with incremental axial & bond-slip plastic history.
+/// `ground` holds the effective stresses of the ground at the nodes for bolts held by friction, and
+/// may be empty for others. The result is the axial forces, the bond forces, and their limits.
+///
+/// The axial force of a slack cable is kept as a negative number, which tells how slack it is.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_bonded_bars(
     mesh: &Mesh,
@@ -308,21 +506,18 @@ pub fn assemble_bonded_bars(
     du: &[f64],
     prev_n: &[f64],
     prev_q_bond: &[[f64; 2]],
+    ground: &[Stress4],
     k_builder: Option<&mut SparseBuilder>,
     f_int: &mut [f64],
-) -> Result<(Vec<f64>, Vec<[f64; 2]>)> {
+) -> Result<(Vec<f64>, Vec<[f64; 2]>, Vec<[f64; 2]>)> {
+    let mut limits = Vec::with_capacity(block.ne());
     let mut axial = Vec::with_capacity(block.ne());
     let mut bond_out = Vec::with_capacity(block.ne());
     let mut kb = k_builder;
     let ea_2d = spec.ea / spec.spacing_out_of_plane;
     let ty_2d = spec.t_yield / spec.spacing_out_of_plane;
     let pre_2d = spec.pretension / spec.spacing_out_of_plane;
-    let (k_bond, tau_max) = match &spec.bond {
-        Some(b) => {
-            (b.stiffness / spec.spacing_out_of_plane, b.strength / spec.spacing_out_of_plane)
-        }
-        None => (1e6 / spec.spacing_out_of_plane, 1e12),
-    };
+    let k_bond = spec.bond.as_ref().map_or(1e6, |b| b.stiffness) / spec.spacing_out_of_plane;
 
     for e in 0..block.ne() {
         let el = block.elem(e);
@@ -332,9 +527,10 @@ pub fn assemble_bonded_bars(
         let dx = p1[0] - p0[0];
         let dy = p1[1] - p0[1];
         let l = dx.hypot(dy);
-        if l <= 1e-12 {
+        if l <= 1e-12 || !dm.grounded[h0] || !dm.grounded[h1] {
             axial.push(0.0);
             bond_out.push([0.0, 0.0]);
+            limits.push([0.0, 0.0]);
             continue;
         }
         let c = dx / l;
@@ -354,12 +550,15 @@ pub fn assemble_bonded_bars(
         let ddl = dub1 - dub0;
         let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
         let n_trial = n_old + (ea_2d / l) * ddl;
-        let (n_force, k_ax) = if n_trial.abs() > ty_2d {
+        let (n_kept, k_ax) = if spec.tension_only && n_trial < 0.0 {
+            (n_trial, 1e-9 * (ea_2d / l))
+        } else if n_trial.abs() > ty_2d {
             (ty_2d.copysign(n_trial), 1e-9 * (ea_2d / l))
         } else {
             (n_trial, ea_2d / l)
         };
-        axial.push(n_force);
+        axial.push(n_kept);
+        let n_force = if spec.tension_only { n_kept.max(0.0) } else { n_kept };
 
         let b_bar = [-c, -s, c, s, -1.0, 1.0];
         for i in 0..6 {
@@ -374,6 +573,18 @@ pub fn assemble_bonded_bars(
         }
 
         // Lumped 2-point Newton-Cotes bond-slip springs at s0 and s1 (weight L/2 each).
+        let limit = |node: usize| match &spec.bond {
+            Some(b) => {
+                // Mean pressure around the bar, from across it in the plane and out of the plane.
+                let around = ground.get(node).map_or(0.0, |t| {
+                    -0.5 * (t[0] * s * s + t[1] * c * c - 2.0 * t[3] * s * c + t[2])
+                });
+                b.strength_under(around) / spec.spacing_out_of_plane
+            }
+            None => 1e12,
+        };
+        let most = [limit(h0), limit(h1)];
+        limits.push(most);
         let q_old = prev_q_bond.get(e).copied().unwrap_or([0.0, 0.0]);
         let mut q_new = [0.0; 2];
         for (end_i, (slip_idx, w)) in [(4usize, 0.5 * l), (5usize, 0.5 * l)].into_iter().enumerate()
@@ -382,8 +593,8 @@ pub fn assemble_bonded_bars(
             let q_tr = q_old[end_i] + k_bond * dslip;
             // Small tangent regularization (`1e-9 * k_bond`) ONLY in tangent matrix `kb` prevents
             // passive pullout rigid-body zero pivots without altering internal force `q_bond`!
-            let (q_bond, dq_ds) = if q_tr.abs() > tau_max {
-                (tau_max.copysign(q_tr), 1e-9 * k_bond)
+            let (q_bond, dq_ds) = if q_tr.abs() > most[end_i] {
+                (most[end_i].copysign(q_tr), 1e-9 * k_bond)
             } else {
                 (q_tr, k_bond)
             };
@@ -395,7 +606,7 @@ pub fn assemble_bonded_bars(
         }
         bond_out.push(q_new);
     }
-    Ok((axial, bond_out))
+    Ok((axial, bond_out, limits))
 }
 
 /// Assemble unbonded tieback tendon (`TENDON3`) with incremental elasto-plastic history.
@@ -420,6 +631,10 @@ pub fn assemble_unbonded_tendons(
     for e in 0..block.ne() {
         let el = block.elem(e);
         let (h_node, t_host, t_slip) = (el[0], el[1], el[2]);
+        if !dm.grounded[h_node] || !dm.grounded[t_host] {
+            axial.push(0.0);
+            continue;
+        }
         let p0 = mesh.coords[h_node];
         let p1 = mesh.coords[t_host];
         let dx = p1[0] - p0[0];
@@ -441,14 +656,17 @@ pub fn assemble_unbonded_tendons(
         let ddl = (du[dofs[2]] - du[dofs[0]]) * c + (du[dofs[3]] - du[dofs[1]]) * s + du[dofs[4]];
         let n_old = prev_n.get(e).copied().unwrap_or(pre_2d);
         let n_trial = n_old + (ea_2d / l) * ddl;
-        let (n_force, k_ax) = if n_trial > ty_2d {
+        let (n_kept, k_ax) = if n_trial > ty_2d {
             (ty_2d, 0.0)
+        } else if spec.tension_only {
+            (n_trial, if n_trial > 0.0 { ea_2d / l } else { 0.0 })
         } else if n_trial < -ty_2d {
             (-ty_2d, 0.0)
         } else {
             (n_trial, ea_2d / l)
         };
-        axial.push(n_force);
+        axial.push(n_kept);
+        let n_force = if spec.tension_only { n_kept.max(0.0) } else { n_kept };
         let bvec = [-c, -s, c, s, 1.0];
         for i in 0..5 {
             f_int[dofs[i]] += bvec[i] * n_force * r_fac;

@@ -13,7 +13,7 @@
 | L4 | `tensolyth-post` | Zienkiewicz-Zhu SPR stress recovery (`Default` & `High` quadrature), principal stresses, query line profiles, contact & equilibrium audits |
 | L5a | `tensolyth-cad` | Parametric 2D CAD modeler, automatic boundary edge classification, NATM tunnel & composite lining designers, remesh model transfer, DXF import/export |
 | L5b | `tensolyth-io` | `.tlproj` ZIP project bundle (`Drawing` + `Model` + `SolveResult` + `SrfResult`), JSON, ParaView VTU, CSV, HTML reports |
-| L6 | `tensolyth-examples` | Built-in validation benchmarks (Elastic Surcharge, PLAXIS 01A Footing, PLAXIS phi-c/Bishop Slope, PLAXIS Dupuit Seepage, RS2 Intro Tunnel/Trench, RS2 B5 Embedded Tieback, Unilateral Contact, Lined Tunnel) |
+| L6 | `tensolyth-examples` | Built-in validation benchmarks (Elastic Surcharge, PLAXIS 01A Footing, PLAXIS phi-c/Bishop Slope, PLAXIS Dupuit Seepage, RS2 Intro Tunnel/Trench, RS2 B5 Embedded Tieback, Unilateral Contact, Lined Tunnel, Hoek-Brown Tunnel, Cam-Clay Triaxial Test, Layered K0, Seismic Slope) |
 | L6 | `tensolyth-cli` | Headless command-line runner (`run`, `srf`, `check`, `example`, `benchmark`) |
 | L6 | `tensolyth-gui` | Native desktop workbench (`eframe` / `egui` / `egui_plot`) |
 

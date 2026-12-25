@@ -1,14 +1,14 @@
 //! Curated geotechnical validation examples for TensoLyth.
 
 use std::collections::{BTreeMap, BTreeSet};
-use tensolyth_core::{Analysis, ElemType, Result};
+use tensolyth_core::{Analysis, Drainage, ElemType, Result};
 use tensolyth_mesh::{
     add_beams, add_embedded_bonded_bar, add_unbonded_tendon, circle, insert_interface, rectangle,
     unstructured_mesh, unstructured_mesh_sized, DistanceSize, Domain, InterfaceSide,
 };
 use tensolyth_model::{
     BoltSpec, BondSlipSpec, Displacement, EdgeLoad, Fixity, HeadBC, InitialStress, InterfaceSpec,
-    LinerSpec, MaterialSpec, Model, SolverSettings, Stage, StageLoad, WaterCondition,
+    LinerSpec, MaterialSpec, Mesh, Model, SolverSettings, Stage, StageLoad, WaterCondition,
 };
 
 pub struct ExampleEntry {
@@ -46,7 +46,7 @@ pub const EXAMPLES: &[ExampleEntry] = &[
     ExampleEntry {
         id: "rs2_intro_tunnel_trench",
         title: "RS2 Introduction — Tunnel, Trench & Surface Load",
-        description: "Graded T6 mesh around circular tunnel + staged surface trench & surcharge.",
+        description: "Graded T6 mesh around circular tunnel, then a surface trench and a surcharge beside it.",
         build: rs2_intro_tunnel_trench,
     },
     ExampleEntry {
@@ -67,7 +67,163 @@ pub const EXAMPLES: &[ExampleEntry] = &[
         description: "Staged tunnel excavation with 40% relaxation and Timoshenko shotcrete liner.",
         build: lined_tunnel,
     },
+    ExampleEntry {
+        id: "hoek_brown_tunnel",
+        title: "Deep Circular Tunnel in Hoek-Brown Rock",
+        description: "Plastic zone around a supported 6 m tunnel under equal stress in all directions.",
+        build: hoek_brown_tunnel,
+    },
+    ExampleEntry {
+        id: "cam_clay_triaxial",
+        title: "Drained Triaxial Test on Modified Cam-Clay",
+        description: "Normally consolidated sample sheared at 100 kPa cell pressure to critical state.",
+        build: cam_clay_triaxial,
+    },
+    ExampleEntry {
+        id: "layered_k0",
+        title: "K0 Stresses in Layered Ground",
+        description: "Two layers with different K0 and a water table inside the upper one.",
+        build: layered_k0,
+    },
+    ExampleEntry {
+        id: "seismic_slope",
+        title: "Pseudo-Static Earthquake on a 10 m Slope",
+        description: "The Bishop slope under a horizontal acceleration of 0.1 g out of the slope.",
+        build: seismic_slope,
+    },
 ];
+
+/// Model with one material per region, numbered from 1.
+fn ground_model(
+    analysis: Analysis,
+    mesh: Mesh,
+    grounds: Vec<MaterialSpec>,
+    fixities: Vec<Fixity>,
+    initial: InitialStress,
+    stages: Vec<Stage>,
+) -> Model {
+    let names = grounds.iter().map(|m| m.name.clone());
+    Model {
+        analysis,
+        mesh,
+        region_material: (1..).zip(names).collect(),
+        materials: grounds.into_iter().map(|m| (m.name.clone(), m)).collect(),
+        fixities,
+        displacements: Vec::new(),
+        stages,
+        initial,
+        settings: SolverSettings::default(),
+        liners: BTreeMap::new(),
+        bolts: BTreeMap::new(),
+        interfaces: BTreeMap::new(),
+    }
+}
+
+fn side_names() -> Vec<Option<String>> {
+    ["bottom", "right", "top", "left"].map(|s| Some(s.to_string())).to_vec()
+}
+
+fn on_rollers() -> Vec<Fixity> {
+    vec![
+        Fixity::new("bottom", false, true),
+        Fixity::new("top", false, true),
+        Fixity::new("left", true, false),
+        Fixity::new("right", true, false),
+    ]
+}
+
+/// Radius of the tunnel [m], stress of the rock and pressure of the support [kPa].
+pub const HOEK_BROWN_TUNNEL: [f64; 3] = [3.0, 15e3, 2.5e3];
+
+pub fn hoek_brown_tunnel() -> Result<Model> {
+    let [radius, far, support] = HOEK_BROWN_TUNNEL;
+    let b = 15.0 * radius;
+    let ring = circle(0.0, 0.0, radius, 48);
+    let mut dom = Domain::new();
+    dom.add_polygon(vec![[-b, -b], [b, -b], [b, b], [-b, b]], 1, false, None, side_names());
+    dom.add_polygon(ring.clone(), 2, false, Some("tunnel".into()), Vec::new());
+    dom.curved = true;
+    dom.rings = vec![(1, 12)];
+    let size = DistanceSize::new(0.5, 8.0, 1.2, &[(&ring, true)], Vec::new())?;
+    let mesh = unstructured_mesh_sized(&dom, &size, ElemType::T6)?;
+    let rock = |name| MaterialSpec::hoek_brown(name, 5.7e6, 0.3, 30e3, 50.0, 10.0, 0.0, 0.0, 0.0);
+
+    let mut stage = Stage::new("excavate");
+    stage.active_regions = Some(BTreeSet::from([1]));
+    stage.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "tunnel".into(),
+        qn: support,
+        ..EdgeLoad::default()
+    }));
+    Ok(ground_model(
+        Analysis::PlaneStrain,
+        mesh,
+        vec![rock("rock"), rock("core")],
+        on_rollers(),
+        InitialStress::constant_field([-far, -far, -far, 0.0], false),
+        vec![stage],
+    ))
+}
+
+pub fn cam_clay_triaxial() -> Result<Model> {
+    let mesh = rectangle(1.0, 2.0, 2, 4, ElemType::Q8)?;
+    let clay =
+        MaterialSpec::mcc("clay", 0.3, 1.0, 0.2, 0.04, 1.0, 1.0, 0.0, 0.0, Drainage::Drained);
+    let mut stage = Stage::new("compress");
+    stage.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "right".into(),
+        qn: 100.0,
+        ..EdgeLoad::default()
+    }));
+    stage.displacements.push(Displacement { node_set: "top".into(), ux: None, uy: Some(-1.2) });
+    Ok(ground_model(
+        Analysis::Axisymmetric,
+        mesh,
+        vec![clay],
+        vec![Fixity::new("bottom", false, true), Fixity::new("left", true, false)],
+        InitialStress::constant_field([-100.0, -100.0, -100.0, 0.0], false),
+        vec![stage],
+    ))
+}
+
+pub fn layered_k0() -> Result<Model> {
+    let mut dom = Domain::new();
+    let layer = |lo: f64, hi: f64| vec![[0.0, lo], [20.0, lo], [20.0, hi], [0.0, hi]];
+    let names = |bottom: Option<&str>, top: Option<&str>| {
+        let side = |s: &str| Some(s.to_string());
+        vec![bottom.and_then(side), side("right"), top.and_then(side), side("left")]
+    };
+    dom.add_polygon(layer(0.0, 6.0), 1, false, None, names(Some("bottom"), None));
+    dom.add_polygon(layer(6.0, 10.0), 2, false, None, names(None, Some("top")));
+    let mesh = unstructured_mesh(&dom, 1.5, ElemType::T6)?;
+    let clay = MaterialSpec::elastic("clay", 1e4, 0.3, 18.0).with_gamma_sat(20.0).with_k0(0.8);
+    let sand = MaterialSpec::elastic("sand", 3e4, 0.3, 17.0).with_gamma_sat(19.0).with_k0(0.5);
+    let water = WaterCondition::piezo(vec![[0.0, 8.0], [20.0, 8.0]])?;
+    let mut initial = InitialStress::k0_field(None, None);
+    initial.water = water.clone();
+    let mut stage = Stage::new("in_place");
+    stage.water = water;
+    Ok(ground_model(
+        Analysis::PlaneStrain,
+        mesh,
+        vec![clay, sand],
+        vec![
+            Fixity::new("bottom", true, true),
+            Fixity::new("left", true, false),
+            Fixity::new("right", true, false),
+        ],
+        initial,
+        vec![stage],
+    ))
+}
+
+pub fn seismic_slope() -> Result<Model> {
+    let mut model = plaxis_bishop_slope()?;
+    let mut shaken = Stage::new("earthquake");
+    shaken.seismic_kh = -0.1;
+    model.stages.push(shaken);
+    Ok(model)
+}
 
 pub fn surcharge_elastic() -> Result<Model> {
     let mesh = rectangle(20.0, 10.0, 16, 8, ElemType::T6)?;
@@ -77,7 +233,12 @@ pub fn surcharge_elastic() -> Result<Model> {
     region_material.insert(1, "clay".into());
 
     let mut st = Stage::new("surcharge");
-    st.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: 100.0, qt: 0.0 }));
+    st.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        qn: 100.0,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    }));
 
     Ok(Model {
         analysis: Analysis::PlaneStrain,
@@ -126,7 +287,12 @@ pub fn plaxis_01a_footing() -> Result<Model> {
     region_material.insert(1, "sand".into());
 
     let mut st = Stage::new("footing_load");
-    st.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "footing".into(), qn: 100.0, qt: 0.0 }));
+    st.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "footing".into(),
+        qn: 100.0,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    }));
 
     Ok(Model {
         analysis: Analysis::Axisymmetric,
@@ -195,7 +361,13 @@ pub fn plaxis_bishop_slope() -> Result<Model> {
 }
 
 pub fn plaxis_dupuit_seepage() -> Result<Model> {
-    let mesh = rectangle(20.0, 10.0, 16, 8, ElemType::T6)?;
+    let mut mesh = rectangle(20.0, 10.0, 20, 10, ElemType::T6)?;
+    // Water stands against the lower 3 m of the right face; the rest of it may seep.
+    let right = mesh.node_sets["right"].clone();
+    let below = |n: &usize| mesh.coords[*n][1] < 3.0 + 1e-9;
+    let (tailwater, face) = right.into_iter().partition(below);
+    mesh.node_sets.insert("tailwater".into(), tailwater);
+    mesh.node_sets.insert("seepage_face".into(), face);
     let mut materials = BTreeMap::new();
     materials.insert(
         "dam".into(),
@@ -210,10 +382,10 @@ pub fn plaxis_dupuit_seepage() -> Result<Model> {
     st.water = WaterCondition::seepage(
         vec![
             HeadBC { node_set: "left".into(), head: 9.0 },
-            HeadBC { node_set: "right".into(), head: 3.0 },
+            HeadBC { node_set: "tailwater".into(), head: 3.0 },
         ],
         Vec::new(),
-        Vec::new(),
+        vec!["seepage_face".into()],
     )?;
 
     Ok(Model {
@@ -275,6 +447,9 @@ pub fn lined_tunnel() -> Result<Model> {
             initial_capacity_percent: 100.0,
             section: None,
             permeable: false,
+            yields_at: None,
+            offset: 0.0,
+            layer_of: None,
         },
     );
 
@@ -325,6 +500,7 @@ pub fn rs2_intro_tunnel_trench() -> Result<Model> {
         Vec::new(),
     );
     dom.add_polygon(ring.clone(), 3, false, Some("tunnel".into()), Vec::new());
+    dom.add_line(vec![[6.0, 0.0], [12.0, 0.0]], "surcharge");
 
     let sz = DistanceSize::new(0.8, 3.5, 1.3, &[(&ring, true)], Vec::new())?;
     let mesh = unstructured_mesh_sized(&dom, &sz, ElemType::T6)?;
@@ -344,6 +520,13 @@ pub fn rs2_intro_tunnel_trench() -> Result<Model> {
     st1.active_regions = Some(BTreeSet::from([1, 2]));
     let mut st2 = Stage::new("excavate_trench");
     st2.active_regions = Some(BTreeSet::from([1]));
+    let mut st3 = st2.clone();
+    st3.name = "surcharge".into();
+    st3.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "surcharge".into(),
+        qn: 50.0,
+        ..EdgeLoad::default()
+    }));
 
     Ok(Model {
         analysis: Analysis::PlaneStrain,
@@ -356,7 +539,7 @@ pub fn rs2_intro_tunnel_trench() -> Result<Model> {
             Fixity::new("right", true, false),
         ],
         displacements: Vec::new(),
-        stages: vec![st1, st2],
+        stages: vec![st1, st2, st3],
         initial: InitialStress::gravity(),
         settings: SolverSettings::default(),
         liners: BTreeMap::new(),
@@ -383,21 +566,19 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
     );
     dom.add_line(vec![[8.0, 12.0], [8.0, 3.0]], "wall");
     dom.add_line(vec![[12.0, 8.0], [17.0, 6.0]], "bonded_tail");
+    dom.add_point([8.0, 10.0], "anchor_head");
 
     let mesh = unstructured_mesh(&dom, 1.5, ElemType::T6)?;
     let mesh = add_beams(&mesh, "wall", "wall")?;
+    let mesh = insert_interface(&mesh, "wall", "wall_front", InterfaceSide::Left)?;
+    let mesh = insert_interface(&mesh, "wall", "wall_back", InterfaceSide::Right)?;
     let mesh = add_embedded_bonded_bar(&mesh, "bonded_tail", "bonded_tail")?;
 
-    // Find wall head node closest to (8, 10) and tail start node closest to (12, 8).
-    let head_node = mesh
-        .coords
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (a[0] - 8.0).hypot(a[1] - 10.0).total_cmp(&(b[0] - 8.0).hypot(b[1] - 10.0))
-        })
-        .map(|(i, _)| i)
-        .unwrap_or(0);
+    // Find the wall node at (8, 10) and the tail start node closest to (12, 8).
+    let off = |n: usize| (mesh.coords[n][0] - 8.0).hypot(mesh.coords[n][1] - 10.0);
+    let beams = mesh.blocks.iter().filter(|b| b.etype == ElemType::Beam2);
+    let on_wall = beams.flat_map(|b| b.conn.iter().copied());
+    let head_node = on_wall.min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(0);
     // Find first BOND4 element's (host0, slip0).
     let (tail_host, tail_slip) = mesh
         .blocks
@@ -435,6 +616,9 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
             initial_capacity_percent: 100.0,
             section: None,
             permeable: false,
+            yields_at: None,
+            offset: 0.0,
+            layer_of: None,
         },
     );
     let mut bolts = BTreeMap::new();
@@ -446,7 +630,14 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
             t_yield: 500.0,
             pretension: 0.0,
             spacing_out_of_plane: 2.0,
-            bond: Some(BondSlipSpec { name: "grout".into(), stiffness: 5e4, strength: 120.0 }),
+            bond: Some(BondSlipSpec {
+                name: "grout".into(),
+                stiffness: 5e4,
+                strength: 120.0,
+                friction: 0.0,
+                perimeter: 0.0,
+            }),
+            tension_only: false,
         },
     );
     bolts.insert(
@@ -458,16 +649,25 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
             pretension: 80.0,
             spacing_out_of_plane: 2.0,
             bond: None,
+            tension_only: false,
         },
     );
 
+    let sand = &materials["sand"];
+    let contacts = ["wall_front", "wall_back"];
+    let interfaces = contacts
+        .iter()
+        .map(|&tag| Ok((tag.to_string(), InterfaceSpec::from_soil(tag, sand, 0.7, 0.1, None)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let supports = ["wall", "bonded_tail", "tendon"].into_iter().chain(contacts);
+
     let mut st1 = Stage::new("install_wall_and_anchor");
     st1.active_regions = Some(BTreeSet::from([1, 2]));
-    st1.active_structures = BTreeSet::from(["wall".into(), "bonded_tail".into(), "tendon".into()]);
+    st1.active_structures = supports.map(String::from).collect();
 
     let mut st2 = Stage::new("excavate_front");
     st2.active_regions = Some(BTreeSet::from([1]));
-    st2.active_structures = BTreeSet::from(["wall".into(), "bonded_tail".into(), "tendon".into()]);
+    st2.active_structures = st1.active_structures.clone();
 
     Ok(Model {
         analysis: Analysis::PlaneStrain,
@@ -485,7 +685,7 @@ pub fn rs2_b5_embedded_tieback() -> Result<Model> {
         settings: SolverSettings::default(),
         liners,
         bolts,
-        interfaces: BTreeMap::new(),
+        interfaces,
     })
 }
 
@@ -536,4 +736,20 @@ pub fn unilateral_contact_block() -> Result<Model> {
         bolts: BTreeMap::new(),
         interfaces,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn examples_are_valid_and_have_their_own_ids() {
+        let ids: BTreeSet<_> = EXAMPLES.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), EXAMPLES.len());
+        for e in EXAMPLES {
+            let model = (e.build)().unwrap();
+            model.validate().unwrap_or_else(|error| panic!("{}: {error}", e.id));
+            assert!(!model.stages.is_empty());
+        }
+    }
 }

@@ -10,3 +10,6 @@ description = "TensoLyth curated geotechnical validation benchmark models (RS2, 
 tensolyth-core = { workspace = true }
 tensolyth-model = { workspace = true }
 tensolyth-mesh = { workspace = true }
+
+[lints]
+workspace = true

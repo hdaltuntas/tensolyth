@@ -217,6 +217,9 @@ pub fn export_vtu(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result<()> {
             floats(&mut out, name, 1, &values);
         }
     }
+    if let Some(motion) = &stage.dynamic {
+        floats(&mut out, "peak_acceleration", 1, &motion.peak_acceleration);
+    }
     out.push_str("      </PointData>\n      <CellData Scalars=\"region\">\n");
     integers(&mut out, "region", &cells.regions);
     integers(&mut out, "structure", &cells.structures);

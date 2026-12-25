@@ -302,7 +302,7 @@ mod tests {
             analysis: Analysis::PlaneStrain,
             materials: regions
                 .iter()
-                .map(|r| (name(r), MaterialSpec::elastic(&name(r), 1e4, 0.3, 19.0)))
+                .map(|r| (name(r), MaterialSpec::elastic(name(r), 1e4, 0.3, 19.0)))
                 .collect(),
             region_material: regions.iter().map(|r| (*r, name(r))).collect(),
             mesh,

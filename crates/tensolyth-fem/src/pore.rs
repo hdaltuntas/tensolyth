@@ -39,7 +39,7 @@ pub fn evaluate_water(
 
 /// Pore pressure that counts in the effective stress at the pressure head `psi` [m]. Above the
 /// water table it is zero, or minus the share of the suction that holds the ground together.
-fn pore_pressure(material: &MaterialSpec, psi: f64) -> f64 {
+pub(crate) fn pore_pressure(material: &MaterialSpec, psi: f64) -> f64 {
     let p = GAMMA_W * psi;
     if p >= 0.0 || !p.is_finite() {
         return p.max(0.0);
@@ -317,8 +317,9 @@ fn fixed_directions(mesh: &Mesh, fixities: &[Fixity]) -> Vec<[bool; 2]> {
     let mut out = vec![[false; 2]; mesh.nn()];
     for fx in fixities {
         for &n in mesh.node_sets.get(&fx.node_set).into_iter().flatten() {
-            out[n][0] |= fx.ux;
-            out[n][1] |= fx.uy;
+            // Oblique rollers follow the edge of the model.
+            out[n][0] |= fx.ux || fx.roller.is_some();
+            out[n][1] |= fx.uy || fx.roller.is_some();
         }
     }
     out

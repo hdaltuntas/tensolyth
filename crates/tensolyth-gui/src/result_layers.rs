@@ -508,10 +508,11 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
     }
     let bond = || grouted.iter().flat_map(|p| p.s.into_iter().zip(p.bond.unwrap_or_default()));
     let largest = bond().map(|(_, q)| q.abs()).fold(0.0, f64::max);
-    let limit = grouted[0].bond_limit;
+    let limits =
+        || grouted.iter().filter_map(|p| Some(p.s.into_iter().zip(p.bond_limit?))).flatten();
+    let used = bond().zip(limits()).map(|((_, q), (_, l))| q.abs() / l).fold(0.0, f64::max);
     let slips = if grouted.iter().any(|p| p.slips()) { ", slips" } else { "" };
-    let of = limit.map(|l| format!(" of {l:.1}")).unwrap_or_default();
-    ui.label(format!("Largest grout bond: {largest:.1}{of} kN/m{slips}"));
+    ui.label(format!("Largest bond: {largest:.1} kN/m. Largest use: {:.0} %{slips}", 100.0 * used));
     Plot::new("bolt_bond")
         .height(150.0)
         .x_axis_label("Distance from head [m]")
@@ -521,9 +522,9 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
         .include_y(0.0)
         .show(ui, |plot| {
             plot.line(line(bond().map(|(s, q)| [s, q.abs()]), AQUA, "Grout bond [kN/m]"));
-            if let Some(l) = limit.filter(|l| largest > 0.5 * l) {
-                let limit = HLine::new(l).color(YIELD).style(LineStyle::dashed_loose());
-                plot.hline(limit.name("Bond strength"));
+            if used > 0.5 {
+                let limit = line(limits().map(|(s, l)| [s, l]), YIELD, "Bond strength");
+                plot.line(limit.style(LineStyle::dashed_loose()));
             }
         });
 }

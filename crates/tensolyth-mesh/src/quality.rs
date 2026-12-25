@@ -12,6 +12,9 @@ pub struct MeshQuality {
     pub max_angle_deg: f64,
     pub min_area: f64,
     pub max_aspect_ratio: f64,
+    /// Smallest ratio of the least to the greatest Jacobian determinant at the Gauss points of an
+    /// element; 1 for undistorted elements.
+    pub min_jacobian_ratio: f64,
     pub invalid_elements: usize,
 }
 
@@ -22,10 +25,12 @@ pub fn mesh_quality(mesh: &Mesh) -> MeshQuality {
     let mut max_aspect = 0.0_f64;
     let mut count = 0usize;
     let mut invalid = 0usize;
+    let mut min_ratio = 1.0_f64;
 
     for (_, b) in mesh.continuum_blocks() {
-        for e in 0..b.ne() {
+        for (e, (least, most)) in mesh.jacobian_ranges(b).into_iter().enumerate() {
             count += 1;
+            min_ratio = min_ratio.min(least / most.max(f64::MIN_POSITIVE));
             let el = b.elem(e);
             let corners: Vec<[f64; 2]> = match b.etype {
                 ElemType::T3 | ElemType::T6 => {
@@ -50,7 +55,7 @@ pub fn mesh_quality(mesh: &Mesh) -> MeshQuality {
                 let by = corners[i + 1][1] - p0[1];
                 area += 0.5 * (ax * by - ay * bx);
             }
-            if area <= 0.0 {
+            if area <= 0.0 || !(least > 0.0) {
                 invalid += 1;
             }
             min_area = min_area.min(area);
@@ -91,6 +96,7 @@ pub fn mesh_quality(mesh: &Mesh) -> MeshQuality {
         max_angle_deg: max_angle,
         min_area,
         max_aspect_ratio: max_aspect,
+        min_jacobian_ratio: min_ratio,
         invalid_elements: invalid,
     }
 }

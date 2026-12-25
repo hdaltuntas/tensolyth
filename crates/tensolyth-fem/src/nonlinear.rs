@@ -44,6 +44,10 @@ pub struct TimeSteps {
 /// in ever so small steps, each of which converges.
 const MOST_PARTS: usize = 100;
 
+/// Iterations of a load step that may pass without any way to a smaller residual. Some steps recover
+/// from one, and more only delay the end of steps beyond failure.
+const MOST_LOST: usize = 1;
+
 /// Solve a nonlinear incremental stage from `lam = 0` to `lam = 1` with adaptive step cutting.
 ///
 /// Target external force at load factor `lam` is `f_base + lam * (f_target - f_base)`.
@@ -152,6 +156,8 @@ where
     let mut total_iters = 0usize;
     let mut final_rel = 0.0_f64;
     let mut cached_lu: Option<SparseLU> = None;
+    // Whether the step before did not converge.
+    let mut failed = false;
 
     while lam < 1.0 - 1e-12 {
         if let Some(flag) = cancel {
@@ -192,6 +198,8 @@ where
         let mut step_iters = 0usize;
         let mut prev_r_norm = f64::INFINITY;
         let mut g0: Option<f64> = None;
+        // Iterations of this step that found no way to a smaller residual.
+        let mut lost = 0;
         let mut need_refactor =
             cached_lu.is_none() || settings.method == NonlinearMethod::NewtonRaphson;
 
@@ -333,6 +341,33 @@ where
                 }
             }
 
+            // Where little more than friction holds a piece of ground, full Newton steps overshoot
+            // however small the load step is. After a failure, only steps that do not make the
+            // residual much worse are taken.
+            if failed && !settings.line_search && iter > 0 {
+                let from = u_try.clone();
+                let mut found = false;
+                for _ in 0..6 {
+                    for (fi, &d) in free_dofs.iter().enumerate() {
+                        u_try[d] = from[d] + alpha * ddu[fi];
+                    }
+                    let residual = eval(&u_try, lam_try, false).map(|ev| {
+                        let off = |&d: &usize| (f_ext_try[d] - ev.f_int[d]).powi(2);
+                        free_dofs.iter().map(off).sum::<f64>().sqrt()
+                    });
+                    if residual.is_ok_and(|r| r <= 1.05 * r_norm) {
+                        found = true;
+                        break;
+                    }
+                    alpha *= 0.5;
+                }
+                u_try = from;
+                lost += usize::from(!found);
+                if lost > MOST_LOST {
+                    break;
+                }
+            }
+
             for (fi, &d) in free_dofs.iter().enumerate() {
                 u_try[d] += alpha * ddu[fi];
             }
@@ -370,6 +405,7 @@ where
             u_comm = u_try;
             lam = lam_try;
             steps += 1;
+            failed = false;
             if !is_linear && step_iters <= settings.fast_iter {
                 let most = if time.is_some() { 1.0 } else { settings.dlam_max };
                 dlam = (dlam * 1.5).min(most);
@@ -377,6 +413,7 @@ where
         } else {
             // Cut load step and retry from last committed state.
             cached_lu = None;
+            failed = true;
             // The first time steps are short, so there the limit goes by their size.
             let (tried, least) = match time {
                 Some(t) => (dlam_try, settings.dlam_min * t.ends[0].min(1.0)),

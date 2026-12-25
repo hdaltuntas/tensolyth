@@ -22,6 +22,9 @@ pub struct BoltOptions {
     pub t_yield: f64,
     pub pretension: f64,
     pub spacing: f64,
+    /// Crosses the mesh instead of shaping it.
+    pub across: bool,
+    pub tension_only: bool,
 }
 
 impl Default for BoltOptions {
@@ -35,6 +38,8 @@ impl Default for BoltOptions {
             t_yield: spec.t_yield,
             pretension: spec.pretension,
             spacing: spec.spacing_out_of_plane,
+            across: false,
+            tension_only: false,
         }
     }
 }
@@ -47,6 +52,7 @@ impl BoltOptions {
             t_yield: self.t_yield,
             pretension: if bonded { 0.0 } else { self.pretension },
             spacing_out_of_plane: self.spacing,
+            tension_only: self.tension_only,
             ..default_bolt_spec(tag, bonded)
         };
         match self.kind {
@@ -78,6 +84,8 @@ impl BoltOptions {
                     .range(0.1..=100.0),
             );
         }
+        ui.checkbox(&mut self.across, "Crosses the mesh")
+            .on_hover_text("The mesh does not follow the bolt, which may pass through joints");
         ui.horizontal(|ui| {
             ui.label("Group:");
             let edit = egui::TextEdit::singleline(&mut self.tag).hint_text("new");
@@ -100,6 +108,7 @@ impl BoltOptions {
                 ui.add(pre.range(0.0..=self.t_yield));
             }
         });
+        ui.checkbox(&mut self.tension_only, "Tension only (cable)");
     }
 }
 
@@ -111,6 +120,7 @@ pub enum CadTool {
     DrawLiner,
     DrawPile,
     DrawJoint,
+    DrawGeogrid,
     DrawSplitLine,
     DrawBolt,
     DrawBoltPattern,
@@ -143,6 +153,7 @@ impl CadTool {
             Self::DrawLiner => "Liner / Beam",
             Self::DrawPile => "Pile (+Interfaces)",
             Self::DrawJoint => "Rock Joint / Contact",
+            Self::DrawGeogrid => "Geogrid / Geotextile",
             Self::DrawSplitLine => "Split / Constraint Line",
             Self::DrawBolt => "Single Bolt / Anchor",
             Self::DrawBoltPattern => "Bolt Pattern Along Edge",
@@ -195,6 +206,8 @@ pub struct CadState {
     pub pattern_bolt_spacing: f64,
     pub pattern_flip_side: bool,
     pub wall_sides: WallSides,
+    /// Put interfaces on both sides of the next geogrid.
+    pub geogrid_slips: bool,
     /// Force of the next point load [kN/m].
     pub point_force: [f64; 2],
     /// Position picked for a point load, for the model to take over.
@@ -242,6 +255,7 @@ impl Default for CadState {
             pattern_bolt_spacing: 1.5,
             pattern_flip_side: false,
             wall_sides: WallSides::Both,
+            geogrid_slips: false,
             point_force: [0.0, -100.0],
             new_point_load: None,
             bolt: BoltOptions::default(),
@@ -345,7 +359,9 @@ impl CadState {
         axes: &[([f64; 2], [f64; 2])],
     ) -> Result<String> {
         let before: Vec<String> = drawing.bolts.iter().map(|b| b.tag().to_string()).collect();
+        let count = drawing.bolts.len();
         let tag = drawing.add_bolts(tag, self.bolt.kind, self.bolt.bonded_length, axes)?;
+        drawing.bolts[count..].iter_mut().for_each(|b| b.across = self.bolt.across);
         if !before.contains(&tag) {
             self.new_bolt_specs.extend(self.bolt.specs(&tag));
         }
@@ -562,6 +578,14 @@ impl CadState {
                 drawing.add_line(format!("joint_{idx}"), pts, CadLineKind::Joint);
                 true
             }
+            CadTool::DrawGeogrid if pts.len() >= 2 => {
+                let idx = drawing.lines.len() + 1;
+                drawing.add_line(format!("geogrid_{idx}"), pts, CadLineKind::Geogrid);
+                if let Some(line) = drawing.lines.last_mut() {
+                    line.add_interfaces = self.geogrid_slips;
+                }
+                true
+            }
             CadTool::DrawSplitLine if pts.len() >= 2 => {
                 let idx = drawing.lines.len() + 1;
                 drawing.add_line(format!("split_{idx}"), pts, CadLineKind::Split);
@@ -717,10 +741,12 @@ pub fn show_tunnel_designer_window(
                     );
                 }
             }
-            let problem = (cad.tunnel_as_excavation)
-                .then(|| cad.tunnel_cfg.excavation_parts().err())
-                .unwrap_or_else(|| cad.tunnel_cfg.validate().err())
-                .or_else(|| cad.lining_cfg.validate().err().filter(|_| cad.tunnel_lining));
+            let problem = if cad.tunnel_as_excavation {
+                cad.tunnel_cfg.excavation_parts().err()
+            } else {
+                cad.tunnel_cfg.validate().err()
+            }
+            .or_else(|| cad.lining_cfg.validate().err().filter(|_| cad.tunnel_lining));
             if let Some(e) = problem {
                 ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
             } else if ui.button("Insert Tunnel into CAD").clicked() {

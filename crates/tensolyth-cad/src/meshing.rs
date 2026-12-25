@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    point_in_polygon, CompositeSize, ConstantSize, DistanceSize, Domain, SizeField,
+    arc_centers, point_in_polygon, CompositeSize, ConstantSize, DistanceSize, Domain, SizeField,
 };
 use tensolyth_model::{Mesh, Model, StageLoad};
 
@@ -126,7 +126,10 @@ impl Drawing {
             for line in &self.lines {
                 let is_object = matches!(
                     line.kind,
-                    CadLineKind::Liner | CadLineKind::Pile | CadLineKind::Joint
+                    CadLineKind::Liner
+                        | CadLineKind::Pile
+                        | CadLineKind::Joint
+                        | CadLineKind::Geogrid
                 );
                 if is_object {
                     lines.push((&line.vertices, false));
@@ -138,6 +141,17 @@ impl Drawing {
             }
         }
         Ok(CompositeSize { base, zones: self.refinement_zones.clone() })
+    }
+
+    /// Round openings that get rings of radial elements.
+    pub(crate) fn rings(&self, faces: &[RegionFace]) -> Vec<(usize, usize)> {
+        if self.radial_layers == 0 {
+            return Vec::new();
+        }
+        let is_round =
+            |i: &usize| arc_centers(&self.regions[*i].vertices, true).iter().any(Option::is_some);
+        let round = self.excavation_outlines(faces).into_iter().filter(is_round);
+        round.map(|i| (i, self.radial_layers)).collect()
     }
 
     /// Voids and polygons drawn inside other ones, such as pits and tunnels.
@@ -216,6 +230,40 @@ mod tests {
         };
         assert!(largest(true) < 0.4, "{}", largest(true));
         assert!(largest(false) > 1.0);
+    }
+
+    #[test]
+    fn lined_tunnels_get_true_arcs_and_rings() {
+        use crate::{TunnelLayout, TunnelSection};
+        let section = TunnelSection { center: [0.0, 0.0], parts: 3, ..TunnelSection::default() };
+        let layout = TunnelLayout::Excavation { lined: true, interface: true };
+        let build = |layers: usize, straight: bool, shape: ElementShape| {
+            let mut d = Drawing::new(3.0);
+            d.add_rectangle("rock", 1, -30.0, -30.0, 60.0, 60.0);
+            d.add_natm_tunnel(&section, layout).unwrap();
+            d.radial_layers = layers;
+            d.straight_arcs = straight;
+            let mesh = d.to_mesh(shape.into()).unwrap();
+            mesh.validate().unwrap();
+            mesh
+        };
+        // The crown is an arc around the center of the section.
+        let off_arc = |mesh: &Mesh| {
+            let crown = mesh.node_sets.iter().filter(|(k, _)| k.contains("heading_lining"));
+            let nodes = crown.flat_map(|(_, n)| n).map(|&n| mesh.coords[n]);
+            let above = nodes.filter(|p| p[1] > 0.6 * section.radius);
+            above.map(|p| (p[0].hypot(p[1]) - section.radius).abs()).fold(0.0, f64::max)
+        };
+        for shape in [ElementShape::T6, ElementShape::Q8] {
+            let plain = build(0, true, shape);
+            let radial = build(4, false, shape);
+            assert!(off_arc(&plain) > 1e-3, "{}", off_arc(&plain));
+            assert!(off_arc(&radial) < 1e-9, "{}", off_arc(&radial));
+            assert_eq!(plain.regions(), radial.regions());
+            assert_ne!(plain.nn(), radial.nn());
+            let angle = tensolyth_mesh::mesh_quality(&radial).min_angle_deg;
+            assert!(angle > 20.0, "{shape:?}: {angle}");
+        }
     }
 
     #[test]

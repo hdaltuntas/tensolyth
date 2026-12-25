@@ -72,13 +72,35 @@ Laws 6-9 return to all of their yield surfaces together (`surfaces.rs`) and use 
   - `InterfaceLaw::BartonBandis`: Rough rock joint with the peak friction `phi_r + JRC log10(JCS / sig_n')`, at most 70 degrees, and half of the roughness angle as dilation. It has no tensile strength. SRF divides the resulting shear strength by the factor.
   - `InterfaceLaw::UnilateralNormal`: Frictionless gap-based unilateral penalty contact.
 
-## 5. Parallel Sparse Solver, Incremental Nonlinear Driver, & SRF
+- **Yielding liners (`LinerSpec::yields_at`):** The axial force and the moment stay inside a convex region (`yield_sides`), either from the concrete and steel of the section or from given limits. Shotcrete strengths grow with its stiffness. `offset` moves the section off the drawn line, and `layer_of` puts another lining on the same line with stages of its own.
+- **Friction, cable, and geogrid elements:** `BondSlipSpec::friction` adds the ground pressure on `perimeter` to the bond strength (Swellex, Split Set, cable bolts). The pressure is that of the last load step. `BoltSpec::tension_only` lets cables and geogrids go slack.
+- **Bolts across the mesh (`ties.rs`):** The nodes of such a bolt follow the ground element they lie in (`HangingNode`), so the mesh needs no lines along it.
+
+## 5. Supports, Loads & Field Stress
+
+- **Supports:** `Stage::fixities` adds supports in a stage at the present position of the nodes, and `Stage::released` turns off those of the model. A `Roller` holds one oblique direction or the one across the surface.
+- **Springs (`springs.rs`):** At nodes, or as a Winkler bed along edges, optionally only in compression. They are free of force where they are installed.
+- **Loads:** `EdgeLoad::q` acts along x and y, and `LoadProfile` varies a load over x or the height.
+- **Pore pressures by material (`pore_rules.rs`):** An own piezometric line with `Hu`, a share `Ru` of the weight above, or values at points. Water in front of free surfaces and in interfaces still follows the water of the stage.
+- **Field stress:** `PrincipalField` gives principal stresses with their direction. `K0Field` takes another ratio out of plane (`k0_z`) and pressures that do not depend on depth (`locked`).
+- **Tunnel cores:** `core_support` keeps a share of the pressure of excavated regions, and `core_softening` leaves a share of the stiffness and stress before excavation.
+
+## 6. Dynamic Stages (`dynamic.rs`)
+
+`Stage::dynamics` adds inertia, Rayleigh damping, and time integration by the HHT method (Newmark for a factor of 0). Loads of the stage grow over its duration.
+
+- **Base:** Rigid, with displacements relative to it, or compliant, where waves leave through the base and the record is that of rock outcrop.
+- **Sides:** `viscous` edges absorb waves (Lysmer and Kuhlemeyer). `free_field` edges, which must be vertical, move with a column of ground that shakes as if there were no model.
+- **Limits:** Plane strain only, and not in strength reductions. Watch points record the motion of the nearest node.
+
+## 7. Parallel Sparse Solver, Incremental Nonlinear Driver, & SRF
 
 - **Ruiz-Equilibrated `faer` Sparse LU (`linsolve.rs`):**
   - Applies 3 sweeps of two-sided Ruiz infinity-norm equilibration ($\tilde{A} = D_r A D_c$) so mixed rock/penalty stiffnesses ($10^{11}$) and rotational/slip DOFs ($10^1$) remain well-conditioned.
   - Factorizes $\tilde{A}$ with `faer` COLAMD + supernodal/simplicial parallel sparse LU, caching `SymbolicLu<usize>` in `SymbolicCache` across Newton and Picard iterations whenever the sparsity pattern is unchanged.
   - Verifies numerical nonsingularity via a 3-step Hager-Higham 1-norm inverse condition estimator (`rcond_1 >= 1e-12`), returning `TensoLythError::SingularSystem` on singular or near-singular tangents.
 - **Incremental Staged Nonlinear Driver (`nonlinear.rs`, `static_solver.rs`):**
+  - After a load step fails, the next try shortens Newton steps that would raise the residual. Full steps can overshoot where friction alone holds a piece of ground, however small the load step is. The try ends at the second iteration that finds no smaller residual (`MOST_LOST`).
   - Supports `NewtonRaphson`, `ModifiedNewton`, `Hybrid`, and `InitialStiffness` with adaptive step cutting/growth, dual relative force & current-step energy tolerances, displacement-control reaction force scaling, and post-correction residual verification.
   - Commits continuum, bolt, bond-slip, and interface plastic state variables incrementally at every accepted load substep `lam_k` and evaluates continuum blocks in parallel across CPU cores via `rayon`.
 - **Strength Reduction Factor (`srf.rs`):**

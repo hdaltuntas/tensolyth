@@ -114,6 +114,30 @@ impl Window {
         }]);
     }
 
+    /// Where a text was drawn last.
+    fn find_text(&self, text: &str) -> Option<Pos2> {
+        self.shapes.iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text().contains(text) => {
+                Some(t.pos + 0.5 * t.galley.size())
+            }
+            _ => None,
+        })
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.find_text(text).is_some()
+    }
+
+    fn press_text(&mut self, text: &str) {
+        let at = self.find_text(text).unwrap_or_else(|| panic!("'{text}' is not shown"));
+        self.time += 1.0;
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.button(at, PointerButton::Primary, true);
+        self.button(at, PointerButton::Primary, false);
+        self.time += 1.0;
+        self.frame(vec![]);
+    }
+
     fn click_with(&mut self, p: [f64; 2], button: PointerButton) {
         let at = self.screen(p);
         self.time += 1.0;
@@ -1254,4 +1278,113 @@ fn exports_write_files_and_leave_the_window_alone() {
     w.app.export(Export::Svg, &dir.join("missing").join("a.svg"));
     assert!(w.app.status_text.starts_with("Export failed"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn geogrids_and_bolts_across_the_mesh_are_drawn() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawGeogrid;
+    w.click([13.0, 8.0]);
+    w.click([19.0, 8.0]);
+    w.click_with([19.0, 8.0], PointerButton::Secondary);
+    w.app.cad.tool = CadTool::DrawBolt;
+    w.app.cad.bolt.across = true;
+    w.click([12.0, 7.0]);
+    w.click([16.0, 5.0]);
+    assert!(w.app.remesh());
+    let m = w.model();
+    let grid = m.mesh.blocks.iter().find(|b| b.tag.as_deref() == Some("geogrid_1")).unwrap();
+    assert!(grid.ne() > 1 && m.bolts["geogrid_1"].tension_only);
+    let bolt = &w.app.drawing.bolts[0];
+    assert!(bolt.across && m.bolts.contains_key(bolt.tag()));
+    assert!(!m.mesh.hanging.is_empty());
+    m.validate().unwrap();
+}
+
+#[test]
+fn conditions_of_a_stage_are_shown_and_solved() {
+    use tensolyth_model::*;
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    let model = w.app.model.as_mut().unwrap();
+    let soil = model.region_material[&1].clone();
+    let stage = &mut model.stages[1];
+    stage.fixities = vec![
+        Fixity::sliding("left", Roller::Normal),
+        Fixity::sliding("right", Roller::Along(30.0)),
+    ];
+    stage.released = vec!["left".into(), "right".into()];
+    let spring = |name: &str, place| Spring {
+        name: name.into(),
+        place,
+        stiffness: [100.0, 50.0],
+        compression_only: false,
+    };
+    stage.springs = vec![
+        spring("bed", SpringPlace::Bed("right".into())),
+        spring("nodes", SpringPlace::Nodes("top".into())),
+    ];
+    stage.pore_rules.insert(soil, PoreRule::Overburden { ru: 0.1 });
+    stage.core_softening.insert(2, 50.0);
+    let points = vec![[0.0, 0.0], [20.0, 1.0]];
+    stage.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        q: [1.0, -5.0],
+        profile: Some(LoadProfile { vertical: false, points }),
+        ..EdgeLoad::default()
+    }));
+    stage.dynamics = Some(Dynamics {
+        record: vec![[0.0, 0.0], [0.05, 0.5], [0.1, 0.0]],
+        watch: vec![WatchPoint { name: "top".into(), at: [0.0, 10.0] }],
+        ..Dynamics::new(0.1, 5)
+    });
+    let before = w.model().stages.clone();
+    w.app.mode = WorkspaceMode::MeshAndResults;
+    w.app.editors.show_stages = true;
+    w.frame(vec![]);
+    for title in
+        ["Supports and springs of this stage", "Pore pressure rules", "Tunnel core", "Shaking"]
+    {
+        w.frame(vec![]);
+        w.press_text(title);
+    }
+    w.frame(vec![]);
+    assert!(w.shows("Compression only") && w.shows("Set factors"));
+    w.app.editors.show_boundaries = true;
+    w.app.editors.show_structures = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert_eq!(w.model().stages, before, "showing changes nothing");
+
+    let result = tensolyth_fem::run_model(w.model()).unwrap();
+    w.app.result = Some(result);
+    w.app.results_win.show_motion = true;
+    w.app.results_win.show_structures = true;
+    w.app.editors.show_stages = false;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.shows("Largest acceleration in the model"));
+    assert!(w.shows("Spring 'bed'"));
+}
+
+#[test]
+fn sliding_supports_and_beds_are_assigned_by_picking() {
+    let mut w = Window::open();
+    w.app.selected_stage = 1;
+    w.app.assign.tool = Some(AssignTool::Boundary);
+    let pick = |w: &mut Window| {
+        let segments = w.app.drawing.boundary_segments().unwrap();
+        let right = segments.iter().find(|s| s.ends.iter().all(|p| p[0] == 20.0)).unwrap();
+        w.app.assign.picked = vec![right.span.clone()];
+    };
+    pick(&mut w);
+    w.app.assign_to_boundary(BoundaryCommand::Slide);
+    pick(&mut w);
+    w.app.assign_to_boundary(BoundaryCommand::Bed(500.0));
+    let m = w.model();
+    m.validate().unwrap();
+    assert!(m.stages[0].fixities.is_empty() && m.stages[0].springs.is_empty());
+    let stage = &m.stages[1];
+    assert!(m.mesh.node_sets.contains_key(&stage.fixities[0].node_set));
+    assert!(m.mesh.edge_sets.contains_key(stage.springs[0].place.set()));
 }

@@ -98,7 +98,7 @@ fn lining_of_a_tunnel_in_three_parts_closes_step_by_step() {
     let settlement: Vec<f64> = res.stages.iter().map(|s| -1000.0 * crown(s)).collect();
     println!("crown settlement {settlement:.2?} mm");
     for s in &res.stages {
-        for (tag, _) in &s.beams {
+        for tag in s.beams.keys() {
             let n = thrust(s, tag);
             let (lo, hi) = n.iter().fold((0.0_f64, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
             println!("{}: {tag} N = {lo:.0} .. {hi:.0}", s.name);

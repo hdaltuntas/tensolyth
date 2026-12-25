@@ -337,6 +337,9 @@ mod tests {
                 initial_capacity_percent: 100.0,
                 section: None,
                 permeable: false,
+                yields_at: None,
+                offset: 0.0,
+                layer_of: None,
             };
             let s = LinerSection::plain(&liner);
             s.validate().unwrap();

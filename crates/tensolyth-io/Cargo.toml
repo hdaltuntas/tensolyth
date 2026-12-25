@@ -22,3 +22,6 @@ base64 = { workspace = true }
 
 [dev-dependencies]
 tensolyth-examples = { workspace = true }
+
+[lints]
+workspace = true

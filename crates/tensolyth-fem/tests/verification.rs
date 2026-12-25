@@ -65,7 +65,12 @@ fn test_elastic_1d_confined_compression_all_elements() {
         let mut region_material = BTreeMap::new();
         region_material.insert(1, "soil".into());
         let mut st = Stage::new("load");
-        st.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: q, qt: 0.0 }));
+        st.loads.push(StageLoad::Edge(EdgeLoad {
+            edge_set: "top".into(),
+            qn: q,
+            qt: 0.0,
+            ..EdgeLoad::default()
+        }));
         let model = Model {
             analysis: Analysis::PlaneStrain,
             mesh,
@@ -167,6 +172,9 @@ fn test_timoshenko_beam_cantilever_deflection() {
         initial_capacity_percent: 100.0,
         section: None,
         permeable: false,
+        yields_at: None,
+        offset: 0.0,
+        layer_of: None,
     };
     let l = 4.0;
     let p_load = -10.0;
@@ -221,13 +229,18 @@ fn test_seepage_dupuit_and_consolidation() {
     let model = tensolyth_examples::plaxis_dupuit_seepage().unwrap();
     let res = run_model(&model).unwrap();
     let head = res.stages[0].head.as_ref().unwrap();
-    // Upstream (x=0) head == 9.0, downstream (x=20) head == 3.0.
+    // Upstream (x=0) head == 9.0, downstream (x=20) head == 3.0 up to the tailwater and never above
+    // the seepage face.
     for (i, c) in model.mesh.coords.iter().enumerate() {
         if (c[0] - 0.0).abs() < 1e-6 {
             assert!((head[i] - 9.0).abs() < 1e-6);
         }
         if (c[0] - 20.0).abs() < 1e-6 {
-            assert!((head[i] - 3.0).abs() < 1e-6);
+            if c[1] <= 3.0 + 1e-9 {
+                assert!((head[i] - 3.0).abs() < 1e-6);
+            } else {
+                assert!(head[i] <= c[1] + 1e-6);
+            }
         }
     }
 
@@ -328,7 +341,7 @@ fn test_mixed_mesh_graded_sizing_natm_tunnel_and_b5_tieback() {
 
     let rs2 = tensolyth_examples::rs2_intro_tunnel_trench().unwrap();
     let res_rs2 = run_model(&rs2).unwrap();
-    assert_eq!(res_rs2.stages.len(), 2);
+    assert_eq!(res_rs2.stages.len(), 3);
 }
 
 #[test]
@@ -369,7 +382,12 @@ fn test_unilateral_contact_and_undrained_consolidation() {
     region_material.insert(1, "clay".into());
 
     let mut st1 = Stage::new("undrained_load");
-    st1.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: 100.0, qt: 0.0 }));
+    st1.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        qn: 100.0,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    }));
     let mut st2 = Stage::new("consolidated");
     st2.drained = true;
     st2.loads = st1.loads.clone();
@@ -715,6 +733,9 @@ fn test_mesher_polyline_edge_ordering_and_welded_buried_pile_toe() {
             initial_capacity_percent: 100.0,
             section: None,
             permeable: false,
+            yields_at: None,
+            offset: 0.0,
+            layer_of: None,
         },
     );
     let mut interfaces = BTreeMap::new();
@@ -911,6 +932,7 @@ fn test_within_stage_incremental_plasticity_and_structural_unloading() {
             pretension: 0.0,
             spacing_out_of_plane: 1.0,
             bond: None,
+            tension_only: false,
         },
     );
 
@@ -1000,7 +1022,12 @@ fn test_hoek_brown_srf_scaling_multilayer_k0_and_high_gauss_spr() {
     region_material.insert(1, "clay_uc".into());
 
     let mut st = Stage::new("high_gauss_load");
-    st.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: 100.0, qt: 0.0 }));
+    st.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        qn: 100.0,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    }));
     // Submerged water table at top of block (y = 6.0): UndrainedC is total stress so syy must equal -100 kPa!
     st.water = WaterCondition::piezo(vec![[0.0, 6.0], [4.0, 6.0]]).unwrap();
 
@@ -1061,8 +1088,12 @@ fn test_cad_custom_slope_auto_edges_pile_wiring_and_tlproj_bundle_roundtrip() {
     let base = tensolyth_examples::surcharge_elastic().unwrap();
     let mut transferred = transfer_model(&base, mesh);
     // Replace surcharge's "top" load with crest surcharge on "slope_1_edge_3".
-    transferred.stages[0].loads =
-        vec![StageLoad::Edge(EdgeLoad { edge_set: "slope_1_edge_3".into(), qn: 50.0, qt: 0.0 })];
+    transferred.stages[0].loads = vec![StageLoad::Edge(EdgeLoad {
+        edge_set: "slope_1_edge_3".into(),
+        qn: 50.0,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    })];
     // `transfer_model` + `populate_missing_structure_specs` must auto-wire pile_1, pile_1_ifL/R, and pat_bolt_1!
     assert!(transferred.liners.contains_key("pile_1"));
     assert!(transferred.interfaces.contains_key("pile_1_ifL"));
@@ -1120,6 +1151,7 @@ fn test_split_line_layers_settlement_and_pile_toe_on_layer_line() {
         edge_set: "top".into(),
         qn: 100.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     }));
     let res = run_model(&model).unwrap();
     let e_oed = |e: f64, nu: f64| e * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
@@ -1157,6 +1189,7 @@ fn test_cad_pit_polygon_does_not_restrain_the_ground() {
         edge_set: "top".into(),
         qn: 100.0,
         qt: 0.0,
+        ..EdgeLoad::default()
     }));
     let res = run_model(&model).unwrap();
     let e_oed = 1e4 * 0.7 / (1.3 * 0.4);

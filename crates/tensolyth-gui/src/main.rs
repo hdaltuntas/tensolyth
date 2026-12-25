@@ -4,6 +4,7 @@ mod assign;
 mod cad_tools;
 mod canvas_edit;
 mod capacity_window;
+mod conditions;
 mod contour;
 mod data_tips;
 mod editors;
@@ -45,8 +46,8 @@ use result_layers::{
 use results_tools::{
     field_label, paint_bcs_and_loads, paint_beam_diagrams, paint_principal_arrows, paint_rulers,
     show_balance_audit_window, show_contact_window, show_interpret_window,
-    show_mesh_quality_window, show_query_window, show_structures_window, DiagramKind, QueryPick,
-    ResultsWindows,
+    show_mesh_quality_window, show_motion_window, show_query_window, show_structures_window,
+    DiagramKind, QueryPick, ResultsWindows,
 };
 use srf_window::SrfState;
 use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
@@ -417,6 +418,8 @@ impl TensoLythApp {
         } else {
             let prefix = match command {
                 BoundaryCommand::Load(..) => "load",
+                BoundaryCommand::Slide => "support",
+                BoundaryCommand::Bed(_) => "bed",
                 _ => "seepage",
             };
             let name = self.drawing.add_boundary_group(prefix, picked);
@@ -1916,6 +1919,10 @@ impl TensoLythApp {
                         self.results_win.show_structures = true;
                         ui.close_menu();
                     }
+                    if ui.button("Motion of a Dynamic Stage").clicked() {
+                        self.results_win.show_motion = true;
+                        ui.close_menu();
+                    }
                     if ui.button("Support Capacity (M-N, V-N)").clicked() {
                         self.capacity.open = true;
                         ui.close_menu();
@@ -2061,6 +2068,7 @@ impl TensoLythApp {
                     CadTool::DrawLiner,
                     CadTool::DrawPile,
                     CadTool::DrawJoint,
+                    CadTool::DrawGeogrid,
                     CadTool::DrawSplitLine,
                     CadTool::DrawBolt,
                     CadTool::DrawBoltPattern,
@@ -2105,6 +2113,10 @@ impl TensoLythApp {
                     if self.cad.wall_sides != WallSides::Both {
                         ui.weak("Seen from the first point to the last.");
                     }
+                }
+                if self.cad.tool == CadTool::DrawGeogrid {
+                    ui.checkbox(&mut self.cad.geogrid_slips, "Slips in the ground")
+                        .on_hover_text("Interfaces on both sides");
                 }
                 if matches!(self.cad.tool, CadTool::DrawBolt | CadTool::DrawBoltPattern) {
                     self.cad.bolt.show(ui, &self.drawing);
@@ -2163,6 +2175,16 @@ impl TensoLythApp {
                         );
                     });
                 }
+                let mut on_arcs = !self.drawing.straight_arcs;
+                ui.checkbox(&mut on_arcs, "Nodes on true arcs")
+                    .on_hover_text("Circles and vaults drawn with many points get curved edges");
+                self.drawing.straight_arcs = !on_arcs;
+                ui.add(
+                    egui::DragValue::new(&mut self.drawing.radial_layers)
+                        .prefix("Radial rings: ")
+                        .range(0..=40),
+                )
+                .on_hover_text("Largest number of rings of elements around round openings");
                 ui.horizontal(|ui| {
                     if ui.button("NATM Tunnel...").clicked() {
                         self.cad.show_tunnel_designer = true;
@@ -2559,6 +2581,7 @@ impl TensoLythApp {
         );
         let cur_stage = shown.and_then(|r| r.stages.get(shown_stage));
         show_structures_window(ctx, &mut self.results_win, self.model.as_ref(), cur_stage);
+        show_motion_window(ctx, &mut self.results_win, cur_stage);
         show_contact_window(ctx, &mut self.results_win, self.model.as_ref(), shown, shown_stage);
         let up_to_shown: Vec<(usize, &StageResult)> = match (critical, shown) {
             (Some(_), _) => cur_stage.map(|st| (self.selected_stage, st)).into_iter().collect(),

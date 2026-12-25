@@ -9,7 +9,10 @@ use std::path::Path;
 use tensolyth_core::{Analysis, Drainage, Result, TensoLythError};
 use tensolyth_fem::{SolveResult, SrfResult, StageResult, TimePoint};
 use tensolyth_mesh::mesh_quality;
-use tensolyth_model::{InitialStressMode, Model, Stage, StageLoad, WaterCondition};
+use tensolyth_model::{
+    Fixity, InitialStress, InitialStressMode, LinerStrength, Model, PoreRule, Roller, SpringPlace,
+    Stage, StageLoad, WaterCondition,
+};
 use tensolyth_post::{
     beam_force_profile, bolt_profiles, compute_contact_resultants_with_analysis,
     gravity_equilibrium_budget, nodal_scalar_field, support_capacity, ScalarField, SectionPart,
@@ -124,6 +127,100 @@ fn water(w: &WaterCondition) -> String {
     }
 }
 
+fn points(line: &[[f64; 2]]) -> String {
+    list(line.iter().map(|p| format!("({}, {})", number(p[0]), number(p[1]))))
+}
+
+fn pore_rule(rule: &PoreRule) -> String {
+    match rule {
+        PoreRule::Dry => "dry".into(),
+        PoreRule::Line { polyline, hu } => {
+            let hu = hu.map_or("from its slope".into(), number);
+            format!("piezometric line {} with Hu {hu}", points(polyline))
+        }
+        PoreRule::Overburden { ru } => format!("Ru = {}", number(*ru)),
+        PoreRule::Grid { points } => format!("interpolated from {} points", points.len()),
+    }
+}
+
+fn support(f: &Fixity) -> String {
+    let held = match f.roller {
+        Some(Roller::Along(angle)) => format!("held at {}°", number(angle)),
+        Some(Roller::Normal) => "held across its surface".into(),
+        None => {
+            let parts = [(f.ux, "x"), (f.uy, "y"), (f.rz, "rotation")];
+            format!("held in {}", list(parts.iter().filter(|p| p.0).map(|p| p.1)))
+        }
+    };
+    format!("{} {held}", f.node_set)
+}
+
+/// What a stage has beyond regions, supports, loads, and water.
+fn stage_notes(s: &Stage) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    notes.extend(s.fixities.iter().map(support));
+    notes.extend(s.released.iter().map(|set| format!("{set} released")));
+    notes.extend(s.springs.iter().map(|k| {
+        let [a, b] = k.stiffness.map(number);
+        match &k.place {
+            SpringPlace::Nodes(set) => {
+                format!("springs '{}' at {set}: kx = {a}, ky = {b} kN/m/m", k.name)
+            }
+            SpringPlace::Bed(set) => {
+                let only = if k.compression_only { ", compression only" } else { "" };
+                format!("bed '{}' on {set}: kn = {a}, ks = {b} kPa/m{only}", k.name)
+            }
+        }
+    }));
+    notes.extend(
+        s.pore_rules.iter().map(|(m, rule)| format!("pore pressure in {m}: {}", pore_rule(rule))),
+    );
+    notes.extend(
+        s.core_support.iter().map(|(r, v)| format!("core {r} still supports {} %", number(*v))),
+    );
+    notes.extend(
+        s.core_softening.iter().map(|(r, v)| format!("core {r} softened to {} %", number(*v))),
+    );
+    if let Some(d) = &s.dynamics {
+        let peak = |r: &[[f64; 2]]| r.iter().map(|p| p[1].abs()).fold(0.0, f64::max);
+        notes.push(format!(
+            "shaking for {} s in {} steps, base acceleration up to {} m/s2",
+            number(d.duration),
+            d.steps,
+            number(peak(&d.record).max(peak(&d.vertical_record)))
+        ));
+        notes.extend(d.compliant_base.iter().map(|set| format!("compliant base {set}")));
+        notes.extend(d.free_field.iter().map(|set| format!("free field at {set}")));
+        notes.extend(d.viscous.iter().map(|set| format!("viscous boundary {set}")));
+    }
+    notes
+}
+
+fn initial_stress(i: &InitialStress) -> String {
+    let mut text = match i.mode {
+        InitialStressMode::Gravity => "gravity loading".to_string(),
+        InitialStressMode::K0Field => "K0 field".to_string(),
+        InitialStressMode::Field => match i.principal {
+            Some(p) => format!(
+                "principal stresses {} at {}°, {}, and {} kPa out of plane",
+                number(p.s1),
+                number(p.angle),
+                number(p.s3),
+                number(p.sz)
+            ),
+            None => "constant field".to_string(),
+        },
+        InitialStressMode::None => "none".to_string(),
+    };
+    if i.mode == InitialStressMode::K0Field {
+        text += &i.k0_z.map(|k| format!(", K0 = {} out of plane", number(k))).unwrap_or_default();
+        if i.locked != [0.0; 2] {
+            text += &format!(", locked in {} and {} kPa", number(i.locked[0]), number(i.locked[1]));
+        }
+    }
+    text
+}
+
 fn inputs(out: &mut String, model: &Model) {
     out.push_str("<h2>Model</h2>\n");
     let q = mesh_quality(&model.mesh);
@@ -134,18 +231,13 @@ fn inputs(out: &mut String, model: &Model) {
         Analysis::PlaneStrain => "plane strain",
         Analysis::Axisymmetric => "axisymmetric",
     };
-    let initial = match model.initial.mode {
-        InitialStressMode::Gravity => "gravity loading",
-        InitialStressMode::K0Field => "K0 field",
-        InitialStressMode::Field => "constant field",
-        InitialStressMode::None => "none",
-    };
     let s = &model.settings;
     let rows = [
         ("Analysis", analysis.to_owned()),
         ("Mesh", format!("{} nodes, {elements} elements ({})", model.mesh.nn(), list(types))),
         ("Smallest angle in the mesh", format!("{:.1}°", q.min_angle_deg)),
-        ("Initial stress", initial.into()),
+        ("Initial stress", initial_stress(&model.initial)),
+        ("Supports", list(model.fixities.iter().map(support))),
         ("Water before the first stage", water(&model.initial.water)),
         ("Solver", format!("{:?}, force tolerance {}", s.method, number(s.tol_force))),
     ];
@@ -234,6 +326,20 @@ fn inputs(out: &mut String, model: &Model) {
                     "–".into()
                 },
                 list(section),
+                match l.yields_at {
+                    None => "elastic".into(),
+                    Some(LinerStrength::Section) => "yields at the strength of its section".into(),
+                    Some(LinerStrength::Given { compression, tension, moment }) => format!(
+                        "yields at {} kN/m compression, {} kN/m tension, {} kNm/m",
+                        number(compression),
+                        number(tension),
+                        number(moment)
+                    ),
+                },
+                match &l.layer_of {
+                    Some(line) => format!("on {line}, {} m off", number(l.offset)),
+                    None => format!("{} m off", number(l.offset)),
+                },
             ]
         })
         .collect();
@@ -246,6 +352,8 @@ fn inputs(out: &mut String, model: &Model) {
         "Unit weight [kN/m3]",
         "Fresh shotcrete stiffness",
         "Section",
+        "Strength",
+        "Position",
     ];
     table(out, "Liners", &head, &rows);
 
@@ -261,7 +369,16 @@ fn inputs(out: &mut String, model: &Model) {
                 number(b.pretension),
                 number(b.spacing_out_of_plane),
                 bond.map_or("–".into(), |b| number(b.stiffness)),
-                bond.map_or("–".into(), |b| number(b.strength)),
+                bond.map_or("–".into(), |b| match b.friction * b.perimeter {
+                    0.0 => number(b.strength),
+                    _ => format!(
+                        "{} + friction {}° over {} m",
+                        number(b.strength),
+                        number(b.friction),
+                        number(b.perimeter)
+                    ),
+                }),
+                if b.tension_only { "tension only" } else { "–" }.into(),
             ]
         })
         .collect();
@@ -273,6 +390,7 @@ fn inputs(out: &mut String, model: &Model) {
         "Spacing [m]",
         "Bond stiffness [kN/m2]",
         "Bond strength [kN/m]",
+        "Notes",
     ];
     table(out, "Bolts and anchors", &head, &rows);
 
@@ -322,7 +440,20 @@ fn inputs(out: &mut String, model: &Model) {
         .map(|(i, s)| {
             let loads = s.loads.iter().map(|l| match l {
                 StageLoad::Edge(e) => {
-                    format!("qn = {}, qt = {} kPa on {}", number(e.qn), number(e.qt), e.edge_set)
+                    let mut text = format!(
+                        "qn = {}, qt = {} kPa on {}",
+                        number(e.qn),
+                        number(e.qt),
+                        e.edge_set
+                    );
+                    if e.q != [0.0; 2] {
+                        text += &format!(", qx = {}, qy = {} kPa", number(e.q[0]), number(e.q[1]));
+                    }
+                    if let Some(p) = &e.profile {
+                        let axis = if p.vertical { "y" } else { "x" };
+                        text += &format!(", times {} along {axis}", points(&p.points));
+                    }
+                    text
                 }
                 StageLoad::Point(p) => {
                     let [x, y] =
@@ -361,6 +492,7 @@ fn inputs(out: &mut String, model: &Model) {
             if s.seismic_kh != 0.0 || s.seismic_kv != 0.0 {
                 notes.push(format!("kh = {}, kv = {}", number(s.seismic_kh), number(s.seismic_kv)));
             }
+            notes.extend(stage_notes(s));
             notes
                 .extend(s.material_override.iter().map(|(r, m)| format!("region {r} becomes {m}")));
             vec![
@@ -441,6 +573,19 @@ fn solution(out: &mut String, model: &Model, result: &SolveResult) {
         }
     }
 
+    for s in &result.stages {
+        let Some(d) = &s.dynamic else { continue };
+        for (name, motion) in &d.points {
+            for (what, unit, k) in [("displacement", "ux [m]", 0), ("acceleration", "ax [m/s2]", 4)]
+            {
+                let points = d.time.iter().zip(motion).map(|(&t, m)| [t, m[k]]).collect();
+                let series = Series { name: what.into(), color: BLUE, points, dots: false };
+                let title = format!("{}: horizontal {what} of {name}", s.name);
+                figure(out, &chart_svg(&title, "Time in the stage [s]", unit, &[series]), &title);
+            }
+        }
+    }
+
     let mut rows = Vec::new();
     for (i, s) in result.stages.iter().enumerate() {
         for (field, sign, name) in [
@@ -491,8 +636,14 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
             let safety = [("concrete", SectionPart::Concrete), ("steel", SectionPart::Steel)]
                 .into_iter()
                 .filter_map(|(name, part)| Some(format!("{name} {:.2}", factor(part)?)));
+            let hinges = s.beam_plastic.get(tag).map(|p| p.iter().flatten().map(|r| r.abs()));
+            let hinge = match hinges.map(|h| h.fold(0.0, f64::max)) {
+                Some(largest) if largest > 0.0 => number(1000.0 * largest),
+                _ => "–".into(),
+            };
             liners.push(
-                [stage(), vec![tag.clone(), range(0), range(1), range(2), list(safety)]].concat(),
+                [stage(), vec![tag.clone(), range(0), range(1), range(2), list(safety), hinge]]
+                    .concat(),
             );
         }
         for b in bolt_profiles(model, s) {
@@ -533,7 +684,17 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
             );
         }
     }
-    if liners.is_empty() && bolts.is_empty() && contacts.is_empty() {
+    let springs: Vec<_> = result
+        .stages
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| {
+            s.springs.iter().map(move |(name, f)| {
+                vec![(i + 1).to_string(), s.name.clone(), name.clone(), number(f[0]), number(f[1])]
+            })
+        })
+        .collect();
+    if liners.is_empty() && bolts.is_empty() && contacts.is_empty() && springs.is_empty() {
         return;
     }
     out.push_str("<h2>Supports and interfaces</h2>\n");
@@ -545,6 +706,7 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
         "V [kN/m]",
         "M [kNm/m]",
         "Smallest safety factor",
+        "Largest hinge rotation [mrad]",
     ];
     table(out, "Liner forces", &head, &liners);
     let head =
@@ -559,6 +721,8 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
         "Resultant [kN/m]",
     ];
     table(out, "Interfaces", &head, &contacts);
+    let head = ["#", "Stage", "Spring", "Fx on the model [kN/m]", "Fy on the model [kN/m]"];
+    table(out, "Springs", &head, &springs);
 
     let Some(last) = result.last() else { return };
     for tag in last.beams.keys() {

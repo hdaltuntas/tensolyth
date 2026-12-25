@@ -161,7 +161,12 @@ mod tests {
             active_regions: Some(BTreeSet::from([1])),
             active_structures: BTreeSet::from(["wall".into()]),
             material_override: BTreeMap::from([(1, "grouted".into())]),
-            loads: vec![StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn: 20.0, qt: 0.0 })],
+            loads: vec![StageLoad::Edge(EdgeLoad {
+                edge_set: "top".into(),
+                qn: 20.0,
+                qt: 0.0,
+                ..EdgeLoad::default()
+            })],
             water: WaterCondition::piezo(vec![[0.0, 4.0]]).unwrap(),
             load_split: 0.4,
             reset_displacements: true,

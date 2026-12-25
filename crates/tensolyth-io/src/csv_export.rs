@@ -99,7 +99,8 @@ pub fn export_bolts_csv(path: &Path, model: &Model, stage: &StageResult) -> Resu
         "axial_limit_kN",
         "bond0_kN_m",
         "bond1_kN_m",
-        "bond_limit_kN_m",
+        "bond0_limit_kN_m",
+        "bond1_limit_kN_m",
         "yields",
         "slips",
     ])
@@ -122,7 +123,8 @@ pub fn export_bolts_csv(path: &Path, model: &Model, stage: &StageResult) -> Resu
                 format!("{:.4}", p.axial_limit),
                 optional(p.bond.map(|q| q[0])),
                 optional(p.bond.map(|q| q[1])),
-                optional(p.bond_limit),
+                optional(p.bond_limit.map(|l| l[0])),
+                optional(p.bond_limit.map(|l| l[1])),
                 p.yields().to_string(),
                 p.slips().to_string(),
             ])

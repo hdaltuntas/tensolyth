@@ -191,6 +191,13 @@ pub fn strength_reduction_with_progress(
         ));
     }
 
+    if let Some(stage) = model.stages.iter().find(|s| s.dynamics.is_some()) {
+        return Err(TensoLythError::Model(format!(
+            "stage '{}' is dynamic; strength reduction needs static stages, so use a seismic \
+             coefficient instead",
+            stage.name
+        )));
+    }
     let kept = opts.search_area.map(|_| KeptStrength {
         model,
         elements: model

@@ -34,7 +34,12 @@ fn model(mesh: Mesh, soil: MaterialSpec, stages: Vec<Stage>) -> Model {
 
 fn loaded(name: &str, qn: f64) -> Stage {
     let mut stage = Stage::new(name);
-    stage.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn, qt: 0.0 }));
+    stage.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        qn,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    }));
     stage
 }
 
@@ -168,15 +173,21 @@ fn slope_is_as_safe_in_any_law_with_its_strength() {
     let plain =
         MaterialSpec::mohr_coulomb("soil", 1e5, 0.3, 15.0, 20.0, 0.0, 20.0).with_rankine_apex(true);
     // All hold at 1.5 and fail at 1.74.
-    let expected = factor(plain.clone());
-    let hard = factor(MaterialSpec::hardening_soil("soil", 30_000.0, 15.0, 20.0, 20.0));
-    let soft = factor(MaterialSpec::soft_soil("soil", 0.05, 0.01, 15.0, 20.0, 20.0));
+    let mut jointed = plain.clone();
+    // Joints that dip out of the slope take some of its strength.
+    jointed.joint_sets = vec![JointSet { angle: 25.0, c: 5.0, phi: 15.0, psi: 0.0, sig_t: 0.0 }];
+    let soils = [
+        plain,
+        MaterialSpec::hardening_soil("soil", 30_000.0, 15.0, 20.0, 20.0),
+        MaterialSpec::soft_soil("soil", 0.05, 0.01, 15.0, 20.0, 20.0),
+        jointed,
+    ];
+    let [expected, hard, soft, jointed] = std::thread::scope(|scope| {
+        let runs = soils.map(|soil| scope.spawn(|| factor(soil)));
+        runs.map(|run| run.join().unwrap())
+    });
     assert!((hard - expected).abs() < 1e-9, "{hard} {expected}");
     assert!((soft - expected).abs() < 1e-9, "{soft} {expected}");
-    // Joints that dip out of the slope take some of it.
-    let mut jointed = plain;
-    jointed.joint_sets = vec![JointSet { angle: 25.0, c: 5.0, phi: 15.0, psi: 0.0, sig_t: 0.0 }];
-    let jointed = factor(jointed);
     assert!(jointed < expected - 0.1, "{jointed} {expected}");
 }
 
@@ -324,16 +335,18 @@ fn tunnels_stand_in_joint_networks() {
                 all.fold(0.0_f64, |m, v| m.max(v.abs()))
             };
             assert!(moved(0) < 1e-9, "{kind:?}: joints carry the stresses of the ground");
-            moved(1)
+            let all = result.stages[1].u.iter().flatten().filter(|v| v.is_finite());
+            (moved(1), all.map(|v| v * v).sum::<f64>().sqrt())
         };
         let (rough, smooth) = (most(30.0), most(20.0));
         println!(
             "{kind:?}: {:.3} and {:.3} mm, intact about {:.3}",
-            1e3 * rough,
-            1e3 * smooth,
+            1e3 * rough.0,
+            1e3 * smooth.0,
             1e3 * intact
         );
-        assert!(rough > intact && smooth > rough, "{kind:?}");
+        // The largest movement can be where no joint slips, so compare that of all the ground.
+        assert!(rough.0 > intact && smooth.1 > rough.1, "{kind:?}");
     }
 }
 

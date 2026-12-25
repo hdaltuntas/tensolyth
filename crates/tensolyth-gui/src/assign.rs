@@ -6,7 +6,8 @@ use std::ops::Range;
 use tensolyth_cad::{BoundarySegment, EdgeSpan};
 use tensolyth_core::Result;
 use tensolyth_model::{
-    EdgeLoad, FluxBC, HeadBC, Model, PointLoad, Stage, StageLoad, WaterCondition,
+    EdgeLoad, Fixity, FluxBC, HeadBC, Model, PointLoad, Roller, Spring, SpringPlace, Stage,
+    StageLoad, WaterCondition,
 };
 
 /// Stages an assignment applies to.
@@ -50,6 +51,10 @@ pub enum BoundaryCommand {
     Restrain(bool, bool),
     /// Pressure into the soil and shear.
     Load(f64, f64),
+    /// Hold the surface across it in some stages.
+    Slide,
+    /// Winkler bed with this stiffness across the surface.
+    Bed(f64),
     Head(f64),
     Flux(f64),
     SeepageFace,
@@ -80,6 +85,7 @@ pub struct AssignState {
     factor: f64,
     head: f64,
     flux: f64,
+    bed: f64,
 }
 
 impl Default for AssignState {
@@ -97,6 +103,7 @@ impl Default for AssignState {
             factor: 1.0,
             head: 8.0,
             flux: 0.0,
+            bed: 1e4,
         }
     }
 }
@@ -255,6 +262,17 @@ pub fn show_assign_panel(
                 if ui.button("Seepage face").clicked() {
                     command = Some(BoundaryCommand::SeepageFace);
                 }
+                ui.horizontal(|ui| {
+                    let hint = "Holds the surface across it, whichever way it faces";
+                    if ui.button("Slide").on_hover_text(hint).clicked() {
+                        command = Some(BoundaryCommand::Slide);
+                    }
+                    let drag = egui::DragValue::new(&mut state.bed).prefix("kn: ").speed(100.0);
+                    ui.add(drag.range(1.0..=1e12));
+                    if ui.button("Bed").on_hover_text("Winkler springs [kPa/m]").clicked() {
+                        command = Some(BoundaryCommand::Bed(state.bed));
+                    }
+                });
             });
         }
     }
@@ -354,7 +372,25 @@ pub fn apply_to_boundary(
     let range = scope.stages(selected, stages.len());
     for stage in &mut stages[range] {
         if let BoundaryCommand::Load(qn, qt) = command {
-            stage.loads.push(StageLoad::Edge(EdgeLoad { edge_set: name.into(), qn, qt }));
+            stage.loads.push(StageLoad::Edge(EdgeLoad {
+                edge_set: name.into(),
+                qn,
+                qt,
+                ..EdgeLoad::default()
+            }));
+            continue;
+        }
+        if command == BoundaryCommand::Slide {
+            stage.fixities.push(Fixity::sliding(name, Roller::Normal));
+            continue;
+        }
+        if let BoundaryCommand::Bed(kn) = command {
+            stage.springs.push(Spring {
+                name: name.into(),
+                place: SpringPlace::Bed(name.into()),
+                stiffness: [kn, 0.0],
+                compression_only: false,
+            });
             continue;
         }
         if !matches!(stage.water, WaterCondition::Seepage { .. }) {
@@ -371,7 +407,10 @@ pub fn apply_to_boundary(
                 }
                 BoundaryCommand::Flux(q) => flux_bcs.push(FluxBC { edge_set: name.into(), q }),
                 BoundaryCommand::SeepageFace => seepage_faces.push(name.into()),
-                BoundaryCommand::Restrain(..) | BoundaryCommand::Load(..) => {}
+                BoundaryCommand::Restrain(..)
+                | BoundaryCommand::Load(..)
+                | BoundaryCommand::Slide
+                | BoundaryCommand::Bed(_) => {}
             }
         }
     }

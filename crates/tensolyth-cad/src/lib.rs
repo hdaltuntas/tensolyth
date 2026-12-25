@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
+    add_bars_along, add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
     unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
 };
 use tensolyth_model::{ConcreteSection, LinerSection, LinerSpec, Mesh, SteelSection};
@@ -60,19 +60,17 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum CadLineKind {
+    #[default]
     Constraint,
     Split,
     Liner,
     Pile,
     /// Rock joint, fault, or other contact between ground and ground.
     Joint,
-}
-
-impl Default for CadLineKind {
-    fn default() -> Self {
-        Self::Constraint
-    }
+    /// Geotextile or geogrid, which takes tension only.
+    Geogrid,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,6 +106,12 @@ pub struct Drawing {
     pub element: ElementShape,
     #[serde(default)]
     pub grading: Option<MeshGrading>,
+    /// Leave mesh nodes on the straight pieces of circles and vaults instead of the true arc.
+    #[serde(default)]
+    pub straight_arcs: bool,
+    /// Largest number of rings of radial elements around tunnels and shafts.
+    #[serde(default)]
+    pub radial_layers: usize,
     /// Positions of point loads, where the mesh gets nodes.
     #[serde(default)]
     pub load_points: Vec<[f64; 2]>,
@@ -245,6 +249,7 @@ impl Drawing {
             kind: BoltKind::EndAnchored,
             bonded_length: 0.0,
             group: None,
+            across: false,
         });
     }
 
@@ -317,6 +322,8 @@ impl Drawing {
         for f in &faces {
             dom.add_seed(f.face.seed, f.region);
         }
+        dom.curved = !self.straight_arcs;
+        dom.rings = self.rings(&faces);
 
         let sz = self.size_field(&faces)?;
         let mut jointed = dom.clone();
@@ -328,10 +335,13 @@ impl Drawing {
 
         let mut rings: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for line in &self.lines {
-            if matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile)
-                && mesh.edge_sets.contains_key(&line.name)
-            {
-                mesh = add_beams(&mesh, &line.name, &line.name)?;
+            let is_support =
+                matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile | CadLineKind::Geogrid);
+            if is_support && mesh.edge_sets.contains_key(&line.name) {
+                mesh = match line.kind {
+                    CadLineKind::Geogrid => add_bars_along(&mesh, &line.name, &line.name)?,
+                    _ => add_beams(&mesh, &line.name, &line.name)?,
+                };
                 if let Some(ring) = &line.ring {
                     rings.entry(ring).or_default().push(&line.name);
                 }
@@ -523,6 +533,9 @@ impl LiningSystem {
             initial_capacity_percent: 100.0,
             section: Some(section),
             permeable: false,
+            yields_at: None,
+            offset: 0.0,
+            layer_of: None,
         };
         spec.validate()?;
         Ok(spec)

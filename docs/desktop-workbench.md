@@ -9,7 +9,7 @@ The top workflow bar guides modeling and analysis from draft geometry to post-pr
 1. **Geometry** — Draft polygonal soil/rock layers, excavation voids, slopes, or parametric circular/NATM tunnel sections, or import 2D DXF geometry.
 2. **Supports** — Place liners, double-sided interface piles/sheet-piles, single bolts, or spaced bolt patterns, and homogenize shotcrete + steel-rib sections in the Composite Lining Designer.
 3. **Fixity & Load** — Configure boundary restraints (`ux`, `uy`, `rz`), stage pressures/shears, and imposed displacements on auto-classified boundary sets.
-4. **Mesh** — Generate conforming `T6` meshes with local circular refinement zones and inspect preflight angle/area/aspect-ratio diagnostics.
+4. **Mesh** — Generate conforming `T3`, `T6`, `Q4`, or `Q8` meshes with local refinement zones, `Nodes on true arcs`, and `Radial rings` around round openings, and inspect preflight angle/area/aspect-ratio/Jacobian diagnostics.
 5. **Materials** — Define Elastic, Mohr-Coulomb (with optional Rankine apex), Drucker-Prager, Von Mises, Generalized Hoek-Brown, Modified Cam-Clay, Hardening Soil, Soft Soil, or layered elastic properties, residual strength, joint sets, drainage modes, and hydraulics.
 6. **Stages** — Manage staged excavations (`active_regions`), support installation (`active_structures`), relaxation (`load_split`), piezometric lines or FEA seepage BCs, and pseudo-static seismic coefficients (`kh`, `kv`).
 7. **Solve / Run SRF** — Execute multi-stage nonlinear FEA or Strength Reduction Factor stability on a background worker thread with live stage/load-factor/residual feedback and cooperative cancellation (`Cancel Solve`). If CAD geometry was modified since the last mesh, clicking `Solve` or `Run SRF` automatically remeshes and transfers model definitions first.
@@ -41,6 +41,12 @@ The tunnel designer can divide the excavation into heading, bench, and invert, l
 The bolt tools and the tunnel designer draw end-anchored bolts, fully bonded bolts, or tieback anchors with a grouted length. Bolts drawn with the same `Group` share properties and are installed together; an empty group makes a new one. `EA`, yield force `Ty`, and `Pre` (pretension) are per bolt in kN and divided by the out-of-plane spacing. They are set when a group is created and can be changed later under `Structure & Interface Properties`. The canvas draws grouted parts thicker.
 
 Pretension is the tendon force before the ground and the wall yield to it, so the force after the installation stage is lower.
+
+`Tension only (cable)` makes a bolt go slack in compression, and `Crosses the mesh` draws one that the mesh does not follow. `Geogrid / Geotextile` draws reinforcement that only pulls. Under `Structure & Interface Properties`, a liner can yield, sit off its line, and get another lining along the same line.
+
+### Supports, Springs and Shaking of a Stage
+
+`Supports and springs of this stage` in the Stage Manager adds supports, turns off those of the model, and places springs at nodes or beds along edges. `Pore pressure rules` sets the pore pressure of single materials, `Tunnel core` the support and softening of regions, and `Dynamic stage` the record, base, sides, and damping of an earthquake. `Motion of a Dynamic Stage` charts the watched points.
 
 ### Assigning on the Canvas
 

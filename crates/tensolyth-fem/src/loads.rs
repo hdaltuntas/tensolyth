@@ -3,7 +3,8 @@
 //! Fixes audit finding #11: guards `jac == 0` in `edge_traction_forces`.
 
 use crate::assembly::DofMap;
-use crate::elements::{edge_shape_1d, gauss_1d, BlockGeometry};
+use crate::elements::BlockGeometry;
+use crate::springs::edge_points;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tensolyth_core::{Analysis, ElemType, Result, TensoLythError};
 use tensolyth_model::{EdgeLoad, MaterialSpec, Mesh, PointLoad, StageLoad};
@@ -105,58 +106,21 @@ pub fn add_edge_load(
         .edge_sets
         .get(&load.edge_set)
         .ok_or_else(|| TensoLythError::Model(format!("unknown edge_set '{}'", load.edge_set)))?;
-    let gpts = gauss_1d(3);
-
     for edge in edges {
-        let key = if edge[0] < edge[1] { (edge[0], edge[1]) } else { (edge[1], edge[0]) };
-        let p0 = mesh.coords[edge[0]];
-        let p1 = mesh.coords[edge[1]];
-        let mid = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])];
-        let dx0 = p1[0] - p0[0];
-        let dy0 = p1[1] - p0[1];
-        // Candidate outward normal (right-hand side of p0->p1): [dy0, -dx0].
-        let mut sign = 1.0;
-        if let Some(&cent) = interior_map.get(&key) {
-            let dot = dy0 * (cent[0] - mid[0]) - dx0 * (cent[1] - mid[1]);
-            // If candidate points toward centroid, flip it so n_out points away from element.
-            if dot > 0.0 {
-                sign = -1.0;
-            }
-        }
-
-        let nn_e = edge.len();
-        for &(s, w) in &gpts {
-            let (n, dnds) = edge_shape_1d(nn_e, s);
-            let mut tx = 0.0;
-            let mut ty = 0.0;
-            let mut xg = 0.0;
-            for a in 0..nn_e {
-                let c = mesh.coords[edge[a]];
-                tx += dnds[a] * c[0];
-                ty += dnds[a] * c[1];
-                xg += n[a] * c[0];
-            }
-            let jac = tx.hypot(ty);
-            // FIX (Audit #11): guard against zero-length degenerate edges.
-            if jac <= 1e-15 {
-                continue;
-            }
-            // Outward unit normal n_out = sign * [ty, -tx] / jac.
-            let nx = sign * ty / jac;
-            let ny = -sign * tx / jac;
-            // Tangent rotated 90 deg CCW from n_out: t = [-ny, nx].
-            let tgx = -ny;
-            let tgy = nx;
-            // Pressure qn > 0 pushes against n_out: traction = -qn * n_out + qt * t.
-            let fx = -load.qn * nx + load.qt * tgx;
-            let fy = -load.qn * ny + load.qt * tgy;
-            let r_fac = if analysis == Analysis::Axisymmetric { xg.max(0.0) } else { 1.0 };
-            let wt = w * jac * r_fac;
-            for a in 0..nn_e {
-                let d = dm.u_dof[edge[a]];
+        for p in edge_points(mesh, analysis, edge, interior_map) {
+            let [nx, ny] = p.normal;
+            // The tangent is the outward normal turned by 90 degrees counterclockwise, and pressure
+            // acts against the normal.
+            let factor = load.profile.as_ref().map_or(1.0, |f| f.factor(p.at)) * p.weight;
+            let f = [
+                factor * (load.q[0] - load.qn * nx - load.qt * ny),
+                factor * (load.q[1] - load.qn * ny + load.qt * nx),
+            ];
+            for (&node, n) in edge.iter().zip(&p.shape) {
+                let d = dm.u_dof[node];
                 if d[0] != usize::MAX {
-                    f_ext[d[0]] += n[a] * fx * wt;
-                    f_ext[d[1]] += n[a] * fy * wt;
+                    f_ext[d[0]] += n * f[0];
+                    f_ext[d[1]] += n * f[1];
                 }
             }
         }

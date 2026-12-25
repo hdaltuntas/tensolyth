@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tensolyth_cad::{BoundarySegment, CadLineKind, Drawing, EdgeSpan, RegionFace};
 use tensolyth_core::ElemType;
 use tensolyth_mesh::point_in_polygon;
-use tensolyth_model::{EdgeLoad, Mesh, Model, Stage, StageLoad, WaterCondition};
+use tensolyth_model::{EdgeLoad, Mesh, Model, SpringPlace, Stage, StageLoad, WaterCondition};
 
 const MATERIAL_COLORS: [Color32; 8] = [
     Color32::from_rgb(58, 92, 126),
@@ -23,6 +23,7 @@ const GHOST: Color32 = Color32::from_rgb(120, 128, 140);
 pub const UNDEFORMED: Color32 = Color32::from_rgb(200, 204, 210);
 const BEAM: Color32 = Color32::YELLOW;
 const BOLT: Color32 = Color32::from_rgb(120, 240, 140);
+const SPRING: Color32 = Color32::from_rgb(130, 210, 255);
 const INTERFACE: Color32 = Color32::from_rgb(255, 150, 90);
 const WATER: Color32 = Color32::from_rgb(70, 190, 255);
 const LOAD: Color32 = Color32::from_rgb(255, 110, 110);
@@ -366,6 +367,11 @@ pub fn paint_cad_supports(
             painter.extend(Shape::dashed_line(&path, Stroke::new(2.5_f32, shade), 10.0, 4.0));
             continue;
         }
+        if l.kind == CadLineKind::Geogrid {
+            let shade = if installed(&l.name) { BOLT } else { faint(BOLT) };
+            painter.extend(Shape::dashed_line(&path, Stroke::new(2.5_f32, shade), 5.0, 3.0));
+            continue;
+        }
         if !matches!(l.kind, CadLineKind::Liner | CadLineKind::Pile) {
             painter.add(Shape::line(path, Stroke::new(1.5_f32, Color32::LIGHT_GRAY)));
             continue;
@@ -483,10 +489,14 @@ pub fn paint_mesh_supports(
     }
 }
 
-/// Traction of an edge load in world axes, with the solver's sign convention: positive `qn` pushes
+/// Traction of an edge load at a place in world axes, with the solver's sign convention: positive `qn` pushes
 /// into the soil and positive `qt` acts 90° counter-clockwise from the outward normal.
-fn traction(load: &EdgeLoad, outward: [f64; 2]) -> [f64; 2] {
-    [-load.qn * outward[0] - load.qt * outward[1], -load.qn * outward[1] + load.qt * outward[0]]
+fn traction(load: &EdgeLoad, outward: [f64; 2], at: [f64; 2]) -> [f64; 2] {
+    let factor = load.profile.as_ref().map_or(1.0, |p| p.factor(at));
+    [
+        factor * (load.q[0] - load.qn * outward[0] - load.qt * outward[1]),
+        factor * (load.q[1] - load.qn * outward[1] + load.qt * outward[0]),
+    ]
 }
 
 /// Draw the edge and point loads of `stage` as arrows in the direction they act.
@@ -501,18 +511,66 @@ pub fn paint_loads(
         match load {
             StageLoad::Edge(el) => {
                 let edges = model.mesh.edge_sets.get(&el.edge_set);
-                let edges: Vec<&Vec<usize>> = edges.into_iter().flatten().collect();
-                for edge in edges.iter().step_by((edges.len() / 16).max(1)) {
-                    let ends = [edge[0], edge[1]];
-                    if let Some(out) = outlines.outward(&model.mesh, ends, stage) {
-                        let tip = node_pos(ends[0]).lerp(node_pos(ends[1]), 0.5);
-                        paint_arrow(painter, tip, traction(el, out), 18.0);
-                    }
+                let edges = edges.into_iter().flatten().map(|e| [e[0], e[1]]);
+                let pushed = |ends: [usize; 2]| {
+                    let outward = outlines.outward(&model.mesh, ends, stage)?;
+                    let at = mean(ends.iter().map(|&n| model.mesh.coords[n]));
+                    Some((ends, traction(el, outward, at)))
+                };
+                let arrows: Vec<_> = edges.filter_map(pushed).collect();
+                let size = |q: [f64; 2]| q[0].hypot(q[1]);
+                let largest = arrows.iter().map(|a| size(a.1)).fold(0.0, f64::max);
+                for &(ends, q) in arrows.iter().step_by((arrows.len() / 16).max(1)) {
+                    let tip = node_pos(ends[0]).lerp(node_pos(ends[1]), 0.5);
+                    // Longer where a load with a profile is larger.
+                    paint_arrow(painter, tip, q, 6.0 + 12.0 * (size(q) / largest) as f32);
                 }
             }
             StageLoad::Point(pl) => {
                 if pl.node < model.mesh.nn() && outlines.node_is_active(pl.node, Some(stage)) {
                     paint_arrow(painter, node_pos(pl.node), [pl.fx, pl.fy], 30.0);
+                }
+            }
+        }
+    }
+}
+
+/// Draw the springs of a stage as zigzags behind the nodes or edges they hold.
+pub fn paint_springs(
+    painter: &Painter,
+    model: &Model,
+    outlines: &MeshOutlines,
+    stage: &Stage,
+    node_pos: impl Fn(usize) -> Pos2,
+) {
+    let zigzag = |at: Pos2, away: Vec2| {
+        let side = away.rot90();
+        let point = |i: usize| {
+            let wide = if i == 0 || i == 6 { 0.0 } else { [3.0, -3.0][i % 2] };
+            at + 2.5 * i as f32 * away + wide * side
+        };
+        painter.add(Shape::line((0..=6).map(point).collect(), Stroke::new(1.2_f32, SPRING)));
+    };
+    for s in &stage.springs {
+        match &s.place {
+            SpringPlace::Nodes(set) => {
+                let nodes = model.mesh.node_sets.get(set).map_or(&[][..], |n| &n[..]);
+                for &n in nodes.iter().step_by((nodes.len() / 24).max(1)) {
+                    if outlines.node_is_active(n, Some(stage)) {
+                        let upright = s.stiffness[1] >= s.stiffness[0];
+                        let away = if upright { Vec2::new(0.0, 1.0) } else { Vec2::new(-1.0, 0.0) };
+                        zigzag(node_pos(n), away);
+                    }
+                }
+            }
+            SpringPlace::Bed(set) => {
+                let edges = model.mesh.edge_sets.get(set).map_or(&[][..], |e| &e[..]);
+                for e in edges.iter().step_by((edges.len() / 24).max(1)) {
+                    let ends = [e[0], e[1]];
+                    if let Some(out) = outlines.outward(&model.mesh, ends, stage) {
+                        let at = node_pos(ends[0]).lerp(node_pos(ends[1]), 0.5);
+                        zigzag(at, Vec2::new(out[0] as f32, -out[1] as f32));
+                    }
                 }
             }
         }
@@ -626,7 +684,7 @@ mod tests {
     }
 
     fn edge_load(qn: f64, qt: f64) -> EdgeLoad {
-        EdgeLoad { edge_set: String::new(), qn, qt }
+        EdgeLoad { edge_set: String::new(), qn, qt, ..EdgeLoad::default() }
     }
 
     #[test]
@@ -649,8 +707,16 @@ mod tests {
         assert!(outward("pit_edge_3", &dug).is_none());
 
         // Pressure on the left side pushes right; shear there is 90 degrees from the normal.
-        assert!(close(traction(&edge_load(5.0, 0.0), [-1.0, 0.0]), [5.0, 0.0]));
-        assert!(close(traction(&edge_load(0.0, 5.0), [-1.0, 0.0]), [0.0, -5.0]));
+        assert!(close(traction(&edge_load(5.0, 0.0), [-1.0, 0.0], [0.0; 2]), [5.0, 0.0]));
+        assert!(close(traction(&edge_load(0.0, 5.0), [-1.0, 0.0], [0.0; 2]), [0.0, -5.0]));
+        // Half of a sideways load that fades out over 10 m of height.
+        let points = vec![[0.0, 1.0], [10.0, 0.0]];
+        let fading = EdgeLoad {
+            q: [8.0, 0.0],
+            profile: Some(tensolyth_model::LoadProfile { vertical: true, points }),
+            ..edge_load(0.0, 0.0)
+        };
+        assert!(close(traction(&fading, [-1.0, 0.0], [0.0, 5.0]), [4.0, 0.0]));
     }
 
     #[test]
@@ -707,7 +773,7 @@ mod tests {
             nodes.sort_by(|a, b| a.1.total_cmp(&b.1));
             nodes.into_iter().map(|(i, _)| i).collect()
         };
-        let edges = wall.chunks_exact(2).zip(wall[2..].iter().step_by(2));
+        let edges = wall.as_chunks::<2>().0.iter().zip(wall[2..].iter().step_by(2));
         let edges: Vec<Vec<usize>> = edges.map(|(c, &b)| vec![c[0], b, c[1]]).collect();
         let before = model.mesh.nn();
         model.mesh.edge_sets.insert("wall".into(), edges);

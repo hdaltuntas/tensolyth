@@ -11,7 +11,11 @@ const WALL: [&str; 3] = ["wall", "wall_ifL", "wall_ifR"];
 
 /// Wall with a pit 5 m deep in front and a tieback at mid-depth, before any stage is set up.
 fn anchored_wall(pretension: f64) -> (Model, BTreeSet<i32>) {
-    let mut d = Drawing::new(1.0);
+    anchored_wall_of(1.0, pretension)
+}
+
+fn anchored_wall_of(mesh_size: f64, pretension: f64) -> (Model, BTreeSet<i32>) {
+    let mut d = Drawing::new(mesh_size);
     d.add_rectangle("soil", 1, 0.0, 0.0, 30.0, 14.0);
     d.add_rectangle("pit", 2, 0.0, 9.0, 8.0, 5.0);
     d.add_line("wall", vec![[8.0, 14.0], [8.0, 5.0]], CadLineKind::Pile);
@@ -77,6 +81,22 @@ fn anchor_holds_the_wall_back() {
     println!("head moves {free:.4} m free, {held:.4} m held by {force:?}");
     assert!(free < 0.0, "the wall should lean into the pit");
     assert!(held > 0.7 * free, "held {held}, free {free}");
+}
+
+/// The anchor only shapes the mesh here, so the wall barely stands. Full Newton steps failed on
+/// about every fifth mesh.
+#[test]
+fn wall_near_failure_is_solved_on_any_mesh() {
+    let heads = std::thread::scope(|scope| {
+        let solve = |size: f64| {
+            let (mut model, ground) = anchored_wall_of(size, 0.0);
+            model.stages = vec![stage("wall", &WALL, None), stage("dig", &WALL, Some(&ground))];
+            wall_head_movement(&model, &run_model(&model).unwrap().stages[1])
+        };
+        let runs = [1.0, 1.1, 1.3, 1.5].map(|size| scope.spawn(move || solve(size)));
+        runs.map(|run| run.join().unwrap())
+    });
+    assert!(heads.iter().all(|u| (u / heads[0] - 1.0).abs() < 0.05), "{heads:?}");
 }
 
 #[test]

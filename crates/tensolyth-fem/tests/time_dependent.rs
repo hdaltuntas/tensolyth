@@ -50,7 +50,12 @@ fn weightless(mesh: Mesh, soil: MaterialSpec, stages: Vec<Stage>) -> Model {
 
 fn loaded(name: &str, qn: f64) -> Stage {
     let mut stage = Stage::new(name);
-    stage.loads.push(StageLoad::Edge(EdgeLoad { edge_set: "top".into(), qn, qt: 0.0 }));
+    stage.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        qn,
+        qt: 0.0,
+        ..EdgeLoad::default()
+    }));
     stage
 }
 
@@ -146,6 +151,7 @@ fn undrained_triangles_do_not_lock() {
             edge_set: "strip".into(),
             qn: 100.0,
             qt: 0.0,
+            ..EdgeLoad::default()
         }));
         model.settings.mixed_undrained = mixed;
         model.settings.gauss_order = order;

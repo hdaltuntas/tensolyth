@@ -4,9 +4,10 @@
 //! |---|---|---|
 //! | `EXTERNAL`, `MATERIAL`, `EXCAVATION` | region | split line |
 //! | `VOID` | void | split line |
-//! | `LINER`, `PILE`, `JOINT` | closed line | line |
+//! | `LINER`, `PILE`, `JOINT`, `GEOGRID` | closed line | line |
 //! | `LINER_IF_{ring}` | liner with an unbroken interface on its right side | same |
 //! | `BOLT_{tag}`, `BOND_{tag}` | - | bolt from head to anchor; `BOND` is grouted over its length |
+//! | `XBOLT_{tag}`, `XBOND_{tag}` | - | the same for bolts that cross the mesh |
 //! | `NETWORK_{name}` | its sides are joints of a network | same |
 //! | `WATER` | - | piezometric line |
 //! | any other | region | constraint line |
@@ -47,7 +48,9 @@ enum LayerKind {
     Joint,
     /// Name of a joint network.
     Network(String),
-    Bolt(BoltKind, String),
+    /// Kind, tag, and whether it crosses the mesh.
+    Bolt(BoltKind, String, bool),
+    Geogrid,
     Water,
     Other,
 }
@@ -87,9 +90,15 @@ fn layer_kind(layer: &str) -> LayerKind {
     } else if let Some(name) = is("NETWORK") {
         LayerKind::Network(name.to_string())
     } else if let Some(tag) = is("BOLT") {
-        LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string())
+        LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string(), false)
     } else if let Some(tag) = is("BOND") {
-        LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string())
+        LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string(), false)
+    } else if let Some(tag) = is("XBOLT") {
+        LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string(), true)
+    } else if let Some(tag) = is("XBOND") {
+        LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string(), true)
+    } else if is("GEOGRID").is_some() {
+        LayerKind::Geogrid
     } else if is("WATER").is_some() {
         LayerKind::Water
     } else {
@@ -316,9 +325,9 @@ pub fn import_dxf(path: &Path, scale: f64) -> Result<DxfImport> {
 
 impl DxfImport {
     fn add_layer(&mut self, kind: &LayerKind, shapes: Vec<Shape>, tol: f64) {
-        if let LayerKind::Bolt(bolt, tag) = kind {
+        if let LayerKind::Bolt(bolt, tag, across) = kind {
             for s in shapes {
-                self.add_bolt(*bolt, tag, &s.points);
+                self.add_bolt(*bolt, tag, *across, &s.points);
             }
             return;
         }
@@ -375,6 +384,7 @@ impl DxfImport {
             LayerKind::Liner(_) => ("liner", CadLineKind::Liner),
             LayerKind::Pile => ("pile", CadLineKind::Pile),
             LayerKind::Joint => ("joint", CadLineKind::Joint),
+            LayerKind::Geogrid => ("geogrid", CadLineKind::Geogrid),
             LayerKind::Other => ("dxf_line", CadLineKind::Constraint),
             LayerKind::Water => {
                 if self.water.is_empty() && !closed {
@@ -397,7 +407,7 @@ impl DxfImport {
         }
     }
 
-    fn add_bolt(&mut self, kind: BoltKind, tag: &str, points: &[[f64; 2]]) {
+    fn add_bolt(&mut self, kind: BoltKind, tag: &str, across: bool, points: &[[f64; 2]]) {
         let (kind, bonded) = match points {
             [_, _] => (kind, 0.0),
             [_, start, anchor] => (BoltKind::Tieback, dist(*start, *anchor)),
@@ -408,8 +418,15 @@ impl DxfImport {
         };
         let axis = (points[0], points[points.len() - 1]);
         let tag = if tag.is_empty() { "bolt" } else { tag };
-        if let Err(e) = self.drawing.add_bolts(tag, kind, bonded, &[axis]) {
-            self.notes.push(e.to_string());
+        match self.drawing.add_bolts(tag, kind, bonded, &[axis]) {
+            Ok(_) => self
+                .drawing
+                .bolts
+                .iter_mut()
+                .next_back()
+                .into_iter()
+                .for_each(|b| b.across = across),
+            Err(e) => self.notes.push(e.to_string()),
         }
     }
 }
@@ -468,6 +485,7 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
             (CadLineKind::Liner, None) => "LINER".into(),
             (CadLineKind::Pile, _) => "PILE".into(),
             (CadLineKind::Joint, _) => "JOINT".into(),
+            (CadLineKind::Geogrid, _) => "GEOGRID".into(),
         };
         add(layer, &l.vertices, false);
     }
@@ -477,14 +495,15 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
         }
     }
     for b in &drawing.bolts {
+        let x = if b.across { "X" } else { "" };
         match (b.kind, b.bonded_part()) {
             (BoltKind::Tieback, Some([start, anchor])) => {
-                add(format!("BOLT_{}", b.tag()), &[b.head, start, anchor], false);
+                add(format!("{x}BOLT_{}", b.tag()), &[b.head, start, anchor], false);
             }
             (BoltKind::FullyBonded, _) => {
-                add(format!("BOND_{}", b.tag()), &[b.head, b.anchor], false);
+                add(format!("{x}BOND_{}", b.tag()), &[b.head, b.anchor], false);
             }
-            _ => add(format!("BOLT_{}", b.tag()), &[b.head, b.anchor], false),
+            _ => add(format!("{x}BOLT_{}", b.tag()), &[b.head, b.anchor], false),
         }
     }
     let water = model.and_then(|(m, stage)| m.stages.get(stage)).map(|s| &s.water);
@@ -557,10 +576,13 @@ mod tests {
         d.add_line("hint", vec![[35.0, 12.0], [38.0, 12.0]], CadLineKind::Constraint);
         d.add_line("lining", vec![[22.0, 4.0], [24.0, 4.0]], CadLineKind::Liner);
         d.lines[4].ring = Some("tünel".into());
+        d.add_line("grid", vec![[32.0, 18.0], [38.0, 18.0]], CadLineKind::Geogrid);
         let rows = [([8.0, 18.0], [16.0, 15.0]), ([8.0, 16.0], [16.0, 13.0])];
         d.add_bolts("row", BoltKind::Tieback, 4.0, &rows).unwrap();
         d.add_bolts("nail", BoltKind::FullyBonded, 0.0, &[([30.0, 20.0], [31.0, 15.0])]).unwrap();
         d.add_bolts("end", BoltKind::EndAnchored, 0.0, &[([34.0, 20.0], [35.0, 15.0])]).unwrap();
+
+        d.bolts.last_mut().unwrap().across = true;
 
         let beds =
             NetworkKind::Parallel { angle: 0.0, spacing: 1.0, length: 0.0, persistence: 1.0 };
@@ -602,7 +624,7 @@ mod tests {
             assert!(e.lines.iter().any(|b| same(&b)), "{}", a.name);
         }
         let bolts = |d: &Drawing| -> Vec<_> {
-            let of = |b: &crate::CadBolt| (b.tag().to_string(), b.kind, b.head, b.anchor);
+            let of = |b: &crate::CadBolt| (b.tag().to_string(), b.kind, b.head, b.anchor, b.across);
             d.bolts.iter().map(of).collect()
         };
         assert_eq!(bolts(&e), bolts(&d));

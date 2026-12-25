@@ -262,7 +262,7 @@ fn extract_faces(nodes: &[[f64; 2]], edges: &[(usize, usize)], tol: f64) -> Vec<
     let edges = prune_dangling(nodes.len(), edges);
 
     // Half-edge `2e` runs along edge `e`, `2e + 1` against it, so `h ^ 1` is the twin of `h`.
-    let origin = |h: usize| if h % 2 == 0 { edges[h / 2].0 } else { edges[h / 2].1 };
+    let origin = |h: usize| if h.is_multiple_of(2) { edges[h / 2].0 } else { edges[h / 2].1 };
     let angle = |h: usize| {
         let (a, b) = (nodes[origin(h)], nodes[origin(h ^ 1)]);
         (b[1] - a[1]).atan2(b[0] - a[0])
@@ -375,7 +375,7 @@ fn interior_point(outline: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> [f64; 2] {
             }
         }
         xs.sort_by(f64::total_cmp);
-        for span in xs.chunks_exact(2) {
+        for span in xs.as_chunks::<2>().0 {
             let room = (span[1] - span[0]).min(band[1] - band[0]);
             if room > best.0 {
                 best = (room, [0.5 * (span[0] + span[1]), y]);

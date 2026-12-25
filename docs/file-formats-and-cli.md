@@ -57,10 +57,10 @@ cargo run --release --bin tensolyth-cli -- srf slope.tlproj --f-max 5 --exclude 
 # Write the critical state, on the verge of failure
 cargo run --release --bin tensolyth-cli -- srf slope.tlproj --vtu critical.vtu --svg band.svg --field gamma-max --html report.html --save solved.tlproj
 
-# List or run any of the 8 built-in geotechnical validation examples
+# List or run any of the 12 built-in geotechnical validation examples
 cargo run --release --bin tensolyth-cli -- example --list
 cargo run --release --bin tensolyth-cli -- example rs2_b5_embedded_tieback --vtu tieback.vtu
 
-# Execute the built-in benchmark suite
+# Solve all examples and compare them with their references
 cargo run --release --bin tensolyth-cli -- benchmark
 ```

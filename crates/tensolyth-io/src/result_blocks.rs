@@ -48,6 +48,10 @@ pub fn without_arrays(result: &SolveResult) -> SolveResult {
         iterations: s.iterations,
         time: s.time,
         time_steps: s.time_steps.clone(),
+        springs: s.springs.clone(),
+        beam_plastic: s.beam_plastic.clone(),
+        bond_limits: s.bond_limits.clone(),
+        dynamic: s.dynamic.clone(),
     };
     SolveResult { stages: result.stages.iter().map(stage).collect() }
 }

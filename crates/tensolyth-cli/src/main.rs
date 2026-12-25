@@ -1,5 +1,7 @@
 //! TensoLyth CLI — run geotechnical FEA models, SRF stability, validation benchmarks, and exports.
 
+mod benchmark;
+
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use tensolyth_core::TensoLythError;
@@ -213,11 +215,11 @@ enum Commands {
         #[command(flatten)]
         choice: StageChoice,
     },
-    /// Run all built-in geotechnical validation benchmarks and print a summary table.
+    /// Solve the built-in examples and compare them with known results.
     Benchmark,
 }
 
-fn load_any(path: &PathBuf) -> tensolyth_core::Result<tensolyth_model::Model> {
+fn load_any(path: &Path) -> tensolyth_core::Result<tensolyth_model::Model> {
     if path.extension().and_then(|e| e.to_str()) == Some("tlproj") {
         let (m, _) = load_project(path)?;
         Ok(m)
@@ -335,48 +337,7 @@ fn main() {
             println!("Solved example '{}' ({} stages).", ex.title, res.stages.len());
             files.write(&model, &res, only)
         })(),
-        Commands::Benchmark => (|| -> tensolyth_core::Result<()> {
-            println!(
-                "{:<26} {:>7} {:>9} {:>12} {}",
-                "Benchmark", "Stages", "Time(ms)", "Max|u|(m)", "Status"
-            );
-            println!("{}", "-".repeat(68));
-            let mut failed = 0usize;
-            for ex in tensolyth_examples::EXAMPLES {
-                let t0 = std::time::Instant::now();
-                match (ex.build)().and_then(|m| run_model_with_callbacks(&m, None, |_| {})) {
-                    Ok(res) => {
-                        let ms = t0.elapsed().as_millis();
-                        let max_u = res
-                            .last()
-                            .map(|st| {
-                                st.u.iter()
-                                    .filter(|p| p[0].is_finite() && p[1].is_finite())
-                                    .map(|p| p[0].hypot(p[1]))
-                                    .fold(0.0_f64, f64::max)
-                            })
-                            .unwrap_or(0.0);
-                        println!(
-                            "{:<26} {:>7} {:>9} {:>12.4e} PASS",
-                            ex.id,
-                            res.stages.len(),
-                            ms,
-                            max_u
-                        );
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        println!("{:<26} {:>7} {:>9} {:>12} FAIL ({e})", ex.id, "-", "-", "-");
-                    }
-                }
-            }
-            if failed > 0 {
-                return Err(tensolyth_core::TensoLythError::Convergence(format!(
-                    "{failed} benchmark(s) failed"
-                )));
-            }
-            Ok(())
-        })(),
+        Commands::Benchmark => benchmark::run(),
     };
 
     if let Err(e) = res {
@@ -388,6 +349,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn stages_are_chosen_by_number() {
@@ -407,5 +369,35 @@ mod tests {
     fn fields_have_names() {
         assert_eq!(field("gamma-max"), Ok(ScalarField::GammaMax));
         assert!(field("gamma").unwrap_err().contains("gamma-max"));
+    }
+
+    #[test]
+    fn command_lines_are_understood() {
+        Cli::command().debug_assert();
+        let parsed =
+            Cli::try_parse_from(["x", "srf", "a.tlproj", "--exclude", "rock", "--exclude", "fill"]);
+        let Ok(Cli { command: Commands::Srf { exclude, tol, .. } }) = parsed else { panic!() };
+        assert_eq!(exclude, ["rock", "fill"]);
+        assert_eq!(tol, SrfOptions::default().tol);
+        assert!(Cli::try_parse_from(["x", "run"]).is_err());
+        assert!(Cli::try_parse_from(["x", "example", "a", "--field", "nothing"]).is_err());
+    }
+
+    #[test]
+    fn models_are_read_by_their_extension() {
+        let model = tensolyth_examples::layered_k0().unwrap();
+        for extension in ["json", "tlproj"] {
+            let name = format!("cli_{}.{extension}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match extension {
+                "json" => tensolyth_io::save_model_json(&path, &model).unwrap(),
+                _ => save_project(&path, &model, None).unwrap(),
+            }
+            let back = load_any(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(back.stages, model.stages);
+            assert_eq!(back.mesh, model.mesh);
+        }
+        assert!(load_any(Path::new("missing.json")).is_err());
     }
 }
