@@ -1,0 +1,6 @@
+# CI and every checkout use this version, so that a new Rust release cannot break the checks.
+# After raising it, run clippy: new versions bring new warnings.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
