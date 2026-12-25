@@ -10,7 +10,7 @@ The top workflow bar guides modeling and analysis from draft geometry to post-pr
 2. **Supports** — Place liners, double-sided interface piles/sheet-piles, single bolts, or spaced bolt patterns, and homogenize shotcrete + steel-rib sections in the Composite Lining Designer.
 3. **Fixity & Load** — Configure boundary restraints (`ux`, `uy`, `rz`), stage pressures/shears, and imposed displacements on auto-classified boundary sets.
 4. **Mesh** — Generate conforming `T6` meshes with local circular refinement zones and inspect preflight angle/area/aspect-ratio diagnostics.
-5. **Materials** — Define Elastic, Mohr-Coulomb (with optional Rankine apex), Drucker-Prager, Von Mises, Generalized Hoek-Brown, or Modified Cam-Clay properties, drainage modes, and hydraulics.
+5. **Materials** — Define Elastic, Mohr-Coulomb (with optional Rankine apex), Drucker-Prager, Von Mises, Generalized Hoek-Brown, Modified Cam-Clay, Hardening Soil, Soft Soil, or layered elastic properties, residual strength, joint sets, drainage modes, and hydraulics.
 6. **Stages** — Manage staged excavations (`active_regions`), support installation (`active_structures`), relaxation (`load_split`), piezometric lines or FEA seepage BCs, and pseudo-static seismic coefficients (`kh`, `kv`).
 7. **Solve / Run SRF** — Execute multi-stage nonlinear FEA or Strength Reduction Factor stability on a background worker thread with live stage/load-factor/residual feedback and cooperative cancellation (`Cancel Solve`). If CAD geometry was modified since the last mesh, clicking `Solve` or `Run SRF` automatically remeshes and transfers model definitions first.
 8. **Results (Interpret)** — Inspect contours, deformed meshes, structural diagrams, yield modes, query lines, contact resultants, and equilibrium audits.
@@ -27,6 +27,10 @@ Before solving, the canvas shows how the selected stage is set up: regions colou
 ### Bolts and Anchors
 
 `Rock Joint / Contact` draws a discontinuity between ground and ground. `Pile` can have an interface on both sides or on one, seen from its first point to its last. `Point Load` places a force by click or by coordinates in the stages in scope; it keeps its position when the mesh changes. Below the global mesh size, choose the element type and a finer mesh near excavations, supports, and joints.
+
+`Joints...` opens the Joint Network window: parallel joints, cross-jointed beds, random Baecher joints, or Voronoi blocks, in all of the ground or in a box. `Another one` draws other joints with the same statistics. `Edit` next to a network in the Model Explorer opens it again, and `Update` replaces it. The strength of its joints is under `Structure & Interface Properties`, where an interface can be `Coulomb` or `Barton-Bandis` (`JRC`, `JCS`, `phi_r`).
+
+The Material Library shows in red what is wrong with the values of a material. Creep of Soft Soil needs stages with a duration.
 
 The Stage Manager sets K0, surface level, stress tensor, and water of the initial stresses, and the shotcrete stiffness per stage. K0, the van Genuchten parameters, the tilt of the permeability, water storage, and suction strength of each material are in the Material Library.
 

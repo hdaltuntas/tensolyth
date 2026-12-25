@@ -252,6 +252,8 @@ pub struct CadGeometry {
     pub drawing: Drawing,
     pub faces: Vec<CadFace>,
     pub segments: Vec<BoundarySegment>,
+    /// Joints of each network of the drawing.
+    joints: Vec<Vec<[[f64; 2]; 2]>>,
 }
 
 impl CadGeometry {
@@ -260,6 +262,9 @@ impl CadGeometry {
             drawing: drawing.clone(),
             faces: cad_faces(drawing, previous),
             segments: drawing.boundary_segments().unwrap_or_default(),
+            joints: (drawing.networks.iter())
+                .map(|n| drawing.network_joints(n).unwrap_or_default())
+                .collect(),
         }
     }
 
@@ -348,10 +353,11 @@ pub fn paint_cad_labels(
     }
 }
 
-/// Draw CAD lines and bolts, faint while they are not installed in `stage`.
+/// Draw CAD lines, joint networks, and bolts, faint while they are not installed in `stage`.
 pub fn paint_cad_supports(
     painter: &Painter,
     drawing: &Drawing,
+    geometry: Option<&CadGeometry>,
     model: Option<&Model>,
     stage: Option<&Stage>,
     to_screen: impl Fn([f64; 2]) -> Pos2,
@@ -367,6 +373,12 @@ pub fn paint_cad_supports(
     let installed =
         |tag: &str| !known(tag) || stage.is_some_and(|s| s.active_structures.contains(tag));
 
+    for (n, joints) in drawing.networks.iter().zip(geometry.map_or(&[][..], |g| &g.joints)) {
+        let shade = if installed(&n.name) { INTERFACE } else { faint(INTERFACE) };
+        for joint in joints.iter().filter(|_| n.visible) {
+            painter.line_segment(joint.map(&to_screen), Stroke::new(1.5_f32, shade));
+        }
+    }
     for l in drawing.lines.iter().filter(|l| l.visible) {
         let path: Vec<Pos2> = l.vertices.iter().map(|&p| to_screen(p)).collect();
         if l.kind == CadLineKind::Joint {

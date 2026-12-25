@@ -7,13 +7,14 @@
 //! | `LINER`, `PILE`, `JOINT` | closed line | line |
 //! | `LINER_IF_{ring}` | liner with an unbroken interface on its right side | same |
 //! | `BOLT_{tag}`, `BOND_{tag}` | - | bolt from head to anchor; `BOND` is grouted over its length |
+//! | `NETWORK_{name}` | its sides are joints of a network | same |
 //! | `WATER` | - | piezometric line |
 //! | any other | region | constraint line |
 //!
 //! A bolt with a third point between its ends is a tieback that is grouted from there on.
 
 use crate::geom::{dist, extent, is_simple_polygon};
-use crate::{BoltKind, CadLineKind, Drawing};
+use crate::{BoltKind, CadLineKind, Drawing, JointNetwork, NetworkKind};
 use dxf::entities::{Entity, EntityType, LwPolyline, Spline};
 use dxf::enums::{AcadVersion, Units};
 use std::collections::BTreeMap;
@@ -44,6 +45,8 @@ enum LayerKind {
     Liner(Option<String>),
     Pile,
     Joint,
+    /// Name of a joint network.
+    Network(String),
     Bolt(BoltKind, String),
     Water,
     Other,
@@ -81,6 +84,8 @@ fn layer_kind(layer: &str) -> LayerKind {
         LayerKind::Pile
     } else if is("JOINT").is_some() {
         LayerKind::Joint
+    } else if let Some(name) = is("NETWORK") {
+        LayerKind::Network(name.to_string())
     } else if let Some(tag) = is("BOLT") {
         LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string())
     } else if let Some(tag) = is("BOND") {
@@ -318,6 +323,15 @@ impl DxfImport {
             }
             return;
         }
+        if let LayerKind::Network(name) = kind {
+            let sides = |s: &Shape| s.points.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>();
+            let kind = NetworkKind::Drawn { joints: shapes.iter().flat_map(sides).collect() };
+            let name = if name.is_empty() { "network" } else { name };
+            if let Err(e) = self.drawing.add_network(JointNetwork::new(name, kind)) {
+                self.notes.push(e.to_string());
+            }
+            return;
+        }
         let is_outline =
             matches!(kind, LayerKind::External | LayerKind::Excavation | LayerKind::Void);
         let (pieces, whole): (Vec<Shape>, Vec<Shape>) = shapes
@@ -463,6 +477,11 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
         };
         add(layer, &l.vertices, false);
     }
+    for n in &drawing.networks {
+        for joint in drawing.network_joints(n)? {
+            add(format!("NETWORK_{}", n.name), &joint, false);
+        }
+    }
     for b in &drawing.bolts {
         match (b.kind, b.bonded_part()) {
             (BoltKind::Tieback, Some([start, anchor])) => {
@@ -550,6 +569,11 @@ mod tests {
         d.add_bolts("nail", BoltKind::FullyBonded, 0.0, &[([30.0, 20.0], [31.0, 15.0])]).unwrap();
         d.add_bolts("end", BoltKind::EndAnchored, 0.0, &[([34.0, 20.0], [35.0, 15.0])]).unwrap();
 
+        let beds = NetworkKind::Parallel { angle: 0.0, spacing: 1.0, length: 0.0, persistence: 1.0 };
+        let mut cracks = JointNetwork::new("cracks", beds);
+        cracks.area = vec![[26.0, 1.0], [29.0, 1.0], [29.0, 7.0], [26.0, 7.0]];
+        d.add_network(cracks).unwrap();
+
         let mut model = tensolyth_examples::surcharge_elastic().unwrap();
         model.mesh = d.to_mesh(ElemType::T3).unwrap();
         let mut active = model.mesh.regions().into_iter().collect::<std::collections::BTreeSet<_>>();
@@ -586,6 +610,9 @@ mod tests {
             d.bolts.iter().map(of).collect()
         };
         assert_eq!(bolts(&e), bolts(&d));
+        let joints = |d: &Drawing| d.network_joints(&d.networks[0]).unwrap();
+        assert_eq!((e.networks.len(), e.networks[0].name.as_str()), (1, "cracks"));
+        assert_eq!(joints(&e).len(), joints(&d).len());
         assert!(e.bolts[..2].iter().all(|b| (b.bonded_length - 4.0).abs() < 1e-9));
         assert!(e.to_mesh(ElemType::T3).is_ok());
     }

@@ -18,6 +18,10 @@
   - `CadLineKind::Pile`: Generates conforming `Beam2` pile/sheet-pile elements flanked by double-sided zero-thickness `Iface6` (`{name}_ifL`, `{name}_ifR`) soil-structure interfaces.
   - `CadLineKind::Joint`: Rock joint, fault, or other contact between ground and ground, tagged with the line name and active in every stage unless switched off. All joints are opened together (`insert_joints`): blocks come apart where joints cross or meet, the ground around a buried tip stays whole, and walls or linings crossed by a joint stay in one piece.
   - A new interface starts with 70 % of the strength of the weakest ground beside it.
+- **Joint Networks (`network.rs`):** `Drawing::networks` holds sets of joints made from a few values: `Parallel` rows with bridges of rock, `CrossJointed` beds, randomly placed `Baecher` joints, `Voronoi` blocks, or a list of `Drawn` joints such as those mapped on a face.
+  - Only the values are stored. The same `seed` gives the same joints on every machine, and they adapt when the drawing changes. `area` limits them to a polygon.
+  - All joints of a network share one interface named after it. They do not divide regions, so the blocks keep the material and stages of their region.
+  - Very short joints and near misses are cleaned up before meshing. `Drawing::grading` does not refine the mesh along networks.
 - **Point Loads (`Drawing::load_points`):** The mesh has a node at each position, and `PointLoad::at` finds it again after remeshing. Meshing fails if an edit leaves a load outside the ground.
 - **Mesh Settings (`meshing.rs`):** `Drawing::element` selects `T3`, `T6`, `Q4`, or `Q8`. `Drawing::grading` sets the size next to excavations, supports, and joints, growing with distance (`DistanceSize`).
 - **Bolts & Anchors (`bolts.rs`):** `CadBolt` has one of three types: `EndAnchored` (`BAR2`), `FullyBonded` (`BOND4` over its whole length, without a face plate), or `Tieback` (`TENDON3` free length and a `BOND4` grouted part of `bonded_length`).
@@ -43,9 +47,11 @@
     | `LINER_IF_{ring}` | Liner with an interface on its right side | Same |
     | `BOLT_{tag}` | - | End-anchored bolt from head to anchor; with a third point in between, a tieback grouted from there on |
     | `BOND_{tag}` | - | Fully bonded bolt |
+    | `NETWORK_{name}` | Joints of a network, one for each side | Same |
     | `WATER` | - | Piezometric line, set in all stages |
     | Any other | Region | Constraint line |
 
+  - Networks are written joint by joint and come back as `Drawn`, without the values that made them.
   - Importing onto `EXCAVATION` does not excavate anything; that is up to the stages.
 - **Snapping & Editing (`snap.rs`, `edit.rs`):** `Drawing::snap_to_point` and `snap_to_edge` find object snaps, and `Drawing::move_handle` drags a vertex with everything attached to it. It returns an error instead of a drawing in which a polygon crosses itself.
 

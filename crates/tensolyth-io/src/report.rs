@@ -82,19 +82,22 @@ fn list<T: ToString>(items: impl IntoIterator<Item = T>) -> String {
 /// Parameters of a material law, as they are named in project files.
 fn parameters(params: &impl Serialize) -> (String, String) {
     let unit = |key: &str| match key {
-        "e" | "c" | "sy" | "h" | "sigci" | "sig_t" | "p_min" | "p_ref" => " kPa",
-        "phi" | "psi" => "°",
+        "e" | "c" | "sy" | "h" | "sigci" | "sig_t" | "p_min" | "p_ref" | "e_n" | "g_n" | "e50"
+        | "eoed" | "eur" | "g0" => " kPa",
+        "phi" | "psi" | "angle" => "°",
         _ => "",
     };
     let Ok(serde_json::Value::Object(map)) = serde_json::to_value(params) else {
         return Default::default();
     };
     let law = map.get("model").and_then(|v| v.as_str()).unwrap_or("").replace('_', " ");
-    let text = map.iter().filter(|(k, _)| *k != "model").filter_map(|(k, v)| {
+    let text = map.iter().filter(|(k, _)| *k != "model" && *k != "law").filter_map(|(k, v)| {
         let value = match v {
             serde_json::Value::Number(n) => number(n.as_f64()?),
             serde_json::Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
             serde_json::Value::String(s) => s.replace('_', " "),
+            // A group of further values, such as the small-strain stiffness.
+            serde_json::Value::Object(_) => return Some(parameters(v).1),
             _ => return None,
         };
         Some(format!("{k} = {value}{}", unit(k)))
@@ -146,7 +149,14 @@ fn inputs(out: &mut String, model: &Model) {
     table(out, "Overview", &["Item", "Value"], &rows.map(|(a, b)| vec![a.into(), b]));
 
     let rows: Vec<_> = model.materials.iter().map(|(name, m)| {
-        let (law, params) = parameters(&m.params);
+        let (law, mut params) = parameters(&m.params);
+        if let Some(r) = &m.residual {
+            let left = parameters(&r.strength).1;
+            params += &format!("; residual at plastic strain {}: {left}", number(r.strain));
+        }
+        for set in &m.joint_sets {
+            params += &format!("; joint set: {}", parameters(set).1);
+        }
         let drainage = match m.drainage {
             Drainage::Drained => "drained",
             Drainage::UndrainedA => "undrained A",
@@ -206,10 +216,11 @@ fn inputs(out: &mut String, model: &Model) {
         vec![
             tag.clone(), format!("{:?}", i.law), number(i.kn), number(i.ks), number(i.c),
             number(i.phi), number(i.psi), number(i.sig_t),
+            if i.jcs > 0.0 { format!("{} / {}", number(i.jrc), number(i.jcs)) } else { "–".into() },
         ]
     }).collect();
     let head = ["Interface", "Law", "kn [kPa/m]", "ks [kPa/m]", "c [kPa]", "phi [°]", "psi [°]",
-        "Tensile strength [kPa]"];
+        "Tensile strength [kPa]", "JRC / JCS [kPa]"];
     table(out, "Interfaces and joints", &head, &rows);
 
     let regions = model.mesh.regions();

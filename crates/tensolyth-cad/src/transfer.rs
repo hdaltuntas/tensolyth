@@ -131,6 +131,9 @@ fn default_interface_spec(model: &Model, block: &ElementBlock, tag: &str) -> Int
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
             impermeable: false,
+            jrc: 0.0,
+            jcs: 0.0,
+            reduction: 1.0,
         })
 }
 

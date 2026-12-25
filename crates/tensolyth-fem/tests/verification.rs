@@ -903,6 +903,9 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
             law: InterfaceLaw::Goodman,
             initial_gap: 0.0,
             impermeable: false,
+            jrc: 0.0,
+            jcs: 0.0,
+            reduction: 1.0,
         },
     );
 

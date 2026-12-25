@@ -1,18 +1,28 @@
 //! Constitutive models (L3): Elastic, Mohr-Coulomb, Drucker-Prager, Von Mises,
-//! Generalized Hoek-Brown (2002), Modified Cam-Clay (Borja-Lee), and adaptive substepping.
+//! Generalized Hoek-Brown (2002), Modified Cam-Clay (Borja-Lee), Hardening Soil, Soft Soil (Creep),
+//! residual strengths, layered rock, joint sets, and adaptive substepping.
 
 pub mod drucker_prager;
 pub mod elastic;
+pub mod hardening_soil;
 pub mod hoek_brown;
+pub mod jointed;
 pub mod mcc;
 pub mod mohr_coulomb;
+pub mod soft_soil;
+pub mod softening;
 pub mod substep;
+mod surfaces;
 
 pub use drucker_prager::DruckerPrager;
-pub use elastic::LinearElastic;
+pub use elastic::{LayeredElastic, LinearElastic};
+pub use hardening_soil::HardeningSoil;
 pub use hoek_brown::HoekBrown;
+pub use jointed::JointedRock;
 pub use mcc::ModifiedCamClay;
 pub use mohr_coulomb::MohrCoulomb;
+pub use soft_soil::SoftSoil;
+pub use softening::Softening;
 
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4};
 use tensolyth_model::{ConstitutiveParams, MaterialSpec};
@@ -42,6 +52,18 @@ pub trait ConstitutiveModel: Send + Sync {
     }
     fn integrate(&self, sig_old: &Stress4, deps: &Strain4, q_old: &[f64])
         -> Result<MaterialOutput>;
+
+    /// Like `integrate`, for a step that takes `days`. It only matters for ground that creeps.
+    fn integrate_over(
+        &self,
+        sig_old: &Stress4,
+        deps: &Strain4,
+        q_old: &[f64],
+        days: f64,
+    ) -> Result<MaterialOutput> {
+        let _ = days;
+        self.integrate(sig_old, deps, q_old)
+    }
 
     /// How many times larger the deviatoric stress could be at the same mean stress before the
     /// ground yields: 1 on the yield surface, at most `MAX_STRENGTH_FACTOR`. `None` without a
@@ -76,7 +98,28 @@ fn mean_and_deviators(sig: &Stress4) -> (f64, f64, f64) {
 /// Build a boxed constitutive model from a `MaterialSpec`.
 pub fn build_material(spec: &MaterialSpec, apex_stiffness_ratio: f64) -> Result<Box<dyn ConstitutiveModel>> {
     spec.validate()?;
+    let intact = match spec.residual {
+        Some(residual) => Box::new(Softening::new(&spec.params, residual, apex_stiffness_ratio)?),
+        None => build_intact(spec, apex_stiffness_ratio)?,
+    };
+    Ok(match &spec.joint_sets[..] {
+        [] => intact,
+        sets => Box::new(JointedRock::new(intact, sets)),
+    })
+}
+
+/// The law without residual strength and joints.
+fn build_intact(spec: &MaterialSpec, apex_stiffness_ratio: f64) -> Result<Box<dyn ConstitutiveModel>> {
     match spec.params {
+        ConstitutiveParams::TransverselyIsotropic { e, e_n, nu, nu_n, g_n, angle } => {
+            Ok(Box::new(LayeredElastic::new(e, e_n, nu, nu_n, g_n, angle)?))
+        }
+        ConstitutiveParams::HardeningSoil { .. } => {
+            Ok(Box::new(HardeningSoil::new(&spec.params, spec.reduction)?))
+        }
+        ConstitutiveParams::SoftSoil { .. } => {
+            Ok(Box::new(SoftSoil::new(&spec.params, spec.reduction)?))
+        }
         ConstitutiveParams::Elastic { e, nu } => Ok(Box::new(LinearElastic::new(e, nu)?)),
         ConstitutiveParams::MohrCoulomb {
             e,

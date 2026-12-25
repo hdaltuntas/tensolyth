@@ -27,12 +27,13 @@ use crate::structural::{
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tensolyth_core::{Drainage, ElemType, PlasticFlag, Result, Strain4, Stress4};
 use tensolyth_model::{
-    InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, NonlinearMethod, Stage, WaterCondition,
+    ElementBlock, InitialStressMode, InterfaceLaw, MaterialSpec, Mesh, Model, NonlinearMethod, Stage,
+    WaterCondition,
 };
 
 /// Result of a single solved stage.
@@ -783,6 +784,29 @@ struct SubstepState {
     iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
 }
 
+/// Points of brittle rock that broke while the load step looked for equilibrium. Without this they
+/// could break and heal in turn from one iteration to the next.
+struct Broken {
+    /// For each point of a block, or nothing for blocks that are not brittle.
+    points: Vec<Vec<AtomicBool>>,
+    lam: Cell<f64>,
+    tries: Cell<usize>,
+}
+
+/// Tries in a load step before points stay broken. Steps with little breaking are done by then.
+const FREE_TRIES: usize = 5;
+
+impl Broken {
+    fn begin_try(&self, lam: f64) {
+        if self.lam.replace(lam) != lam {
+            self.tries.set(0);
+            let points = self.points.iter().flatten();
+            points.for_each(|p| p.store(false, Ordering::Relaxed));
+        }
+        self.tries.set(self.tries.get() + 1);
+    }
+}
+
 struct SubstepCommitOut {
     sig: Vec<Vec<Stress4>>,
     q: Vec<Vec<Vec<f64>>>,
@@ -1117,6 +1141,17 @@ where
         iface_plastic: state.iface_plastic.clone(),
     });
 
+    let brittle = |b: &ElementBlock| {
+        let spec = b.region.and_then(|r| region_specs.get(&r));
+        spec.is_some_and(|m| m.residual.is_some_and(|r| r.strain == 0.0))
+    };
+    let points = mesh.blocks.iter().zip(&state.sig).map(|(b, sig)| {
+        let count = if brittle(b) { sig.len() } else { 0 };
+        (0..count).map(|_| AtomicBool::new(false)).collect()
+    });
+    let broken =
+        Broken { points: points.collect(), lam: Cell::new(f64::NAN), tries: Cell::new(0) };
+
     let eval_from_sub = |u_vec: &[f64],
                          lam: f64,
                          want_k: bool,
@@ -1166,9 +1201,14 @@ where
                 && coupling.is_none()
                 && matches!(spec.drainage, Drainage::UndrainedA | Drainage::UndrainedB);
             let ndof_e = 2 * geom.nen;
+            let days = (lam - sub.lam) * duration / 86_400.0;
             let st_sig_b = &sub.sig[bi];
             let st_q_b = &sub.q[bi];
             let st_pe_b = &sub.pe[bi];
+            let broken_b = &broken.points[bi];
+            let keep_broken = broken.tries.get() > FREE_TRIES;
+            // Where the plastic strain of the rock is, next to that of its joints.
+            let rock = usize::from(!spec.joint_sets.is_empty());
 
             let eval_elem = |e: usize| -> Result<ContinuumElemOut> {
                 let cmod = materials.of(e);
@@ -1210,7 +1250,18 @@ where
                         deps[r] = sum;
                     }
 
-                    let res = cmod.integrate(&st_sig_b[idx], &deps, &st_q_b[idx])?;
+                    let old_q = &st_q_b[idx];
+                    let point = broken_b.get(idx).filter(|_| keep_broken && old_q[rock] == 0.0);
+                    let res = if point.is_some_and(|p| p.load(Ordering::Relaxed)) {
+                        let mut q = old_q.clone();
+                        q[rock] = f64::MIN_POSITIVE;
+                        cmod.integrate_over(&st_sig_b[idx], &deps, &q, days)?
+                    } else {
+                        cmod.integrate_over(&st_sig_b[idx], &deps, old_q, days)?
+                    };
+                    if let Some(point) = point.filter(|_| res.q[rock] > 0.0) {
+                        point.store(true, Ordering::Relaxed);
+                    }
                     let mut sig_tot = res.sig;
                     let mut dep = res.dep;
                     let mut pe_new = st_pe_b[idx];
@@ -1470,7 +1521,7 @@ where
                             InterfaceLaw::UnilateralNormal => {
                                 dm.gather_u(&state.u_origin, &state.rz, &state.slip)
                             }
-                            InterfaceLaw::Goodman => u_ref_g,
+                            InterfaceLaw::Goodman | InterfaceLaw::BartonBandis => u_ref_g,
                         };
                         let init_tr = state
                             .iface_init_tractions
@@ -1591,8 +1642,9 @@ where
     }
     let fixed_dofs: Vec<(usize, f64)> = fixed_map.into_iter().collect();
 
-    let time_steps = coupling.as_ref().zip(stage.time.as_ref());
-    let time_steps = time_steps.map(|(_, t)| TimeSteps { ends: t.schedule(), sudden_from: dm.ndof });
+    let creeps = region_specs.iter().any(|(r, m)| active_regions.contains(r) && m.creeps());
+    let time_steps = stage.time.as_ref().filter(|_| coupling.is_some() || creeps);
+    let time_steps = time_steps.map(|t| TimeSteps { ends: t.schedule(), sudden_from: dm.ndof });
     let mut settings = model.settings.clone();
     if coupling.is_some() {
         // The matrix changes with the time step, so it cannot be kept.
@@ -1611,6 +1663,7 @@ where
         cancel,
         time_steps.as_ref(),
         |u_try, lam, want_k| {
+            broken.begin_try(lam);
             let sub = sub_cell.borrow();
             let (ev, _) = eval_from_sub(u_try, lam, want_k, false, &sub)?;
             Ok(ev)
@@ -1624,13 +1677,13 @@ where
                 c_out
             };
             let mut sub = sub_cell.borrow_mut();
-            if let Some(c) = coupling.as_ref().filter(|_| duration > 0.0) {
+            if time_steps.is_some() {
                 let moved = dm.u_dof.iter().filter(|d| d[0] != usize::MAX);
                 let moved = moved.map(|d| u_conv[d[0]].hypot(u_conv[d[1]]));
                 course.push(TimePoint {
                     time: lam * duration,
                     max_disp: moved.fold(0.0, f64::max),
-                    max_excess: c.largest(u_conv),
+                    max_excess: coupling.as_ref().map_or(0.0, |c| c.largest(u_conv)),
                 });
             }
             sub.u_base = u_conv.to_vec();

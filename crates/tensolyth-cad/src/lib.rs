@@ -12,6 +12,7 @@ pub mod edit;
 mod geom;
 pub mod meshing;
 pub mod natm;
+pub mod network;
 pub mod regions;
 mod sides;
 pub mod snap;
@@ -25,6 +26,7 @@ pub use edit::*;
 pub use geom::is_simple_polygon;
 pub use meshing::*;
 pub use natm::*;
+pub use network::*;
 pub use regions::*;
 pub use snap::*;
 pub use transfer::*;
@@ -109,6 +111,8 @@ pub struct Drawing {
     /// Positions of point loads, where the mesh gets nodes.
     #[serde(default)]
     pub load_points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub networks: Vec<JointNetwork>,
 }
 
 impl Drawing {
@@ -130,6 +134,7 @@ impl Drawing {
             && !self.lines.iter().any(|l| l.name == n)
             && !self.bolts.iter().any(is_bolt)
             && !self.boundary_groups.iter().any(|g| g.name == n)
+            && !self.networks.iter().any(|j| j.name == n)
     }
 
     /// Whether both drawings give the same mesh, whatever is hidden.
@@ -139,6 +144,7 @@ impl Drawing {
             d.regions.iter_mut().for_each(|r| r.visible = true);
             d.lines.iter_mut().for_each(|l| l.visible = true);
             d.bolts.iter_mut().for_each(|b| b.visible = true);
+            d.networks.iter_mut().for_each(|n| n.visible = true);
             d
         };
         shown(self) == shown(other)
@@ -305,7 +311,9 @@ impl Drawing {
         }
 
         let sz = self.size_field(&faces)?;
-        let mut mesh = unstructured_mesh_sized(&dom, &sz, etype)?;
+        let mut jointed = dom.clone();
+        self.add_networks_to_domain(&mut jointed)?;
+        let mut mesh = unstructured_mesh_sized(&jointed, &sz, etype)?;
         self.check_load_points(&mesh)?;
         sides::add_side_sets(self, &dom, &mut mesh);
         boundary::add_group_sets(self, &dom, &mut mesh);
@@ -346,12 +354,12 @@ impl Drawing {
             mesh = insert_joined_interface(&mesh, &parts, InterfaceSide::Right)?;
         }
 
-        let joints: Vec<(&str, &str)> = self
-            .lines
-            .iter()
-            .filter(|l| l.kind == CadLineKind::Joint)
-            .map(|l| (l.name.as_str(), l.name.as_str()))
-            .collect();
+        let drawn = self.lines.iter().filter(|l| l.kind == CadLineKind::Joint).map(|l| &l.name);
+        let networks = self.networks.iter().map(|n| &n.name);
+        // A small area may have no joints.
+        let networks = networks.filter(|n| mesh.edge_sets.contains_key(*n));
+        let joints: Vec<(&str, &str)> =
+            drawn.chain(networks).map(|n| (n.as_str(), n.as_str())).collect();
         if !joints.is_empty() {
             mesh = insert_joints(&mesh, &joints)?;
         }

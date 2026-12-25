@@ -490,6 +490,73 @@ pub struct InterfacePointResult {
     pub flag: PlasticFlag,
 }
 
+/// Traction of a rough joint, and how it changes with the opening and the slip.
+struct RoughJoint {
+    traction: [f64; 2],
+    tangent: [[f64; 2]; 2],
+    /// Irreversible opening and slip in this step.
+    plastic: [f64; 2],
+    flag: PlasticFlag,
+}
+
+/// Barton-Bandis joint under the elastic trial traction. The strength is that at the final normal
+/// stress and the dilation that at the trial one. The strength starts from zero at separation.
+fn rough_joint(spec: &InterfaceSpec, sn_tr: f64, ts_tr: f64) -> RoughJoint {
+    let (kn, ks) = (spec.kn, spec.ks);
+    if sn_tr >= 0.0 {
+        return RoughJoint {
+            traction: [0.0; 2],
+            tangent: [[0.0; 2]; 2],
+            plastic: [0.0; 2],
+            flag: PlasticFlag::Tension,
+        };
+    }
+    let (n, tau) = (-sn_tr, ts_tr.abs());
+    if tau <= spec.barton_strength(n).0 {
+        return RoughJoint {
+            traction: [sn_tr, ts_tr],
+            tangent: [[kn, 0.0], [0.0, ks]],
+            plastic: [0.0; 2],
+            flag: PlasticFlag::Elastic,
+        };
+    }
+    let (dilation, bend) = spec.barton_dilation(n);
+    // The shear stress falls and the strength rises with the slip, so they meet once.
+    let (mut lo, mut hi) = (0.0, tau / ks);
+    let mut slip = 0.0;
+    for _ in 0..100 {
+        let (strength, slope) = spec.barton_strength(n + kn * slip * dilation);
+        let excess = tau - ks * slip - strength;
+        if excess.abs() <= 1e-12 * tau.max(1.0) {
+            break;
+        }
+        if excess > 0.0 {
+            lo = slip;
+        } else {
+            hi = slip;
+        }
+        let next = slip + excess / (ks + slope * kn * dilation);
+        slip = if lo < next && next < hi { next } else { 0.5 * (lo + hi) };
+    }
+    let slope = spec.barton_strength(n + kn * slip * dilation).1;
+    let sign = if ts_tr < 0.0 { -1.0 } else { 1.0 };
+    // Change of the slip and the normal pressure with the trial pressure and shear stress.
+    let give = ks + slope * kn * dilation;
+    let through = 1.0 + kn * slip * bend;
+    let slip_over = [-slope * through / give, 1.0 / give];
+    let n_over = [through + kn * dilation * slip_over[0], kn * dilation * slip_over[1]];
+    let tau_over = [-ks * slip_over[0], 1.0 - ks * slip_over[1]];
+    RoughJoint {
+        traction: [-(n + kn * slip * dilation), sign * (tau - ks * slip)],
+        tangent: [
+            [n_over[0] * kn, -n_over[1] * sign * ks],
+            [-sign * tau_over[0] * kn, tau_over[1] * ks],
+        ],
+        plastic: [slip * dilation, sign * slip],
+        flag: PlasticFlag::Shear,
+    }
+}
+
 /// Assemble active `IFACE4` / `IFACE6` block (Goodman Mohr-Coulomb with dilatant return mapping,
 /// persistent plastic uplift/slip history, and joint pore pressure; OR Unilateral Normal Contact).
 ///
@@ -608,6 +675,13 @@ pub fn assemble_interface<'a>(
                             0.0,
                         )
                     }
+                }
+                InterfaceLaw::BartonBandis => {
+                    let sn_tr = t0[0] + spec.kn * (gap_n - gp_p_old[0]);
+                    let ts_tr = t0[1] + spec.ks * (slip_s - gp_p_old[1]);
+                    let joint = rough_joint(spec, sn_tr, ts_tr);
+                    let gp_p = [0, 1].map(|k| gp_p_old[k] + joint.plastic[k]);
+                    (joint.traction[0], joint.traction[1], joint.tangent, gp_p, joint.flag, pj)
                 }
                 InterfaceLaw::Goodman => {
                     // Elastic trial effective tractions relative to accumulated plastic uplift/slip.

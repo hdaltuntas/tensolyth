@@ -9,7 +9,7 @@
 | L0 | `tensolyth-core` | Units, element types, analysis/drainage enums, unified error types |
 | L1 | `tensolyth-model` | `Mesh`, `MaterialSpec`, boundaries, stages, `SolverSettings`, cross-reference validation |
 | L2 | `tensolyth-mesh` | Structured (`T3`/`T6`/`Q4`/`Q8`) & unstructured `spade` CDT/Ruppert meshing, graded sizing, structural & zero-thickness interface topology |
-| L3 | `tensolyth-fem` | Elements (`Q4` B-bar, `T3`, `T6`, `Q8`), constitutive models (Elastic, Mohr-Coulomb + Rankine apex, Drucker-Prager, Von Mises, Hoek-Brown 2002, Modified Cam-Clay), Ruiz-equilibrated `faer` parallel Sparse LU + `rayon` assembly, staged seepage, `BEAM2`/`BAR2`/`BOND4`/`TENDON3`/`IFACE` mechanics, incremental substep nonlinear solver, SRF, 1D Terzaghi consolidation |
+| L3 | `tensolyth-fem` | Elements (`Q4` B-bar, `T3`, `T6`, `Q8`), constitutive models (Elastic, Mohr-Coulomb + Rankine apex, Drucker-Prager, Von Mises, Hoek-Brown 2002, Modified Cam-Clay, Hardening Soil, Soft Soil with creep, residual strength, layered and jointed rock), Ruiz-equilibrated `faer` parallel Sparse LU + `rayon` assembly, staged seepage, `BEAM2`/`BAR2`/`BOND4`/`TENDON3`/`IFACE` mechanics, incremental substep nonlinear solver, SRF, 1D Terzaghi consolidation |
 | L4 | `tensolyth-post` | Zienkiewicz-Zhu SPR stress recovery (`Default` & `High` quadrature), principal stresses, query line profiles, contact & equilibrium audits |
 | L5a | `tensolyth-cad` | Parametric 2D CAD modeler, automatic boundary edge classification, NATM tunnel & composite lining designers, remesh model transfer, DXF import/export |
 | L5b | `tensolyth-io` | `.tlproj` ZIP project bundle (`Drawing` + `Model` + `SolveResult` + `SrfResult`), JSON, ParaView VTU, CSV, HTML reports |

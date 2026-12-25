@@ -1,5 +1,6 @@
 //! Full Material Library, RS2-style Stage Manager, Boundary/Load, and Structure Editors.
 
+use crate::law_editor::{show_advanced_law, show_interface_law, show_weakening};
 use crate::stage_bar::add_stage;
 use std::collections::BTreeSet;
 use tensolyth_cad::bond_tag;
@@ -20,7 +21,7 @@ pub struct EditorWindows {
 
     pub selected_mat: String,
     pub new_mat_name: String,
-    pub new_mat_kind: usize, // 0=Elastic, 1=MC, 2=HB, 3=MCC, 4=DP, 5=VM
+    pub new_mat_kind: usize, // 0=Elastic, 1=MC, 2=HB, 3=MCC, 4=DP, 5=VM, 6=HS, 7=SS, 8=layered
     pub disturbance_d: f64,
 
     pub new_stage_name: String,
@@ -95,7 +96,7 @@ impl Default for EditorWindows {
 }
 
 /// Checkbox for a value that is worked out automatically unless given. Returns `true` if changed.
-fn optional_value(
+pub fn optional_value(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut Option<f64>,
@@ -248,6 +249,9 @@ pub fn show_material_editor(
                     "Modified Cam-Clay",
                     "Drucker-Prager",
                     "Von Mises",
+                    "Hardening Soil",
+                    "Soft Soil",
+                    "Layered elastic",
                 ];
                 egui::ComboBox::from_id_salt("new_mat_kind")
                     .selected_text(kinds[ed.new_mat_kind])
@@ -285,7 +289,19 @@ pub fn show_material_editor(
                             DpMatch::PlaneStrain,
                             19.0,
                         ),
-                        _ => MaterialSpec::von_mises(&name, 5e4, 0.3, 100.0, 0.0, 19.0),
+                        5 => MaterialSpec::von_mises(&name, 5e4, 0.3, 100.0, 0.0, 19.0),
+                        6 => MaterialSpec::hardening_soil(&name, 3e4, 5.0, 32.0, 19.0),
+                        7 => MaterialSpec::soft_soil(&name, 0.1, 0.02, 5.0, 25.0, 16.0),
+                        _ => MaterialSpec::elastic(&name, 0.0, 0.0, 25.0).with_params(
+                            ConstitutiveParams::TransverselyIsotropic {
+                                e: 1e7,
+                                e_n: 5e6,
+                                nu: 0.2,
+                                nu_n: 0.2,
+                                g_n: 2e6,
+                                angle: 0.0,
+                            },
+                        ),
                     };
                     ed.selected_mat = name.clone();
                     model.materials.insert(name, spec);
@@ -492,7 +508,9 @@ pub fn show_material_editor(
                         modified |= ui.add(egui::DragValue::new(sy).prefix("sy [kPa]: ").range(1.0..=1e6)).changed();
                         modified |= ui.add(egui::DragValue::new(h).prefix("H [kPa]: ").speed(100.0)).changed();
                     }
+                    params => modified |= show_advanced_law(ui, params),
                 }
+                modified |= show_weakening(ui, mat);
             }
             if let Some(copy) = clone_hb_spec {
                 let n = copy.name.clone();
@@ -1282,45 +1300,12 @@ pub fn show_structure_editor(
             });
             for (tag, iface) in &mut model.interfaces {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{tag} ({:?}):", iface.law));
+                    ui.label(format!("{tag}:"));
                     modified |= ui
                         .checkbox(&mut iface.impermeable, "Holds water back")
                         .on_hover_text("Even without a wall along it")
                         .changed();
-                    modified |= ui
-                        .add(egui::DragValue::new(&mut iface.kn).prefix("kn: ").speed(1e4))
-                        .changed();
-                    if iface.law == tensolyth_model::InterfaceLaw::Goodman {
-                        modified |= ui
-                            .add(egui::DragValue::new(&mut iface.ks).prefix("ks: ").speed(1e4))
-                            .changed();
-                        modified |= ui
-                            .add(egui::DragValue::new(&mut iface.c).prefix("c: ").speed(1.0))
-                            .changed();
-                        modified |= ui
-                            .add(
-                                egui::DragValue::new(&mut iface.phi)
-                                    .prefix("phi: ")
-                                    .speed(0.5)
-                                    .range(0.0..=89.0),
-                            )
-                            .changed();
-                        modified |= ui
-                            .add(
-                                egui::DragValue::new(&mut iface.psi)
-                                    .prefix("psi: ")
-                                    .speed(0.5)
-                                    .range(0.0..=iface.phi),
-                            )
-                            .changed();
-                        modified |= ui
-                            .add(
-                                egui::DragValue::new(&mut iface.sig_t)
-                                    .prefix("tension: ")
-                                    .range(0.0..=1e6),
-                            )
-                            .changed();
-                    }
+                    modified |= show_interface_law(ui, tag, iface);
                 });
             }
         });

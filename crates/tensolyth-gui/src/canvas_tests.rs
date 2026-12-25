@@ -409,6 +409,104 @@ fn joints_and_one_sided_walls_reach_the_model() {
 }
 
 #[test]
+fn joint_network_is_designed_drawn_and_solved() {
+    let mut w = Window::open();
+    w.app.cad.network.open = true;
+    let design = &mut w.app.cad.network.network;
+    design.kind = tensolyth_cad::NetworkKind::Parallel {
+        angle: 20.0,
+        spacing: 2.5,
+        length: 0.0,
+        persistence: 1.0,
+    };
+    w.frame(vec![]);
+    w.frame(vec![]);
+    let button = |w: &Window, label: &str| {
+        let text = |s: &egui::Shape| match s {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        };
+        w.shapes.iter().find_map(text).unwrap_or_else(|| panic!("no {label} in {:?}", w.texts()))
+    };
+    let click = |w: &mut Window, label: &str| {
+        let at = button(w, label);
+        w.button(at, PointerButton::Primary, true);
+        w.button(at, PointerButton::Primary, false);
+        w.frame(vec![]);
+    };
+    click(&mut w, "Add to the drawing");
+    assert_eq!(w.app.drawing.networks.len(), 1, "{}", w.app.cad.network.error);
+    let count = |w: &Window| w.app.drawing.network_joints(&w.app.drawing.networks[0]).unwrap().len();
+    let before = count(&w);
+    // The same name again changes the network instead of adding one.
+    if let tensolyth_cad::NetworkKind::Parallel { spacing, .. } = &mut w.app.cad.network.network.kind {
+        *spacing = 4.0;
+    }
+    w.frame(vec![]);
+    click(&mut w, "Update");
+    assert!(w.app.drawing.networks.len() == 1 && count(&w) < before);
+    assert!(w.says("joints (joint network)"));
+    w.ctrl(Key::Z);
+    assert_eq!(count(&w), before);
+
+    assert!(w.app.remesh());
+    let m = w.model();
+    assert_eq!(m.interfaces.keys().collect::<Vec<_>>(), ["joints"]);
+    assert!(m.stages.iter().all(|s| s.active_structures.contains("joints")));
+    assert!(tensolyth_fem::run_model(m).is_ok());
+}
+
+#[test]
+fn every_law_can_be_edited() {
+    use tensolyth_model::{ConstitutiveParams, InterfaceLaw, InterfaceSpec, MaterialSpec, SmallStrain};
+    let mut w = Window::open();
+    let mut hs = MaterialSpec::hardening_soil("hs", 3e4, 5.0, 32.0, 19.0);
+    if let ConstitutiveParams::HardeningSoil { small_strain, .. } = &mut hs.params {
+        *small_strain = Some(SmallStrain { g0: 1.2e5, gamma_07: 1.5e-4 });
+    }
+    let mut clay = MaterialSpec::soft_soil("clay", 0.1, 0.02, 5.0, 25.0, 16.0);
+    if let ConstitutiveParams::SoftSoil { mu_star, .. } = &mut clay.params {
+        *mu_star = Some(0.004);
+    }
+    let layered = MaterialSpec::elastic("layered", 0.0, 0.0, 25.0).with_params(
+        ConstitutiveParams::TransverselyIsotropic {
+            e: 1e7, e_n: 5e6, nu: 0.2, nu_n: 0.2, g_n: 2e6, angle: 30.0,
+        },
+    );
+    let mc = MaterialSpec::mohr_coulomb("mc", 5e4, 0.3, 15.0, 28.0, 0.0, 19.0);
+    let model = w.app.model.as_mut().unwrap();
+    for m in [&hs, &clay, &layered, &mc] {
+        model.materials.insert(m.name.clone(), m.clone());
+    }
+    let joint = InterfaceSpec::barton_bandis("rough", 1e6, 1e5, 8.0, 5e4, 28.0);
+    model.interfaces.insert("rough".into(), joint.clone());
+    assert_eq!(joint.law, InterfaceLaw::BartonBandis);
+    w.app.editors.show_materials = true;
+    let expected = [
+        ("hs", "gamma_0.7: "), ("clay", "Creep mu*"), ("layered", "+ Joint set"),
+        ("mc", "Loses strength after yielding"),
+    ];
+    for (name, text) in expected {
+        w.app.editors.selected_mat = name.into();
+        w.frame(vec![]);
+        w.frame(vec![]);
+        assert!(w.texts().iter().any(|t| t.contains(text)), "{name}: {:?}", w.texts());
+    }
+    w.app.editors.show_materials = false;
+    w.app.editors.show_structures = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    assert!(w.texts().iter().any(|t| t.contains("JRC: ")));
+    // Looking at values must not change them.
+    let m = w.model();
+    assert_eq!([&m.materials["hs"], &m.materials["clay"]], [&hs, &clay]);
+    assert_eq!([&m.materials["layered"], &m.materials["mc"]], [&layered, &mc]);
+    assert_eq!(m.interfaces["rough"], joint);
+}
+
+#[test]
 fn designed_tunnel_comes_with_supports_and_stages() {
     let mut w = Window::open();
     let cad = &mut w.app.cad;

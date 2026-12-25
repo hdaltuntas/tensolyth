@@ -101,6 +101,55 @@ fn critical_state_comes_back() {
 }
 
 #[test]
+fn advanced_laws_and_networks_come_back() {
+    use tensolyth_cad::{Drawing, JointNetwork, NetworkKind};
+    use tensolyth_model::*;
+    let dir = TempDir::new("laws");
+    let path = dir.file("a.tlproj");
+    let mut model = tensolyth_examples::surcharge_elastic().unwrap();
+    let mut sand = MaterialSpec::hardening_soil("sand", 3e4, 5.0, 32.0, 19.0);
+    if let ConstitutiveParams::HardeningSoil { small_strain, .. } = &mut sand.params {
+        *small_strain = Some(SmallStrain { g0: 1.2e5, gamma_07: 1.5e-4 });
+    }
+    let mut rock = MaterialSpec::mohr_coulomb("rock", 1e6, 0.2, 200.0, 35.0, 0.0, 25.0);
+    let strength = ResidualStrength::MohrCoulomb { c: 20.0, phi: 30.0, psi: 0.0, sig_t: 0.0 };
+    rock.residual = Some(Residual { strength, strain: 0.02 });
+    rock.joint_sets = vec![JointSet { angle: 60.0, c: 5.0, phi: 25.0, psi: 0.0, sig_t: 0.0 }];
+    let clay = MaterialSpec::soft_soil("clay", 0.1, 0.02, 5.0, 25.0, 16.0);
+    for m in [sand, rock, clay] {
+        model.materials.insert(m.name.clone(), m);
+    }
+    let joint = InterfaceSpec::barton_bandis("cracks", 1e6, 1e5, 8.5, 4e4, 28.0);
+    model.interfaces.insert("cracks".into(), joint);
+
+    let mut drawing = Drawing::new(1.0);
+    drawing.add_rectangle("ground", 1, 0.0, 0.0, 20.0, 10.0);
+    let kinds = [NetworkKind::Voronoi { size: 2.0 }, NetworkKind::Drawn { joints: vec![[[1.0, 1.0], [2.0, 3.0]]] }];
+    for kind in kinds {
+        drawing.add_network(JointNetwork::new("cracks", kind)).unwrap();
+    }
+    let bundle = ProjectBundle {
+        model: Some(model.clone()),
+        drawing: Some(drawing.clone()),
+        ..Default::default()
+    };
+    save_project_bundle(&path, &bundle).unwrap();
+    let back = load_project_bundle(&path).unwrap();
+    assert_eq!(back.drawing.unwrap(), drawing);
+    let read = back.model.unwrap();
+    assert_eq!(read.materials, model.materials);
+    assert_eq!(read.interfaces, model.interfaces);
+
+    let html = html_report(&model, &run_model(&model).unwrap(), None);
+    for part in [
+        "hardening soil", "g0 = 120000", "residual at plastic strain 0.02: c = 20", "joint set: angle = 60",
+        "BartonBandis", "8.5 / 40000",
+    ] {
+        assert!(html.contains(part), "{part} is missing");
+    }
+}
+
+#[test]
 fn older_damaged_and_newer_files() {
     let dir = TempDir::new("old");
     let path = dir.file("a.tlproj");

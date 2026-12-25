@@ -3,6 +3,7 @@
 //! NATM Tunnel Designer, and Composite Lining Designer).
 
 use crate::canvas_edit::{Drag, Selection};
+use crate::network_window::NetworkDesign;
 use tensolyth_cad::{
     bond_tag, default_bolt_spec, is_simple_polygon, parse_cli_coord, BoltKind, CadLineKind, Drawing,
     LiningSystem, PlacedTunnel, SnapKind, SnapQuery, TunnelLayout, TunnelSection, TunnelShape,
@@ -181,6 +182,8 @@ pub struct CadState {
     pub tunnel_released_percent: f64,
     pub tunnel_error: String,
 
+    pub network: NetworkDesign,
+
     pub show_lining_designer: bool,
     pub lining_cfg: LiningSystem,
 
@@ -228,6 +231,7 @@ impl Default for CadState {
             tunnel_stages: false,
             tunnel_released_percent: 40.0,
             tunnel_error: String::new(),
+            network: NetworkDesign::default(),
             show_lining_designer: false,
             lining_cfg: LiningSystem::default(),
             ref_zone_radius: 4.0,

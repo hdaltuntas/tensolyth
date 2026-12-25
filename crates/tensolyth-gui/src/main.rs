@@ -8,6 +8,8 @@ mod contour;
 mod data_tips;
 mod editors;
 mod history;
+mod law_editor;
+mod network_window;
 mod project_file;
 mod result_layers;
 mod results_tools;
@@ -45,6 +47,7 @@ use results_tools::{
     show_mesh_quality_window, show_query_window, show_structures_window, field_label, DiagramKind, QueryPick,
     ResultsWindows,
 };
+use network_window::show_network_window;
 use srf_window::SrfState;
 use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
 use stage_canvas::{
@@ -1329,7 +1332,8 @@ impl TensoLythApp {
                     painter.circle_filled(pt, 3.0_f32, egui::Color32::WHITE);
                 }
             }
-            paint_cad_supports(&painter, &self.drawing, model, stage, to_screen);
+            let geometry = self.post_cache.cad_geometry.as_ref();
+            paint_cad_supports(&painter, &self.drawing, geometry, model, stage, to_screen);
             // Restraints and loads belong to mesh nodes, so they are only known while the mesh
             // matches the drawing.
             let show_bcs = self.results_win.show_bc_overlays
@@ -1886,6 +1890,10 @@ impl TensoLythApp {
                         self.cad.show_tunnel_designer = true;
                         ui.close_menu();
                     }
+                    if ui.button("Joint Network").clicked() {
+                        self.cad.network.open = true;
+                        ui.close_menu();
+                    }
                     if ui.button("Composite Lining Designer").clicked() {
                         self.cad.show_lining_designer = true;
                         ui.close_menu();
@@ -2196,6 +2204,9 @@ impl TensoLythApp {
                         if ui.button("Lining...").clicked() {
                             self.cad.show_lining_designer = true;
                         }
+                        if ui.button("Joints...").on_hover_text("Joint network").clicked() {
+                            self.cad.network.open = true;
+                        }
                     });
                     ui.horizontal(|ui| {
                         if ui.button("+ Quick Slope").clicked() {
@@ -2280,6 +2291,23 @@ impl TensoLythApp {
                         }
                         if let Some(i) = del_l {
                             self.drawing.lines.remove(i);
+                        }
+                        let mut del_n = None;
+                        for (i, n) in self.drawing.networks.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut n.visible, "");
+                                ui.label(format!("{} (joint network)", n.name));
+                                if ui.small_button("Edit").clicked() {
+                                    self.cad.network.open = true;
+                                    self.cad.network.network = n.clone();
+                                }
+                                if ui.small_button("x").clicked() {
+                                    del_n = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_n {
+                            self.drawing.networks.remove(i);
                         }
                         let mut del_b = None;
                         for (i, b) in self.drawing.bolts.iter_mut().enumerate() {
@@ -2481,6 +2509,7 @@ impl TensoLythApp {
             {
                 self.tunnel_placed(&tunnel);
             }
+            show_network_window(ctx, &mut self.cad, &mut self.drawing);
             if let Some(spec) = show_lining_designer_window(ctx, &mut self.cad) {
                 if let Some(ref mut m) = self.model {
                     m.liners.insert(spec.name.clone(), spec);
