@@ -710,6 +710,14 @@ impl Window {
         meshes.filter(|m| m.texture_id != egui::TextureId::default()).collect()
     }
 
+    fn lines_of(&self, color: egui::Color32) -> usize {
+        let drawn = |s: &&egui::Shape| match s {
+            egui::Shape::LineSegment { stroke, .. } => stroke.color == color,
+            _ => false,
+        };
+        self.shapes.iter().filter(drawn).count()
+    }
+
     /// Lowest and highest place in the palette among the elements, over the drawn vertices.
     fn palette_use(&self) -> (f32, f32) {
         let mesh = self.contour_meshes()[0];
@@ -872,4 +880,36 @@ fn search_area_is_picked_on_the_canvas() {
     w.click([1.0, 1.0]);
     w.key(Key::Escape);
     assert!(!w.app.srf.picking_area && w.app.srf.first_corner.is_none());
+}
+
+#[test]
+fn every_field_draws_and_the_undeformed_outline_follows_the_scale() {
+    let mut w = Window::slope_with_srf();
+    for field in [
+        ScalarField::SxxTotal,
+        ScalarField::SyyTotal,
+        ScalarField::S1Total,
+        ScalarField::S3Total,
+        ScalarField::StrengthFactor,
+        ScalarField::Exx,
+        ScalarField::Eyy,
+        ScalarField::Ev,
+    ] {
+        for sign in [StressSign::TensionPositive, StressSign::CompressionPositive] {
+            w.app.selected_field = field;
+            w.app.results_win.stress_sign = sign;
+            w.frame(vec![]);
+            assert_eq!(w.contour_meshes().len(), 2, "{field:?} {sign:?}");
+        }
+    }
+    // Total and effective stresses are not mixed up in the cache.
+    assert!(!w.app.post_cache.total_spr_by_stage.is_empty());
+
+    let outline = |w: &mut Window, scale| {
+        w.app.deform_scale = scale;
+        w.frame(vec![]);
+        w.lines_of(stage_canvas::UNDEFORMED)
+    };
+    assert_eq!(outline(&mut w, 0.0), 0);
+    assert!(outline(&mut w, 20.0) > 10);
 }

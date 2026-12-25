@@ -2,7 +2,7 @@
 //! excavated regions, installed supports, restraints, loads, and the piezometric line.
 
 use egui::{Color32, FontId, Painter, Pos2, Shape, Stroke, Vec2};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tensolyth_cad::{BoundarySegment, CadLineKind, Drawing, EdgeSpan, RegionFace};
 use tensolyth_core::ElemType;
 use tensolyth_mesh::point_in_polygon;
@@ -19,6 +19,8 @@ const MATERIAL_COLORS: [Color32; 8] = [
     Color32::from_rgb(88, 94, 118),
 ];
 const GHOST: Color32 = Color32::from_rgb(120, 128, 140);
+/// Light enough to read over contours and the canvas alike.
+pub const UNDEFORMED: Color32 = Color32::from_rgb(200, 204, 210);
 const BEAM: Color32 = Color32::YELLOW;
 const BOLT: Color32 = Color32::from_rgb(120, 240, 140);
 const INTERFACE: Color32 = Color32::from_rgb(255, 150, 90);
@@ -33,6 +35,9 @@ pub struct MeshOutlines {
     sides: HashMap<(usize, usize), Vec<(i32, [usize; 2])>>,
     /// Continuum regions touching each node.
     node_regions: Vec<Vec<i32>>,
+    /// Boundary edges by position with the regions beside them, so the two faces of an interface
+    /// are one edge.
+    places: Vec<([[f64; 2]; 2], BTreeSet<i32>)>,
 }
 
 struct RegionOutline {
@@ -85,10 +90,26 @@ impl MeshOutlines {
                 .unwrap_or(middle);
             regions.insert(region, RegionOutline { edges, label_at });
         }
+        let mut places: BTreeMap<[[u64; 2]; 2], ([[f64; 2]; 2], BTreeSet<i32>, usize)> = BTreeMap::new();
+        for (region, edge) in sides.values().flatten() {
+            let ends = edge.map(|n| mesh.coords[n]);
+            // Adding zero turns -0 into 0, which has other bits.
+            let mut at = ends.map(|p| p.map(|v| (v + 0.0).to_bits()));
+            at.sort_unstable();
+            let place = places.entry(at).or_insert_with(|| (ends, BTreeSet::new(), 0));
+            place.1.insert(*region);
+            place.2 += 1;
+        }
+        // Both sides in one region: a joint through it, which bounds nothing.
+        let bounds = |(ends, beside, uses): (_, BTreeSet<i32>, usize)| {
+            (uses == beside.len()).then_some((ends, beside))
+        };
+        let places = places.into_values().filter_map(bounds).collect();
         Self {
             regions,
             sides,
             node_regions,
+            places,
         }
     }
 
@@ -106,6 +127,15 @@ impl MeshOutlines {
     pub fn node_is_active(&self, node: usize, stage: Option<&Stage>) -> bool {
         let regions = &self.node_regions[node];
         regions.is_empty() || regions.iter().any(|&r| is_active(stage, r))
+    }
+
+    /// Where the outer boundary and the edges of excavated regions were before deforming.
+    fn undeformed<'a>(
+        &'a self,
+        active: &'a BTreeSet<i32>,
+    ) -> impl Iterator<Item = [[f64; 2]; 2]> + 'a {
+        let inside = |beside: &BTreeSet<i32>| beside.len() > 1 && beside.is_subset(active);
+        self.places.iter().filter(move |(_, beside)| !inside(beside)).map(|(ends, _)| *ends)
     }
 
     /// Unit normal of a loaded edge pointing out of the active soil, or `None` if there is none.
@@ -403,6 +433,21 @@ pub fn paint_mesh_ghosts(
     }
 }
 
+/// Draw the outer and excavation boundaries where they were before the ground deformed.
+///
+/// Drawn over the contours, as ground moving into an excavation would cover them.
+pub fn paint_undeformed(
+    painter: &Painter,
+    outlines: &MeshOutlines,
+    active: &BTreeSet<i32>,
+    to_screen: impl Fn([f64; 2]) -> Pos2,
+) {
+    let stroke = Stroke::new(1.0_f32, UNDEFORMED);
+    for ends in outlines.undeformed(active) {
+        painter.line_segment(ends.map(&to_screen), stroke);
+    }
+}
+
 /// Label the regions of the mesh. Drawn after everything that could cover the text.
 pub fn paint_mesh_labels(
     painter: &Painter,
@@ -590,7 +635,6 @@ pub fn x_range<'a>(points: impl IntoIterator<Item = &'a [f64; 2]>) -> Option<(f6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     fn pit_model() -> Model {
         let mut drawing = Drawing::new(2.0);
@@ -672,5 +716,35 @@ mod tests {
             [[0.0, 8.5], [5.0, 8.0], [10.0, 4.0], [20.0, 4.0]]
         );
         assert!(piezo_path(&WaterCondition::None, 0.0, 20.0).is_empty());
+    }
+
+    #[test]
+    fn undeformed_outline_is_the_outer_boundary_and_excavations() {
+        let mut model = pit_model();
+        let length = |mesh: &Mesh, active: &[i32]| -> f64 {
+            let active = active.iter().copied().collect();
+            MeshOutlines::new(mesh).undeformed(&active).map(|[a, b]| distance(a, b)).sum()
+        };
+        // The pit is open at the top: 60 m around the ground, 14 m along its walls and floor.
+        assert!((length(&model.mesh, &[1, 2]) - 60.0).abs() < 1e-9);
+        assert!((length(&model.mesh, &[1]) - 74.0).abs() < 1e-9);
+
+        // An interface along a wall doubles its nodes but not the outline.
+        let wall: Vec<usize> = {
+            let on_wall = |p: &[f64; 2]| (p[0] - 6.0).abs() < 1e-9 && p[1] > 6.0 - 1e-9;
+            let nodes = model.mesh.coords.iter().enumerate().filter(|(_, p)| on_wall(p));
+            let mut nodes: Vec<_> = nodes.map(|(i, p)| (i, p[1])).collect();
+            nodes.sort_by(|a, b| a.1.total_cmp(&b.1));
+            nodes.into_iter().map(|(i, _)| i).collect()
+        };
+        let edges = wall.chunks_exact(2).zip(wall[2..].iter().step_by(2));
+        let edges: Vec<Vec<usize>> = edges.map(|(c, &b)| vec![c[0], b, c[1]]).collect();
+        let before = model.mesh.nn();
+        model.mesh.edge_sets.insert("wall".into(), edges);
+        let side = tensolyth_mesh::InterfaceSide::Left;
+        model.mesh = tensolyth_mesh::insert_interface(&model.mesh, "wall", "wall", side).unwrap();
+        assert!(model.mesh.nn() > before);
+        assert!((length(&model.mesh, &[1, 2]) - 60.0).abs() < 1e-9);
+        assert!((length(&model.mesh, &[1]) - 74.0).abs() < 1e-9);
     }
 }

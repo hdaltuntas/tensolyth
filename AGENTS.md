@@ -6,8 +6,8 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ## 0. Mevcut Durum (24 Aralık 2026)
 
-- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2.1 ve P2.2. **Sıradaki iş: P2.3** (dayanım faktörü, toplam gerilme ve birim deformasyon konturları, hayalet sınır).
-- **Doğrulama:** `cargo check` uyarısız, 147 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
+- **Tamamlanan:** P0, P1'in tamamı (P1.1–P1.5), P2.1, P2.2 ve P2.3. **Sıradaki iş: P2.4** (bulon/arayüz diyagramları, M-N / V-N kapasite zarfları, yeraltı suyu katmanları).
+- **Doğrulama:** `cargo check` uyarısız, 154 testin tamamı ve 8 benchmark geçiyor. CI (`.github/workflows/ci.yml`) her push'ta Windows üzerinde `check` ve testleri çalıştırıyor; benchmark'ları çalıştırmıyor.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -16,6 +16,7 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Enjeksiyonlu bulon veya ankraj kökü bir eklemi ya da arayüzlü duvarı kesiyorsa ağ üretimi nedenini söyleyip duruyor.
 - Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
 - SRF arama bölgesi dikdörtgendir ve elemanları merkezlerine göre ayırır. Ayarları projeye SRF sonucuyla birlikte kaydedilir; sonuç yoksa kaydedilmez.
+- Dayanım faktörü, toplam gerilme ve birim deformasyon konturları eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir (arayüz bunu söyler).
 - Mesnetler bütün aşamalarda geçerli; aşamalı mesnet P3.3'te.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
@@ -212,15 +213,15 @@ RS2'nin en güçlü yanı sınır çizgilerinden otomatik bölge çıkaran düzl
   - GUI üzerinden `SrfOptions` parametrelerini (`f_min`, `f_max`, tolerans, maksimum iterasyon) ve **SSR Arama Bölgesi / Hariç Tutulan Malzemeler** ayarını düzenlenebilir yap.
 
 ### P2.3 Eksik Kontur Alanları ve Deforme Görünüm Katmanları
-*Hedef dosyalar:* `crates/tensolyth-post/src/recovery.rs`, `crates/tensolyth-gui/src/results_tools.rs`, `crates/tensolyth-gui/src/main.rs`
+*Dosyalar:* `crates/tensolyth-fem/src/materials/` (`ConstitutiveModel::strength_factor`), `crates/tensolyth-post/src/recovery.rs`, `crates/tensolyth-gui/src/stage_canvas.rs` (`paint_undeformed`)
 
-- [ ] **Strength Factor (Dayanım Faktörü) Konturu:**
+- [x] **Strength Factor (Dayanım Faktörü) Konturu:**
   - Her düğüm/Gauss noktasında mevcut gerilme durumunun malzeme akma zarfına oranını (`MohrCoulomb`, `DruckerPrager`, `HoekBrown`, `MCC` için kapasite / talep oranı, RS2 `Strength Factor`) hesaplayan kontur alanı ekle.
-- [ ] **Toplam Gerilme ve Birim Deformasyon Konturları:** ($\gamma_{\max}$ tamamlandı: `ScalarField::GammaMax`; birim deformasyonlar `StageResult::strain` içinde.)
+- [x] **Toplam Gerilme ve Birim Deformasyon Konturları:**
   - Efektif gerilmelerin yanında **Toplam Gerilme** (`Sxx_tot`, `Syy_tot`, `S1_tot`, `S3_tot`) konturlarını ekle.
   - Birim deformasyon konturlarını (`exx`, `eyy`, hacimsel `ev` ve şev/tünel kayma bandını en net gösteren **Maksimum Kayma Birim Deformasyonu $\gamma_{\max}$**) ekle.
-- [ ] **Deforme Olmamış Hayalet Sınır (Undeformed Ghost Outline):**
-  - `deform_scale > 0` iken deforme ağın arkasında başlangıçtaki kazı ve dış sınır hatlarını ince gri referans çizgisi olarak göster.
+- [x] **Deforme Olmamış Hayalet Sınır (Undeformed Ghost Outline):** (Konturların üstüne çizilir; arkada kalsaydı tünele doğru kapanan zemin çizgiyi örterdi.)
+  - `deform_scale > 0` iken başlangıçtaki kazı ve dış sınır hatlarını ince gri referans çizgisi olarak göster.
 
 ### P2.4 Yapısal Diyagramlar, M-N / V-N Destek Kapasite Zarfları ve Yeraltı Suyu Katmanları
 *Hedef dosyalar:* `crates/tensolyth-post/src/contact_audit.rs`, `crates/tensolyth-gui/src/results_tools.rs`

@@ -77,6 +77,15 @@ pub fn nodal_average_stress(
     stage: &StageResult,
     region_filter: Option<i32>,
 ) -> Vec<Stress4> {
+    average_stress(mesh, stage, &stage.stress, region_filter)
+}
+
+fn average_stress(
+    mesh: &Mesh,
+    stage: &StageResult,
+    stress: &[Vec<Stress4>],
+    region_filter: Option<i32>,
+) -> Vec<Stress4> {
     let nn = mesh.nn();
     let mut sum = vec![[0.0; 4]; nn];
     let mut cnt = vec![0usize; nn];
@@ -91,7 +100,7 @@ pub fn nodal_average_stress(
                 continue;
             }
         }
-        let sig_b = &stage.stress[bi];
+        let sig_b = &stress[bi];
         if b.ne() == 0 || sig_b.is_empty() {
             continue;
         }
@@ -131,6 +140,29 @@ pub fn nodal_average_stress(
 /// Superconvergent Patch Recovery (Zienkiewicz-Zhu SPR) per region, with fixed mid-side
 /// averaging across all adjacent elements and region-aware boundary fallback (Fixes Post #1 & #2).
 pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
+    recover_stress(mesh, stage, &stage.stress)
+}
+
+/// `spr_stress` of the total stresses: effective stresses less steady and excess pore pressures.
+/// `NaN` for results from files that do not tell which stresses are total already.
+pub fn spr_total_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
+    let Some(total) = &stage.total_stress_regions else {
+        return vec![[f64::NAN; 4]; mesh.nn()];
+    };
+    let mut stress = stage.stress.clone();
+    for (bi, b) in mesh.continuum_blocks() {
+        if b.region.is_some_and(|r| total.contains(&r)) {
+            continue;
+        }
+        let water = stage.pore[bi].iter().zip(&stage.excess_pore[bi]);
+        for (s, (p, pe)) in stress[bi].iter_mut().zip(water) {
+            s[..3].iter_mut().for_each(|v| *v -= p + pe);
+        }
+    }
+    recover_stress(mesh, stage, &stress)
+}
+
+fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> Vec<Stress4> {
     let nn = mesh.nn();
     let geoms_def = build_geoms_for_post(mesh, Analysis::PlaneStrain, GaussOrder::Default);
     let mut geoms_high: Option<Vec<Option<tensolyth_fem::BlockGeometry>>> = None;
@@ -158,7 +190,7 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
                 continue;
             }
             reg_blocks.push(bi);
-            let sig_b = &stage.stress[bi];
+            let sig_b = &stress[bi];
             if b.ne() == 0 || sig_b.is_empty() {
                 continue;
             }
@@ -193,7 +225,7 @@ pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
         // Fit linear polynomial `[1, x - x0, y - y0]` at each corner node with >= 3 samples.
         let mut corner_poly: HashMap<usize, ([f64; 2], [[f64; 3]; 4])> = HashMap::new();
         let mut reg_nodal: BTreeMap<usize, Stress4> = BTreeMap::new();
-        let fallback = nodal_average_stress(mesh, stage, Some(reg));
+        let fallback = average_stress(mesh, stage, stress, Some(reg));
 
         for (&cn, samples) in &patches {
             if samples.len() >= 3 {
@@ -309,7 +341,17 @@ pub enum ScalarField {
     S1,
     S3,
     VonMises,
+    SxxTotal,
+    SyyTotal,
+    S1Total,
+    S3Total,
+    /// Strength over stress; see `ConstitutiveModel::strength_factor`.
+    StrengthFactor,
     EpsP,
+    Exx,
+    Eyy,
+    /// Volumetric strain.
+    Ev,
     /// Largest engineering shear strain in the plane, which shows shear bands best.
     GammaMax,
     Pore,
@@ -330,7 +372,15 @@ impl ScalarField {
             Self::S1 => "s1 (max) [kPa]",
             Self::S3 => "s3 (min) [kPa]",
             Self::VonMises => "q (von Mises) [kPa]",
+            Self::SxxTotal => "sxx total [kPa]",
+            Self::SyyTotal => "syy total [kPa]",
+            Self::S1Total => "s1 total (max) [kPa]",
+            Self::S3Total => "s3 total (min) [kPa]",
+            Self::StrengthFactor => "strength factor [-]",
             Self::EpsP => "eps_p [-]",
+            Self::Exx => "exx [-]",
+            Self::Eyy => "eyy [-]",
+            Self::Ev => "ev (volumetric) [-]",
             Self::GammaMax => "gamma_max [-]",
             Self::Pore => "pore pressure [kPa]",
             Self::ExcessPore => "excess pore [kPa]",
@@ -338,16 +388,21 @@ impl ScalarField {
         }
     }
 
+    /// Whether `of_stress` takes the total stress for this field, not the effective one.
+    pub fn is_total_stress(self) -> bool {
+        matches!(self, Self::SxxTotal | Self::SyyTotal | Self::S1Total | Self::S3Total)
+    }
+
     /// The value of a stress field, tension positive; `None` for fields that are not stresses.
     pub fn of_stress(self, s: &Stress4) -> Option<f64> {
         let principal = || principal_stresses(s);
         let value = match self {
-            Self::Sxx => s[0],
-            Self::Syy => s[1],
+            Self::Sxx | Self::SxxTotal => s[0],
+            Self::Syy | Self::SyyTotal => s[1],
             Self::Szz => s[2],
             Self::Txy => s[3],
-            Self::S1 => principal().s1,
-            Self::S3 => principal().s3,
+            Self::S1 | Self::S1Total => principal().s1,
+            Self::S3 | Self::S3Total => principal().s3,
             Self::VonMises => principal().von_mises,
             _ => return None,
         };
@@ -355,7 +410,7 @@ impl ScalarField {
     }
 }
 
-/// Sign convention for showing stresses. Results are always stored tension positive.
+/// Sign convention for showing stresses and strains. Results are always stored tension positive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum StressSign {
     #[default]
@@ -373,7 +428,12 @@ impl StressSign {
         match (self, field) {
             (Self::CompressionPositive, S1) => (S3, -1.0),
             (Self::CompressionPositive, S3) => (S1, -1.0),
-            (Self::CompressionPositive, Sxx | Syy | Szz | Txy) => (field, -1.0),
+            (Self::CompressionPositive, S1Total) => (S3Total, -1.0),
+            (Self::CompressionPositive, S3Total) => (S1Total, -1.0),
+            (
+                Self::CompressionPositive,
+                Sxx | Syy | Szz | Txy | SxxTotal | SyyTotal | Exx | Eyy | Ev,
+            ) => (field, -1.0),
             _ => (field, 1.0),
         }
     }
@@ -383,8 +443,14 @@ impl StressSign {
         use ScalarField::*;
         match (self, field) {
             (_, Pore | ExcessPore) => "compression +",
-            (Self::TensionPositive, Sxx | Syy | Szz | Txy | S1 | S3) => "tension +",
-            (Self::CompressionPositive, Sxx | Syy | Szz | Txy | S1 | S3) => "compression +",
+            (
+                sign,
+                Sxx | Syy | Szz | Txy | S1 | S3 | SxxTotal | SyyTotal | S1Total | S3Total | Exx
+                | Eyy | Ev,
+            ) => match sign {
+                Self::TensionPositive => "tension +",
+                Self::CompressionPositive => "compression +",
+            },
             _ => "",
         }
     }
@@ -421,14 +487,30 @@ pub fn nodal_scalar_field(mesh: &Mesh, stage: &StageResult, field: ScalarField) 
             let sigs = spr_stress(mesh, stage);
             sigs.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
         }
+        ScalarField::SxxTotal
+        | ScalarField::SyyTotal
+        | ScalarField::S1Total
+        | ScalarField::S3Total => {
+            let sigs = spr_total_stress(mesh, stage);
+            sigs.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
+        }
+        ScalarField::StrengthFactor if stage.strength_factor.is_empty() => vec![f64::NAN; nn],
+        ScalarField::StrengthFactor => {
+            average_gp_scalar(mesh, stage, &stage.strength_factor, false)
+        }
         ScalarField::EpsP => average_gp_scalar(mesh, stage, &stage.eps_p, false),
-        ScalarField::GammaMax => {
+        ScalarField::Exx | ScalarField::Eyy | ScalarField::Ev | ScalarField::GammaMax => {
             if stage.strain.is_empty() {
                 return vec![f64::NAN; nn];
             }
-            let gamma = |e: &[f64; 4]| (e[0] - e[1]).hypot(e[3]);
+            let value = |e: &[f64; 4]| match field {
+                ScalarField::Exx => e[0],
+                ScalarField::Eyy => e[1],
+                ScalarField::Ev => e[0] + e[1] + e[2],
+                _ => (e[0] - e[1]).hypot(e[3]),
+            };
             let blocks: Vec<Vec<f64>> =
-                stage.strain.iter().map(|b| b.iter().map(gamma).collect()).collect();
+                stage.strain.iter().map(|b| b.iter().map(value).collect()).collect();
             average_gp_scalar(mesh, stage, &blocks, false)
         }
         ScalarField::Pore => average_gp_scalar(mesh, stage, &stage.pore, false),
@@ -505,6 +587,12 @@ mod tests {
         assert!(shown(ScalarField::S1) >= shown(ScalarField::S3));
         assert_eq!(shown(ScalarField::Syy), 300.0);
         assert_eq!(shown(ScalarField::VonMises), pr.von_mises);
+        assert_eq!(shown(ScalarField::S1Total), pr.geotech_sigma1());
+        assert_eq!(shown(ScalarField::S3Total), pr.geotech_sigma3());
+        for field in [ScalarField::Exx, ScalarField::Eyy, ScalarField::Ev] {
+            assert_eq!(StressSign::CompressionPositive.source(field), (field, -1.0));
+            assert_eq!(StressSign::CompressionPositive.note(field), "compression +");
+        }
         for field in [ScalarField::Pore, ScalarField::Uy, ScalarField::Head] {
             assert_eq!(StressSign::CompressionPositive.source(field), (field, 1.0));
             assert_eq!(field.of_stress(&sig), None);

@@ -10,7 +10,7 @@
 //! - Clean tensile / zero-confinement origin cutoff (`p -> 0, q -> 0`, `PlasticFlag::Apex`) so
 //!   shallow slope/crest elements never fail local Newton under tensile unloading.
 
-use super::{solve_small, ConstitutiveModel, MaterialOutput};
+use super::{solve_small, strength_ratio, ConstitutiveModel, MaterialOutput};
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 
 #[derive(Debug, Clone)]
@@ -100,6 +100,20 @@ impl ModifiedCamClay {
 }
 
 impl ConstitutiveModel for ModifiedCamClay {
+    /// Here the whole stress is scaled, not the deviator: clay also yields without shear, so the
+    /// factor is the preconsolidation pressure over that of the ellipse through the stress.
+    fn strength_factor(&self, sig: &Stress4, q: &[f64]) -> Option<f64> {
+        let p = -(sig[0] + sig[1] + sig[2]) / 3.0;
+        let pc = q.get(1).copied().unwrap_or(self.p_ref);
+        let tol = 1e-7 * pc.max(1.0);
+        if p <= tol {
+            return Some(1.0); // At the tension cutoff.
+        }
+        let s = [sig[0] + p, sig[1] + p, sig[2] + p];
+        let j2 = 0.5 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) + sig[3] * sig[3];
+        Some(strength_ratio(pc, p + 3.0 * j2 / (self.m * self.m * p), tol))
+    }
+
     fn n_internal(&self) -> usize {
         2 // [eps_p_bar, pc]
     }

@@ -40,7 +40,7 @@ use srf_window::SrfState;
 use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
 use stage_canvas::{
     in_window, is_active, mesh_region_at, paint_cad_labels, paint_cad_regions,
-    paint_cad_supports, paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_picks,
+    paint_cad_supports, paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_undeformed, paint_picks,
     paint_piezo_handles, paint_piezo_line, paint_window, region_color, x_range, CadGeometry,
     MeshOutlines,
 };
@@ -66,7 +66,7 @@ use tensolyth_model::{
     Fixity, InitialStress, MaterialSpec, Mesh, Model, PointLoad, SolverSettings, Stage, WaterCondition,
 };
 use tensolyth_post::{
-    gravity_equilibrium_budget, nodal_scalar_field, spr_stress, EquilibriumBudget, ScalarField,
+    gravity_equilibrium_budget, nodal_scalar_field, spr_stress, spr_total_stress, EquilibriumBudget, ScalarField,
     StressSign,
 };
 use workflow::{show_workflow_bar, WorkflowStatus, WorkflowStep};
@@ -83,6 +83,7 @@ struct NodalField {
 struct PostCache {
     fields: HashMap<(usize, ScalarField), NodalField>,
     spr_by_stage: BTreeMap<usize, Vec<Stress4>>,
+    total_spr_by_stage: BTreeMap<usize, Vec<Stress4>>,
     quality: Option<MeshQuality>,
     budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
     outlines: Option<MeshOutlines>,
@@ -96,6 +97,7 @@ impl PostCache {
     fn clear_results(&mut self) {
         self.fields.clear();
         self.spr_by_stage.clear();
+        self.total_spr_by_stage.clear();
         self.budgets = None;
     }
 
@@ -117,7 +119,12 @@ impl PostCache {
         self.fields.entry((stage, field)).or_insert_with(|| {
             let st = &stages[stage];
             let values = if field.of_stress(&[0.0; 4]).is_some() {
-                let stress = self.spr_by_stage.entry(stage).or_insert_with(|| spr_stress(mesh, st));
+                let stress = if field.is_total_stress() {
+                    let stages = &mut self.total_spr_by_stage;
+                    stages.entry(stage).or_insert_with(|| spr_total_stress(mesh, st))
+                } else {
+                    self.spr_by_stage.entry(stage).or_insert_with(|| spr_stress(mesh, st))
+                };
                 stress.iter().map(|s| field.of_stress(s).unwrap_or(f64::NAN)).collect()
             } else {
                 nodal_scalar_field(mesh, st, field)
@@ -1604,7 +1611,15 @@ impl TensoLythApp {
                         ScalarField::S1,
                         ScalarField::S3,
                         ScalarField::VonMises,
+                        ScalarField::SxxTotal,
+                        ScalarField::SyyTotal,
+                        ScalarField::S1Total,
+                        ScalarField::S3Total,
+                        ScalarField::StrengthFactor,
                         ScalarField::EpsP,
+                        ScalarField::Exx,
+                        ScalarField::Eyy,
+                        ScalarField::Ev,
                         ScalarField::GammaMax,
                         ScalarField::Pore,
                         ScalarField::ExcessPore,
@@ -1617,9 +1632,23 @@ impl TensoLythApp {
                                 ui.selectable_value(&mut self.selected_field, f, f.label());
                             }
                         });
+                    let (shown, stage) = self.shown_results();
+                    let old = shown.and_then(|r| r.stages.get(stage)).is_some_and(|st| {
+                        match self.selected_field {
+                            ScalarField::StrengthFactor => st.strength_factor.is_empty(),
+                            ScalarField::Exx
+                            | ScalarField::Eyy
+                            | ScalarField::Ev
+                            | ScalarField::GammaMax => st.strain.is_empty(),
+                            f => f.is_total_stress() && st.total_stress_regions.is_none(),
+                        }
+                    });
+                    if old {
+                        ui.weak("This file is from an older version. Solve again to see this field.");
+                    }
                     self.contour.show(ui, self.selected_field, self.results_win.stress_sign);
                     ui.horizontal(|ui| {
-                        ui.label("Stress sign:");
+                        ui.label("Stress and strain:");
                         let sign = &mut self.results_win.stress_sign;
                         ui.selectable_value(sign, StressSign::TensionPositive, "Tension +");
                         ui.selectable_value(sign, StressSign::CompressionPositive, "Compression +");
@@ -1984,6 +2013,12 @@ impl TensoLythApp {
                     let nodes: Vec<egui::Pos2> = (0..model.mesh.nn()).map(node_pos).collect();
                     let color = |reg| region_color(model, stage_cfg, reg);
                     faces.paint(&painter, &nodes, contour.as_ref(), color, self.show_mesh_edges);
+                }
+
+                let ground = self.post_cache.outlines.as_ref();
+                if let (Some(st), Some(outlines), true) = (stage_opt, ground, self.deform_scale > 0.0) {
+                    let to_screen = |p: [f64; 2]| self.world_to_screen(rect, p);
+                    paint_undeformed(&painter, outlines, &st.active_regions, to_screen);
                 }
 
                 // Without results, show how the stage is set up.

@@ -57,6 +57,13 @@ pub struct StageResult {
     /// were last reset and the ground was placed. Empty in files from before they were kept.
     #[serde(default)]
     pub strain: Vec<Vec<Strain4>>,
+    /// Per-block Gauss-point strength factors with the strength the stage was solved with, reduced
+    /// or not. A block without a strength or without ground has none, and neither do older files.
+    #[serde(default)]
+    pub strength_factor: Vec<Vec<f64>>,
+    /// Active regions whose `stress` is total already (`UndrainedC`). `None` in older files.
+    #[serde(default)]
+    pub total_stress_regions: Option<BTreeSet<i32>>,
     /// Nodal total head [m] if seepage was solved in this stage.
     #[serde(default, deserialize_with = "crate::nan_json::optional_list")]
     pub head: Option<Vec<f64>>,
@@ -1530,6 +1537,16 @@ where
         .map(|bq| bq.iter().map(|v| v.first().copied().unwrap_or(0.0)).collect())
         .collect();
 
+    let mut strength_factor = vec![Vec::new(); mesh.blocks.len()];
+    for (&bi, material) in &block_materials {
+        let per_element = (state.sig[bi].len() / mesh.blocks[bi].ne().max(1)).max(1);
+        let points = state.sig[bi].iter().zip(&state.q[bi]).enumerate();
+        let factors = points.map(|(i, (sig, q))| material.of(i / per_element).strength_factor(sig, q));
+        strength_factor[bi] = factors.collect::<Option<_>>().unwrap_or_default();
+    }
+    let undrained_c = |r: &i32| region_specs[r].drainage == Drainage::UndrainedC;
+    let total_stress_regions = active_regions.iter().copied().filter(undrained_c).collect();
+
     let ifaces_out = stage_ifaces
         .into_iter()
         .map(|(k, v)| {
@@ -1561,6 +1578,8 @@ where
                 now.iter().zip(origin).map(since).collect()
             })
             .collect(),
+        strength_factor,
+        total_stress_regions: Some(total_stress_regions),
         head: seep_res.map(|s| s.head.clone()),
         beams: stage_beams,
         bars: stage_bars,

@@ -119,3 +119,59 @@ fn strains_match_confined_compression() {
         assert!((v - eyy.abs()).abs() < 1e-3 * eyy.abs());
     }
 }
+
+#[test]
+fn total_stress_carries_the_weight_of_ground_and_water() {
+    use tensolyth_core::Drainage;
+    use tensolyth_model::WaterCondition;
+    use tensolyth_post::{nodal_scalar_field, ScalarField};
+    let mut model = tensolyth_examples::surcharge_elastic().unwrap();
+    let water = WaterCondition::PiezoLine { polyline: vec![[0.0, 10.0], [20.0, 10.0]] };
+    model.initial.water = water.clone();
+    model.stages[0].water = water;
+    // 100 kPa on 10 m of ground at 18 kN/m3, below water in all three cases.
+    for drainage in [Drainage::Drained, Drainage::UndrainedA, Drainage::UndrainedC] {
+        model.materials.get_mut("clay").unwrap().drainage = drainage;
+        let result = run_model(&model).unwrap();
+        let st = result.last().unwrap();
+        let total = nodal_scalar_field(&model.mesh, st, ScalarField::SyyTotal);
+        for (p, v) in model.mesh.coords.iter().zip(total) {
+            assert!((v + 100.0 + 18.0 * (10.0 - p[1])).abs() < 0.5, "{drainage:?} {p:?} {v}");
+        }
+        let head = nodal_scalar_field(&model.mesh, st, ScalarField::StrengthFactor);
+        assert!(head.iter().all(|v| v.is_nan()), "an elastic material has no strength");
+
+        // Files from before this was kept do not show wrong values.
+        let mut old = st.clone();
+        old.total_stress_regions = None;
+        let total = nodal_scalar_field(&model.mesh, &old, ScalarField::SyyTotal);
+        assert!(total.iter().all(|v| v.is_nan()));
+    }
+}
+
+#[test]
+fn strength_factor_is_one_where_the_ground_yields() {
+    use tensolyth_core::PlasticFlag;
+    let model = tensolyth_examples::plaxis_bishop_slope().unwrap();
+    let yielding = |st: &tensolyth_fem::StageResult| {
+        let points = st.strength_factor.iter().flatten().zip(st.plastic.iter().flatten());
+        let points: Vec<_> = points.collect();
+        assert!(points.iter().all(|(f, _)| **f > 0.99));
+        let on_yield = points.iter().filter(|(_, flag)| **flag != PlasticFlag::Elastic);
+        let on_yield: Vec<f64> = on_yield.map(|(f, _)| **f).collect();
+        assert!(on_yield.iter().all(|f| (f - 1.0).abs() < 0.01), "{on_yield:?}");
+        points.iter().filter(|(f, _)| **f < 1.01).count()
+    };
+    let solved = run_model(&model).unwrap();
+    let srf = strength_reduction(&model, &SrfOptions::default(), None).unwrap();
+    // The critical state is measured against the reduced strength, so its shear band yields.
+    let critical = srf.critical.unwrap();
+    let (before, at_failure) = (yielding(&solved.stages[0]), yielding(&critical.stages[0]));
+    assert!(at_failure > 2 * before.max(5), "{before} {at_failure}");
+
+    let bundle = ProjectBundle { model: Some(model), result: Some(solved), ..Default::default() };
+    let loaded = reopened("strength", &bundle).unwrap().result.unwrap();
+    let saved = &bundle.result.unwrap().stages[0].strength_factor;
+    let same = saved.iter().flatten().zip(loaded.stages[0].strength_factor.iter().flatten());
+    assert!(same.clone().count() > 0 && same.clone().all(|(a, b)| (a - b).abs() < 1e-12));
+}

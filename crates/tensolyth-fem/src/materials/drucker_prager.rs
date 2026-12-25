@@ -7,7 +7,8 @@
 //!   division-by-zero or negative plastic multipliers under softening.
 
 use super::{
-    equivalent_plastic_strain_inc, isotropic_elastic_d, mat4_vec, ConstitutiveModel, MaterialOutput,
+    equivalent_plastic_strain_inc, isotropic_elastic_d, mat4_vec, strength_ratio, ConstitutiveModel,
+    MaterialOutput,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 use tensolyth_model::DpMatch;
@@ -102,6 +103,15 @@ fn mc_to_dp(c: f64, phi: f64, mode: DpMatch) -> (f64, f64) {
 }
 
 impl ConstitutiveModel for DruckerPrager {
+    fn strength_factor(&self, sig: &Stress4, q: &[f64]) -> Option<f64> {
+        let i1 = sig[0] + sig[1] + sig[2];
+        let s = [sig[0] - i1 / 3.0, sig[1] - i1 / 3.0, sig[2] - i1 / 3.0];
+        let j2 = 0.5 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) + sig[3] * sig[3];
+        let k = (self.k0 + self.h_bar * q.first().copied().unwrap_or(0.0)).max(0.0);
+        let tol = 1e-7 * (i1.abs() + j2.sqrt()).max(k).max(1.0);
+        Some(strength_ratio(k - self.alpha * i1, j2.sqrt(), tol))
+    }
+
     fn n_internal(&self) -> usize {
         1
     }

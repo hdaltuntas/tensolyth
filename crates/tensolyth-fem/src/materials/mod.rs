@@ -42,6 +42,35 @@ pub trait ConstitutiveModel: Send + Sync {
     }
     fn integrate(&self, sig_old: &Stress4, deps: &Strain4, q_old: &[f64])
         -> Result<MaterialOutput>;
+
+    /// How many times larger the deviatoric stress could be at the same mean stress before the
+    /// ground yields: 1 on the yield surface, at most `MAX_STRENGTH_FACTOR`. `None` without a
+    /// strength.
+    fn strength_factor(&self, sig: &Stress4, q: &[f64]) -> Option<f64> {
+        let _ = (sig, q);
+        None
+    }
+}
+
+/// Strength factors stop here, as they have no limit where the ground carries no shear.
+pub const MAX_STRENGTH_FACTOR: f64 = 10.0;
+
+/// Capacity over demand, where demands below `tol` are rounding errors.
+fn strength_ratio(capacity: f64, demand: f64, tol: f64) -> f64 {
+    if demand > tol {
+        (capacity / demand).clamp(0.0, MAX_STRENGTH_FACTOR)
+    } else if capacity > tol {
+        MAX_STRENGTH_FACTOR
+    } else {
+        1.0 // At the apex, where the yield surface has shrunk to a point.
+    }
+}
+
+/// Mean stress and the largest and smallest principal deviators.
+fn mean_and_deviators(sig: &Stress4) -> (f64, f64, f64) {
+    let (s, ..) = spectral_decompose(sig);
+    let p = (s[0] + s[1] + s[2]) / 3.0;
+    (p, s[0] - p, s[2] - p)
 }
 
 /// Build a boxed constitutive model from a `MaterialSpec`.
@@ -441,4 +470,62 @@ pub fn principal_tangent_from_active(
         }
     }
     Some(cp)
+}
+
+#[cfg(test)]
+mod strength_factor_tests {
+    use super::*;
+    use tensolyth_model::DpMatch;
+
+    /// Stress with the deviator scaled by `t` at the same mean stress.
+    fn scaled(sig: &Stress4, t: f64) -> Stress4 {
+        let p = (sig[0] + sig[1] + sig[2]) / 3.0;
+        [p + t * (sig[0] - p), p + t * (sig[1] - p), p + t * (sig[2] - p), t * sig[3]]
+    }
+
+    #[test]
+    fn scaling_the_deviator_by_the_factor_reaches_yield() {
+        let (e, nu) = (3e4, 0.3);
+        let mc = |phi, sig_t| MohrCoulomb::new(e, nu, 20.0, phi, 0.0, sig_t, false, 0.0).unwrap();
+        let dp = DruckerPrager::from_mc(e, nu, 20.0, 25.0, 0.0, DpMatch::Inner, 50.0).unwrap();
+        let hb = HoekBrown::new(5e6, 0.25, 30e3, 50.0, 10.0, 0.0, 0.0).unwrap();
+        let models: [(&dyn ConstitutiveModel, Stress4); 6] = [
+            (&mc(30.0, None), [-80.0, -110.0, -70.0, 12.0]),
+            (&mc(0.0, None), [-80.0, -100.0, -85.0, 5.0]),
+            // The tension cutoff decides here.
+            (&mc(30.0, Some(1.0)), [-4.0, -9.0, -7.0, 2.0]),
+            (&dp, [-60.0, -90.0, -75.0, 10.0]),
+            (&DruckerPrager::von_mises(e, nu, 100.0, 0.0).unwrap(), [30.0, -10.0, 5.0, 8.0]),
+            (&hb, [-900.0, -3000.0, -1200.0, 400.0]),
+        ];
+        for (i, (model, sig)) in models.iter().enumerate() {
+            let q = vec![0.05; model.n_internal()];
+            let f = model.strength_factor(sig, &q).unwrap();
+            assert!(f > 1.0 && f < MAX_STRENGTH_FACTOR, "model {i}: {f}");
+            let flag = |t| model.integrate(&scaled(sig, t), &[0.0; 4], &q).unwrap().flag;
+            assert_eq!(flag(0.999 * f), PlasticFlag::Elastic, "model {i}");
+            assert_ne!(flag(1.001 * f), PlasticFlag::Elastic, "model {i}");
+        }
+    }
+
+    #[test]
+    fn cam_clay_compares_with_the_preconsolidation_pressure() {
+        let model = ModifiedCamClay::new(0.3, 1.0, 0.2, 0.04, 1.0, 1.0, 1.0, 100.0).unwrap();
+        let sig = [-60.0, -100.0, -60.0, 0.0];
+        let q = model.initial_internal(&sig);
+        assert!((model.strength_factor(&sig, &q).unwrap() - 1.0).abs() < 1e-9);
+        let half = sig.map(|s| 0.5 * s);
+        assert!((model.strength_factor(&half, &q).unwrap() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn factor_is_bounded_and_one_at_the_apex() {
+        let mc = MohrCoulomb::new(3e4, 0.3, 20.0, 30.0, 0.0, None, false, 0.0).unwrap();
+        let apex = 20.0 / 30f64.to_radians().tan();
+        let at = |p| mc.strength_factor(&[p, p, p, 0.0], &[0.0]).unwrap();
+        assert_eq!((at(-50.0), at(apex)), (MAX_STRENGTH_FACTOR, 1.0));
+        let beyond = [apex + 5.0, apex + 3.0, apex + 4.0, 0.0];
+        assert_eq!(mc.strength_factor(&beyond, &[0.0]), Some(0.0));
+        assert!(LinearElastic::new(3e4, 0.3).unwrap().strength_factor(&beyond, &[]).is_none());
+    }
 }

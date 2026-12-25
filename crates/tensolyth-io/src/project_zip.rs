@@ -68,6 +68,7 @@ pub fn validate_solve_result(model: &Model, result: &SolveResult) -> Result<()> 
             || st.pore.len() != nblocks
             || st.excess_pore.len() != nblocks
             || !(st.strain.is_empty() || st.strain.len() == nblocks)
+            || !(st.strength_factor.is_empty() || st.strength_factor.len() == nblocks)
         {
             return Err(TensoLythError::Io(format!(
                 "results.json stage {} block count ({}) does not match mesh.blocks ({nblocks})",

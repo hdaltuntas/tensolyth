@@ -8,7 +8,7 @@
 use super::{
     equivalent_plastic_strain_principal, isotropic_elastic_d, isotropic_principal_d, mat4_vec,
     principal_tangent_from_active, reconstruct_from_principal, solve_small, spectral_decompose,
-    ConstitutiveModel, MaterialOutput,
+    mean_and_deviators, strength_ratio, ConstitutiveModel, MaterialOutput, MAX_STRENGTH_FACTOR,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 
@@ -432,6 +432,29 @@ impl HoekBrown {
 }
 
 impl ConstitutiveModel for HoekBrown {
+    fn strength_factor(&self, sig: &Stress4, _q: &[f64]) -> Option<f64> {
+        let (p, d1, d3) = mean_and_deviators(sig);
+        let tol = 1e-7 * (p.abs() + d1 - d3).max(1.0);
+        if d1 - d3 <= tol {
+            return Some(strength_ratio(self.s_apex - p, 0.0, tol));
+        }
+        // The yield function grows with the deviator, so its zero can be bisected.
+        let yields = |t: f64| self.f_hb(p + t * d1, p + t * d3) > 0.0;
+        let (mut lo, mut hi) = (0.0, MAX_STRENGTH_FACTOR);
+        if !yields(hi) {
+            return Some(hi);
+        }
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if yields(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Some(lo)
+    }
+
     fn n_internal(&self) -> usize {
         1
     }
