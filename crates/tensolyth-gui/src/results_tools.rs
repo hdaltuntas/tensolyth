@@ -12,7 +12,7 @@ use crate::stage_canvas::{paint_loads, paint_springs, MeshOutlines};
 use crate::PostCache;
 use egui::Color32;
 use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
-use tensolyth_core::{ElemType, Stress4};
+use tensolyth_core::{Analysis, ElemType, Stress4};
 use tensolyth_fem::{SolveResult, StageResult, TimePoint};
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::{Fixity, Model, Roller};
@@ -83,6 +83,8 @@ pub struct ResultsWindows {
     /// Corners picked so far.
     pub query_draft: Vec<[f64; 2]>,
     pub query_error: String,
+    /// Why the last export of contact results failed.
+    pub export_error: Option<String>,
     pub data_tips: bool,
 
     pub show_bc_overlays: bool,
@@ -113,6 +115,7 @@ impl Default for ResultsWindows {
             query_pick: QueryPick::Off,
             query_draft: Vec::new(),
             query_error: String::new(),
+            export_error: None,
             data_tips: true,
             show_bc_overlays: true,
             interpret_playing: false,
@@ -563,7 +566,7 @@ pub fn show_contact_window(
             let Some(st) = r.stages.get(selected_stage) else {
                 return;
             };
-            let res = compute_contact_resultants(&m.mesh, st);
+            let res = compute_contact_resultants(m, st);
             if res.is_empty() {
                 ui.label("No active interfaces in this stage.");
                 return;
@@ -574,7 +577,7 @@ pub fn show_contact_window(
                         .add_filter("CSV", &["csv"])
                         .save_file()
                     {
-                        let _ = tensolyth_io::export_contact_points_csv(&path, &m.mesh, st);
+                        rw.export_error = tensolyth_io::export_contact_points_csv(&path, &m.mesh, st).err().map(|e| e.to_string());
                     }
                 }
                 if ui.button("Export History CSV...").clicked() {
@@ -582,7 +585,7 @@ pub fn show_contact_window(
                         .add_filter("CSV", &["csv"])
                         .save_file()
                     {
-                        let _ = tensolyth_io::export_contact_history_csv(&path, &m.mesh, r);
+                        rw.export_error = tensolyth_io::export_contact_history_csv(&path, m, r).err().map(|e| e.to_string());
                     }
                 }
                 if ui.button("Export Audit JSON...").clicked() {
@@ -590,16 +593,22 @@ pub fn show_contact_window(
                         .add_filter("JSON", &["json"])
                         .save_file()
                     {
-                        let _ = tensolyth_io::export_contact_audit_json(&path, &m.mesh, st);
+                        rw.export_error = tensolyth_io::export_contact_audit_json(&path, m, st).err().map(|e| e.to_string());
                     }
                 }
             });
+            if let Some(e) = &rw.export_error {
+                ui.colored_label(Color32::LIGHT_RED, format!("The file was not saved: {e}"));
+            }
             show_interface_chart(ui, &mut rw.layers, &interface_profiles(&m.mesh, st));
             ui.separator();
-            ui.strong("Interface Resultants (Current Stage)");
+            ui.strong("Interface Resultants (Current Stage)").on_hover_text(
+                "Force of the effective tractions on face 1, without the water in the joint",
+            );
+            let per = if m.analysis == Analysis::Axisymmetric { "rad" } else { "m" };
             for cr in &res {
                 ui.monospace(format!(
-                    "{}: closed={} open={} slip={} | p_max={:.2} kPa, gap_max={:.3e} m | F=({:.2}, {:.2}) kN/m, M0={:.2}",
+                    "{}: closed={} open={} slip={} | p_max={:.2} kPa, gap_max={:.3e} m | F=({:.2}, {:.2}) kN/{per}, M0={:.2}",
                     cr.tag,
                     cr.closed_count,
                     cr.open_count,
@@ -613,7 +622,7 @@ pub fn show_contact_window(
             }
             ui.separator();
             ui.strong("Stage Contact History");
-            for h in extract_contact_history(&m.mesh, r) {
+            for h in extract_contact_history(m, r) {
                 ui.monospace(format!(
                     "S{} '{}' [{}]: closed={} open={} p_max={:.2} Fy={:.2}",
                     h.stage_index + 1,

@@ -80,7 +80,7 @@ fn number(ui: &mut Ui, v: &mut f64, name: &str, speed: f64, least: f64) -> bool 
 }
 
 /// Points such as `0, 1; 5, 2` or one per line.
-fn parse_points<const N: usize>(text: &str) -> Option<Vec<[f64; N]>> {
+pub fn parse_points<const N: usize>(text: &str) -> Option<Vec<[f64; N]>> {
     let point = |t: &str| -> Option<[f64; N]> {
         let values =
             t.split([',', ' ', '\t']).filter(|v| !v.is_empty()).map(|v| v.parse::<f64>().ok());
@@ -346,10 +346,16 @@ fn show_core(ui: &mut Ui, st: &mut Stage, regions: &[i32]) -> bool {
         };
     let active = |r: &i32| st.active_regions.as_ref().is_none_or(|a| a.contains(r));
     let (inside, gone): (Vec<i32>, Vec<i32>) = regions.iter().partition(|r| active(r));
-    if !gone.is_empty() {
+    // Regions that were put back keep their entry until it is removed here.
+    let back: Vec<i32> = st.core_support.keys().copied().filter(|r| !gone.contains(r)).collect();
+    if !gone.is_empty() || !back.is_empty() {
         ui.label("Pressure that excavated regions still exert:");
         ui.horizontal_wrapped(|ui| {
             gone.iter().for_each(|&r| share(ui, &mut st.core_support, r, 60.0, 0.0));
+            for &r in &back {
+                share(ui, &mut st.core_support, r, 60.0, 0.0);
+                ui.colored_label(egui::Color32::LIGHT_RED, "is not excavated, please uncheck");
+            }
         });
     }
     ui.label("Regions softened before their excavation, stiffness left:");

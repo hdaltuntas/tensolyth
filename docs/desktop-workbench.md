@@ -20,7 +20,7 @@ The top workflow bar guides modeling and analysis from draft geometry to post-pr
 The tabs below the canvas are visible in both `CAD Modeler` and `Mesh & Results` once a model exists. They select the one stage that the canvas, Stage Manager, and result windows all work on.
 
 - `+` adds a stage that continues from the last one: regions, supports, material overrides, loads, imposed displacements, water, and seismic coefficients carry over, because the solver reads them as totals in every stage. `load_split`, `Reset disp`, `Drained`, and `Takes time` start fresh.
-- Right-click a tab to rename, duplicate, move, or delete the stage. Everything except renaming discards solved results.
+- Right-click a tab to rename, duplicate, move, or delete the stage. Everything except renaming discards solved results; the name field of the Stage Manager keeps them too.
 
 Before solving, the canvas shows how the selected stage is set up: regions coloured and labelled by material (including overrides), excavated regions as dashed outlines, supports that are not installed yet faint, restraints and loads on the remaining ground, and the piezometric line. In CAD mode, regions drawn since the last mesh show the assignments they will inherit; restraints and loads belong to mesh nodes and reappear after meshing.
 

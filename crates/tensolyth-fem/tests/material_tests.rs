@@ -497,7 +497,39 @@ fn tangents_match_the_stress() {
     jointed.joint_sets = vec![JointSet { angle: 50.0, c: 10.0, phi: 20.0, psi: 0.0, sig_t: 0.0 }];
     let weak = ResidualStrength::MohrCoulomb { c: 100.0, phi: 30.0, psi: 0.0, sig_t: 0.0 };
     let softening = rock(Some(Residual { strength: weak, strain: 0.02 }));
-    for spec in [sand(), soft(None), soft(Some(0.004)), jointed, softening] {
+    let clay = MaterialSpec::mcc(
+        "clay",
+        0.25,
+        1.0,
+        0.2,
+        0.04,
+        1.0,
+        1.3,
+        18.0,
+        18.0,
+        tensolyth_core::Drainage::Drained,
+    );
+    let cone = MaterialSpec::drucker_prager(
+        "cone",
+        2e4,
+        0.3,
+        10.0,
+        30.0,
+        5.0,
+        tensolyth_model::DpMatch::PlaneStrain,
+        18.0,
+    );
+    let simple = [
+        MaterialSpec::mohr_coulomb("coulomb", 2e4, 0.3, 10.0, 30.0, 5.0, 18.0),
+        cone,
+        MaterialSpec::von_mises("mises", 2e4, 0.3, 60.0, 500.0, 18.0),
+        MaterialSpec::von_mises("softens to nothing", 2e4, 0.3, 60.0, -9e3, 18.0),
+        MaterialSpec::hoek_brown("hoek", 5e4, 0.25, 500.0, 40.0, 10.0, 0.0, 5.0, 25.0),
+        clay,
+    ];
+    let mut specs = vec![sand(), soft(None), soft(Some(0.004)), jointed, softening];
+    specs.extend(simple);
+    for spec in specs {
         let mut test = Specimen::new(&spec, [-60.0, -100.0, -60.0, 0.0]);
         for _ in 0..10 {
             let deps = [2e-4, -5e-4, 0.0, 3e-4];

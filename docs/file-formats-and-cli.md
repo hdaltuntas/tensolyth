@@ -28,9 +28,9 @@ The `.bin` members hold the large arrays of results (displacements, reactions, s
   - `export_pvd` writes a `.vtu` for each stage and a `.pvd` that opens them as a time series.
 - **CSV Tabular Exports (`csv_export.rs`):**
   - Nodal coordinates, displacements, reactions, and recovered SPR stresses (`export_nodes_csv`).
-  - Liner `Beam2` end forces `[N, V, M]` (`export_beams_csv`).
+  - Liner `Beam2` end forces `[N, V, M]` (`export_beams_csv`), with the hoop force and moment in four more columns for axisymmetric models.
   - Axial force and grout bond along bolts and anchors with their limits (`export_bolts_csv`).
-  - Contact/interface point tables (with `plastic_slip_m` as the last column), stage history, and audit JSON (`export_contact_points_csv`, `export_contact_history_csv`, `export_contact_audit_json`).
+  - Contact/interface point tables (with `plastic_slip_m` as the last column), stage history, and audit JSON (`export_contact_points_csv`, `export_contact_history_csv`, `export_contact_audit_json`). Resultants are those of the effective tractions on face 1, without the water in the joint, and per radian in axisymmetric models.
   - Multi-point Query Line profiles (`export_query_profile_csv`).
 - **Figures (`figure.rs`):**
   - `.svg`: contour bands of one field with the supports, the water table, legend, title, and scale bar.

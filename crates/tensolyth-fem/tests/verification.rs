@@ -210,6 +210,27 @@ fn test_double_sided_interface_preserves_wall_and_face1_sets() {
     assert_eq!(m2.edge_sets["ifL:face1"], f1_before);
 }
 
+/// A wall that stands on the base of the model keeps its support with interfaces on both sides.
+#[test]
+fn wall_on_the_base_stays_in_its_sets() {
+    let mut mesh = rectangle(4.0, 4.0, 4, 4, ElemType::T3).unwrap();
+    let line: Vec<usize> =
+        (0..mesh.nn()).filter(|&i| (mesh.coords[i][0] - 2.0).abs() < 1e-9).collect();
+    mesh.edge_sets.insert("wall".into(), line.windows(2).map(|w| w.to_vec()).collect());
+    let mesh = tensolyth_mesh::add_beams(&mesh, "wall", "wall").unwrap();
+    let mesh = insert_interface(&mesh, "wall", "wall_ifL", InterfaceSide::Left).unwrap();
+    let mesh = insert_interface(&mesh, "wall", "wall_ifR", InterfaceSide::Right).unwrap();
+    let ends = |set: &str| {
+        let at = |n: &&usize| (mesh.coords[**n][0] - 2.0).abs() < 1e-9;
+        mesh.node_sets[set].iter().filter(at).count()
+    };
+    // The wall and the ground on both sides.
+    assert_eq!((ends("bottom"), ends("top")), (3, 3));
+    let beam = mesh.blocks.iter().find(|b| b.etype == ElemType::Beam2).unwrap();
+    let toe = beam.conn.iter().find(|&&n| mesh.coords[n][1] == 0.0).unwrap();
+    assert!(mesh.node_sets["bottom"].contains(toe));
+}
+
 #[test]
 fn test_concave_quad_and_invalid_solver_settings_rejected() {
     // Audit #3 (Mesh): bow-tie/concave quad must be rejected.
@@ -355,18 +376,18 @@ fn test_unilateral_contact_and_undrained_consolidation() {
     // 1. Unilateral normal contact: Stage 1 compresses seam (closed, p > 0), Stage 2 pulls open.
     let m_c = tensolyth_examples::unilateral_contact_block().unwrap();
     let r_c = run_model(&m_c).unwrap();
-    let res1 = compute_contact_resultants(&m_c.mesh, &r_c.stages[0]);
-    let res2 = compute_contact_resultants(&m_c.mesh, &r_c.stages[1]);
+    let res1 = compute_contact_resultants(&m_c, &r_c.stages[0]);
+    let res2 = compute_contact_resultants(&m_c, &r_c.stages[1]);
     assert_eq!(res1.len(), 1);
     assert!(res1[0].closed_count > 0 && res1[0].max_pressure > 50.0);
     assert!(res2[0].open_count > 0 && res2[0].max_gap > 0.0);
-    let hist = extract_contact_history(&m_c.mesh, &r_c);
+    let hist = extract_contact_history(&m_c, &r_c);
     assert_eq!(hist.len(), 2);
 
     let tmp = std::env::temp_dir();
     export_contact_points_csv(&tmp.join("tl_cpts.csv"), &m_c.mesh, &r_c.stages[0]).unwrap();
-    export_contact_history_csv(&tmp.join("tl_chist.csv"), &m_c.mesh, &r_c).unwrap();
-    export_contact_audit_json(&tmp.join("tl_caudit.json"), &m_c.mesh, &r_c.stages[0]).unwrap();
+    export_contact_history_csv(&tmp.join("tl_chist.csv"), &m_c, &r_c).unwrap();
+    export_contact_audit_json(&tmp.join("tl_caudit.json"), &m_c, &r_c.stages[0]).unwrap();
     let _ = std::fs::remove_file(tmp.join("tl_cpts.csv"));
     let _ = std::fs::remove_file(tmp.join("tl_chist.csv"));
     let _ = std::fs::remove_file(tmp.join("tl_caudit.json"));
@@ -887,9 +908,9 @@ fn test_goodman_dilatant_interface_sign_tangent_and_unloading() {
     };
 
     let res = run_model(&model).unwrap();
-    let cr1 = tensolyth_post::compute_contact_resultants(&model.mesh, &res.stages[0]);
-    let cr2 = tensolyth_post::compute_contact_resultants(&model.mesh, &res.stages[1]);
-    let cr3 = tensolyth_post::compute_contact_resultants(&model.mesh, &res.stages[2]);
+    let cr1 = tensolyth_post::compute_contact_resultants(&model, &res.stages[0]);
+    let cr2 = tensolyth_post::compute_contact_resultants(&model, &res.stages[1]);
+    let cr3 = tensolyth_post::compute_contact_resultants(&model, &res.stages[2]);
 
     assert!(
         cr2[0].slip_count > 0 && cr2[0].max_pressure > cr1[0].max_pressure * 1.05,

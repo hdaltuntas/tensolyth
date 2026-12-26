@@ -14,8 +14,8 @@ use tensolyth_model::{
     Stage, StageLoad, WaterCondition,
 };
 use tensolyth_post::{
-    beam_force_profile, bolt_profiles, compute_contact_resultants_with_analysis,
-    gravity_equilibrium_budget, nodal_scalar_field, support_capacity, ScalarField, SectionPart,
+    beam_force_profile, bolt_profiles, compute_contact_resultants, gravity_equilibrium_budget,
+    nodal_scalar_field, support_capacity, ScalarField, SectionPart,
 };
 
 pub(crate) fn escape_html(s: &str) -> String {
@@ -641,9 +641,17 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
                 Some(largest) if largest > 0.0 => number(1000.0 * largest),
                 _ => "–".into(),
             };
+            let around = s.beam_hoop.get(tag).into_iter().flatten().flatten().map(|f| f[0]);
+            let hoop = match around.fold((f64::MAX, f64::MIN), |(l, h), n| (l.min(n), h.max(n))) {
+                (lo, hi) if lo <= hi => format!("{} to {}", number(lo), number(hi)),
+                _ => "–".into(),
+            };
             liners.push(
-                [stage(), vec![tag.clone(), range(0), range(1), range(2), list(safety), hinge]]
-                    .concat(),
+                [
+                    stage(),
+                    vec![tag.clone(), range(0), range(1), range(2), hoop, list(safety), hinge],
+                ]
+                .concat(),
             );
         }
         for b in bolt_profiles(model, s) {
@@ -669,7 +677,7 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
                 .concat(),
             );
         }
-        for c in compute_contact_resultants_with_analysis(&model.mesh, s, model.analysis) {
+        for c in compute_contact_resultants(model, s) {
             contacts.push(
                 [
                     stage(),
@@ -705,6 +713,7 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
         "N [kN/m] (tension +)",
         "V [kN/m]",
         "M [kNm/m]",
+        "Hoop N [kN/m]",
         "Smallest safety factor",
         "Largest hinge rotation [mrad]",
     ];
@@ -718,7 +727,10 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
         "Interface",
         "Largest pressure [kPa]",
         "Largest opening [mm]",
-        "Resultant [kN/m]",
+        match model.analysis {
+            Analysis::PlaneStrain => "Effective force on face 1 [kN/m]",
+            Analysis::Axisymmetric => "Effective force on face 1 [kN/rad]",
+        },
     ];
     table(out, "Interfaces", &head, &contacts);
     let head = ["#", "Stage", "Spring", "Fx on the model [kN/m]", "Fy on the model [kN/m]"];

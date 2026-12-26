@@ -50,7 +50,7 @@ use results_tools::{
     DiagramKind, QueryPick, ResultsWindows,
 };
 use srf_window::SrfState;
-use stage_bar::{apply_stage_action, show_stage_tabs, StageAction};
+use stage_bar::{apply_stage_action, show_stage_tabs};
 use stage_canvas::{
     in_window, is_active, mesh_region_at, paint_cad_labels, paint_cad_regions, paint_cad_supports,
     paint_mesh_ghosts, paint_mesh_labels, paint_mesh_supports, paint_picks, paint_piezo_handles,
@@ -58,11 +58,13 @@ use stage_canvas::{
     MeshOutlines,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc::{self, TryRecvError};
+use std::sync::Arc;
 use tensolyth_cad::{
     append_tunnel_stages, export_dxf, import_dxf, nearest_node, populate_missing_structure_specs,
-    transfer_model, Drawing, ElementShape, MeshGrading, PlacedTunnel, SnapKind,
+    transfer_model_with_notes, Drawing, ElementShape, MeshGrading, PlacedTunnel, SnapKind,
 };
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Stress4};
 use tensolyth_fem::nonlinear::SolveProgress;
@@ -84,7 +86,8 @@ use tensolyth_model::{
 use tensolyth_post::{
     bolt_profiles, discharge, excavation_outlines, flow_vectors, gravity_equilibrium_budget,
     interface_profiles, nodal_scalar_field, polyline_profile, pressure_head, spr_stress,
-    spr_total_stress, EquilibriumBudget, FlowVector, LineProfile, ScalarField, StressSign, Surface,
+    spr_total_stress, BoltProfile, EquilibriumBudget, FlowVector, InterfaceProfile, LineProfile,
+    ScalarField, StressSign, Surface,
 };
 use workflow::{show_workflow_bar, WorkflowStatus, WorkflowStep};
 
@@ -106,6 +109,8 @@ struct PostCache {
     quality: Option<MeshQuality>,
     budgets: Option<Vec<tensolyth_core::Result<EquilibriumBudget>>>,
     flow: BTreeMap<usize, Vec<FlowVector>>,
+    bolts: BTreeMap<usize, Vec<BoltProfile>>,
+    interfaces: BTreeMap<usize, Vec<InterfaceProfile>>,
     /// Discharge through a line in a stage.
     discharge: Option<(usize, [[f64; 2]; 2], Option<f64>)>,
     /// Values along a line in some stages, with what they are of.
@@ -124,6 +129,8 @@ impl PostCache {
         self.total_spr_by_stage.clear();
         self.budgets = None;
         self.flow.clear();
+        self.bolts.clear();
+        self.interfaces.clear();
         self.discharge = None;
         self.profiles = None;
     }
@@ -319,7 +326,9 @@ impl TensoLythApp {
         if self.drawing == self.seen_drawing {
             return;
         }
-        if !self.drawing.same_geometry(&self.seen_drawing) {
+        // The open model may have a geometry of its own, which the drawing does not touch.
+        let concerns_mesh = self.mesh_from_drawing || self.model.is_none();
+        if concerns_mesh && !self.drawing.same_geometry(&self.seen_drawing) {
             self.mesh_outdated = true;
             self.invalidate_results();
         }
@@ -643,6 +652,11 @@ impl TensoLythApp {
 
     /// Mesh the drawing and carry the model over. Returns `false` if meshing failed.
     fn remesh(&mut self) -> bool {
+        if self.solving {
+            // The results on their way belong to the mesh that is there.
+            self.status_text = "The mesh cannot change while the solver runs.".into();
+            return false;
+        }
         if let Some(ref model) = self.model {
             self.drawing.prune_load_points(model);
         }
@@ -651,8 +665,11 @@ impl TensoLythApp {
         match self.drawing.remesh(self.drawing.element.into(), previous) {
             Ok(mesh) => {
                 let q = mesh_quality(&mesh);
+                let mut lost = Vec::new();
                 let mut new_model = if let Some(ref old) = self.model {
-                    transfer_model(old, mesh)
+                    let (model, notes) = transfer_model_with_notes(old, mesh);
+                    lost = notes;
+                    model
                 } else {
                     let mut materials = BTreeMap::new();
                     materials.insert(
@@ -704,6 +721,11 @@ impl TensoLythApp {
                 self.mesh_from_drawing = true;
                 self.invalidate_results();
                 self.solve_log.push(self.status_text.clone());
+                if !lost.is_empty() {
+                    self.status_text +=
+                        &format!(" {} change(s) to check, see the log.", lost.len());
+                    self.solve_log.extend(lost.into_iter().map(|n| format!("  Check: {n}")));
+                }
                 true
             }
             Err(e) => {
@@ -714,15 +736,32 @@ impl TensoLythApp {
         }
     }
 
+    /// Bring the mesh up to date with the drawing before solving. Returns `false` if that failed.
+    fn mesh_is_ready(&mut self) -> bool {
+        if self.model.is_some() && !self.mesh_from_drawing {
+            // Solving must not replace the geometry of the open model.
+            if !self.drawing.regions.is_empty() {
+                self.solve_log.push(
+                    "Solving the open model. The drawing is not its geometry; press Mesh to use \
+                     the drawing instead."
+                        .into(),
+                );
+            }
+            return true;
+        }
+        if self.mesh_outdated && !self.drawing.regions.is_empty() {
+            self.generate_mesh_from_cad();
+            return !self.mesh_outdated;
+        }
+        true
+    }
+
     fn start_solve(&mut self, ctx: &egui::Context) {
         if self.solving {
             return;
         }
-        if self.mesh_outdated && !self.drawing.regions.is_empty() {
-            self.generate_mesh_from_cad();
-            if self.mesh_outdated {
-                return;
-            }
+        if !self.mesh_is_ready() {
+            return;
         }
         let Some(model) = self.model.clone() else {
             return;
@@ -756,11 +795,8 @@ impl TensoLythApp {
         if self.solving {
             return;
         }
-        if self.mesh_outdated && !self.drawing.regions.is_empty() {
-            self.generate_mesh_from_cad();
-            if self.mesh_outdated {
-                return;
-            }
+        if !self.mesh_is_ready() {
+            return;
         }
         let Some(model) = self.model.clone() else {
             return;
@@ -795,7 +831,21 @@ impl TensoLythApp {
         let mut finished = false;
         let mut srf_finished = false;
         if let Some(ref rx) = self.rx {
-            while let Ok(msg) = rx.try_recv() {
+            loop {
+                let msg = match rx.try_recv() {
+                    Ok(msg) => msg,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        // Without a last message, the solver ended in a panic.
+                        if !finished {
+                            finished = true;
+                            self.status_text =
+                                "The solver stopped unexpectedly. Please check the model.".into();
+                            self.solve_log.push(self.status_text.clone());
+                        }
+                        break;
+                    }
+                };
                 match msg {
                     WorkerMsg::Progress(p) => {
                         self.status_text = format!(
@@ -930,13 +980,44 @@ impl TensoLythApp {
         let Some(action) = action else { return };
         self.srf.show_critical = false;
         let Some(ref mut model) = self.model else { return };
-        if let (StageAction::Rename(i, name), Some(res)) = (&action, &mut self.result) {
-            if let Some(st) = res.stages.get_mut(*i) {
-                st.name = name.clone();
-            }
-        }
         if apply_stage_action(&mut model.stages, &mut self.selected_stage, action) {
             self.invalidate_results();
+        }
+        self.sync_stage_names();
+    }
+
+    fn save_cad(&mut self, path: &Path) {
+        let text = serde_json::to_string_pretty(&self.drawing).map_err(|e| e.to_string());
+        let saved = text.and_then(|t| std::fs::write(path, t).map_err(|e| e.to_string()));
+        self.status_text = match saved {
+            Ok(()) => format!("Saved CAD {}", path.display()),
+            Err(e) => format!("CAD was not saved: {e}"),
+        };
+    }
+
+    fn load_cad(&mut self, path: &Path) {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
+        match text.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+            Ok(drawing) => {
+                self.drawing = drawing;
+                self.cad.draft_pts.clear();
+                self.cad.selected = None;
+                self.need_fit = true;
+                self.status_text = format!("Loaded CAD {}", path.display());
+            }
+            Err(e) => self.status_text = format!("CAD was not loaded: {e}"),
+        }
+    }
+
+    /// Give solved stages the names that the model has now. Renaming keeps results.
+    fn sync_stage_names(&mut self) {
+        let (Some(model), Some(result)) = (&self.model, &mut self.result) else { return };
+        if model.stages.len() == result.stages.len() {
+            for (from, to) in model.stages.iter().zip(&mut result.stages) {
+                if from.name != to.name {
+                    to.name.clone_from(&from.name);
+                }
+            }
         }
     }
 
@@ -1475,6 +1556,15 @@ impl TensoLythApp {
                 }
             }
 
+            if let Some(st) = stage_opt {
+                let (cache, stage) = (&mut self.post_cache, self.selected_stage);
+                cache.bolts.entry(stage).or_insert_with(|| bolt_profiles(model, st));
+                if self.results_win.layers.interfaces != InterfaceDiagram::Off {
+                    let profiles = || interface_profiles(&model.mesh, st);
+                    cache.interfaces.entry(stage).or_insert_with(profiles);
+                }
+            }
+
             let node_pos = |nid: usize| -> egui::Pos2 {
                 let mut p = model.mesh.coords[nid];
                 if let Some(st) = stage_opt {
@@ -1542,16 +1632,16 @@ impl TensoLythApp {
             }
 
             if let Some(st) = stage_opt {
-                let bolts = bolt_profiles(model, st);
-                paint_bolts(&painter, &bolts, &self.results_win.layers, node_pos);
-                if self.results_win.layers.interfaces != InterfaceDiagram::Off {
-                    let profiles = interface_profiles(&model.mesh, st);
-                    paint_interfaces(&painter, &profiles, &self.results_win.layers, node_pos);
+                let none = Vec::new();
+                let bolts = self.post_cache.bolts.get(&self.selected_stage).unwrap_or(&none);
+                paint_bolts(&painter, bolts, &self.results_win.layers, node_pos);
+                if let Some(profiles) = self.post_cache.interfaces.get(&self.selected_stage) {
+                    paint_interfaces(&painter, profiles, &self.results_win.layers, node_pos);
                 }
                 let at = response.interact_pointer_pos();
                 let at = at
                     .filter(|_| !mouse_taken && response.clicked_by(egui::PointerButton::Primary));
-                if let Some(bolt) = at.and_then(|p| bolt_at(&bolts, p, node_pos)) {
+                if let Some(bolt) = at.and_then(|p| bolt_at(bolts, p, node_pos)) {
                     picked_bolt = Some(bolt);
                 }
                 // Filled N-V-M structural diagrams on deformed mesh.
@@ -1949,7 +2039,8 @@ impl TensoLythApp {
 
             ui.separator();
             let wf_status = self.workflow_status();
-            if let Some(clicked) = show_workflow_bar(ui, self.active_step, &wf_status) {
+            if let Some(clicked) = show_workflow_bar(ui, self.active_step, &wf_status, self.solving)
+            {
                 self.active_step = clicked;
                 match clicked {
                     WorkflowStep::Geometry => {
@@ -2219,10 +2310,7 @@ impl TensoLythApp {
                             .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
                             .save_file()
                         {
-                            if let Ok(txt) = serde_json::to_string_pretty(&self.drawing) {
-                                let _ = std::fs::write(&path, txt);
-                                self.status_text = format!("Saved CAD {}", path.display());
-                            }
+                            self.save_cad(&path);
                         }
                     }
                     if ui.button("Load CAD...").clicked() {
@@ -2230,15 +2318,7 @@ impl TensoLythApp {
                             .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
                             .pick_file()
                         {
-                            if let Ok(txt) = std::fs::read_to_string(&path) {
-                                if let Ok(d) = serde_json::from_str::<Drawing>(&txt) {
-                                    self.drawing = d;
-                                    self.cad.draft_pts.clear();
-                                    self.cad.selected = None;
-                                    self.need_fit = true;
-                                    self.status_text = format!("Loaded CAD {}", path.display());
-                                }
-                            }
+                            self.load_cad(&path);
                         }
                     }
                 });
@@ -2513,6 +2593,7 @@ impl TensoLythApp {
                 if changed {
                     self.invalidate_results();
                 }
+                self.sync_stage_names();
             }
         }
 
@@ -2646,6 +2727,21 @@ impl TensoLythApp {
                         egui::DragValue::new(&mut self.consol_input.delta_sigma)
                             .prefix("dSigma [kPa]: "),
                     );
+                    let mv = self.consol_input.mv.get_or_insert(2e-4);
+                    ui.add(
+                        egui::DragValue::new(mv)
+                            .prefix("mv [1/kPa]: ")
+                            .speed(1e-6)
+                            .range(1e-9..=1.0)
+                            .custom_formatter(|v, _| format!("{v:.3e}")),
+                    )
+                    .on_hover_text("Coefficient of volume compressibility, 1 / Eoed");
+                    ui.horizontal(|ui| {
+                        ui.label("Water leaves through");
+                        let drainage = &mut self.consol_input.drainage;
+                        ui.selectable_value(drainage, DrainageBoundary::Single, "one side");
+                        ui.selectable_value(drainage, DrainageBoundary::Double, "both sides");
+                    });
                     if ui.button("Compute Settlement Curve").clicked() {
                         let times: Vec<f64> =
                             (0..=40).map(|k| 10.0_f64.powf(2.0 + (k as f64) * 0.15)).collect();

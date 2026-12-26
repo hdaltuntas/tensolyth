@@ -27,8 +27,8 @@ pub const EXAMPLES: &[ExampleEntry] = &[
     },
     ExampleEntry {
         id: "plaxis_01a_footing",
-        title: "PLAXIS 01A — Rigid Circular Footing",
-        description: "Axisymmetric elastic/plastic circular footing settlement & bearing benchmark.",
+        title: "PLAXIS 01A — Circular Footing, Uniform Load",
+        description: "Axisymmetric flexible footing on Mohr-Coulomb sand: the load is uniform, not the settlement.",
         build: plaxis_01a_footing,
     },
     ExampleEntry {

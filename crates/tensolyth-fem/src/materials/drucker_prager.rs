@@ -148,12 +148,17 @@ impl ConstitutiveModel for DruckerPrager {
 
         let s3 = 3.0_f64.sqrt();
         let h_gamma = self.h_bar / s3;
-        let denom = self.g + 9.0 * self.k_bulk * self.alpha * self.beta + h_gamma;
-        let dgamma = f_tr / denom;
+        let perfect = self.g + 9.0 * self.k_bulk * self.alpha * self.beta;
+        let (mut denom, mut dgamma) = (perfect + h_gamma, f_tr / (perfect + h_gamma));
+        if k_curr + h_gamma * dgamma < 0.0 {
+            // Softening uses up the strength within the step. From there on it stays at zero.
+            (denom, dgamma) = (perfect, (f_tr + k_curr) / perfect);
+        }
 
         // Check if return reaches the apex (rho - G * dgamma <= 0).
         if self.alpha > 1e-14 && rho - self.g * dgamma <= 0.0 {
-            let p_apex = k_curr / (3.0 * self.alpha);
+            let left = k_curr + self.h_bar * rho / (self.g * s3);
+            let p_apex = left.clamp(0.0, k_curr) / (3.0 * self.alpha);
             let sig = [p_apex, p_apex, p_apex, 0.0];
             // Plastic strain increment: dep_p = D^{-1} * (sig_tr - sig).
             let ds =
@@ -175,7 +180,7 @@ impl ConstitutiveModel for DruckerPrager {
         }
 
         // Smooth cone radial return.
-        let factor = if rho > 1e-30 { 1.0 - self.g * dgamma / rho } else { 0.0 };
+        let factor = if rho > 1e-30 { (1.0 - self.g * dgamma / rho).max(0.0) } else { 0.0 };
         let p_new = p - 3.0 * self.k_bulk * self.beta * dgamma;
         let sig = [
             p_new + factor * s_dev[0],

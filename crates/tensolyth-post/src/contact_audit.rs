@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::{ElemType, PlasticFlag};
 use tensolyth_fem::{SolveResult, StageResult};
-use tensolyth_model::Mesh;
+use tensolyth_model::{Mesh, Model};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactPointRow {
@@ -35,9 +35,11 @@ pub struct ContactResultants {
     pub slip_count: usize,
     pub max_pressure: f64,
     pub max_gap: f64,
-    /// Integrated force `[Fx, Fy]` acting on face 2 (kN/m).
+    /// Integrated force `[Fx, Fy]` that the interface puts on face 1; the one on face 2 is its
+    /// opposite. It comes from the effective tractions, without the water pressure in the joint.
+    /// In kN/m, or in kN per radian in axisymmetric models.
     pub force: [f64; 2],
-    /// Integrated moment `Mz` about origin (kNm/m).
+    /// Integrated moment `Mz` of these tractions about the origin (kNm/m, or kNm per radian).
     pub moment_origin: f64,
 }
 
@@ -179,18 +181,11 @@ pub fn chains(ends: &[[usize; 2]]) -> Vec<Vec<usize>> {
     out
 }
 
-/// Integrate contact resultants `[Fx, Fy, Mz]` on face 2 for each active interface in a stage.
-pub fn compute_contact_resultants(mesh: &Mesh, stage: &StageResult) -> Vec<ContactResultants> {
-    compute_contact_resultants_with_analysis(mesh, stage, tensolyth_core::Analysis::PlaneStrain)
-}
-
-/// Integrate contact resultants `[Fx, Fy, Mz]` using exact curved `IFACE6` / `IFACE4` shape-function
-/// Jacobians and optional axisymmetric radius weighting.
-pub fn compute_contact_resultants_with_analysis(
-    mesh: &Mesh,
-    stage: &StageResult,
-    analysis: tensolyth_core::Analysis,
-) -> Vec<ContactResultants> {
+/// Integrate the effective contact tractions on face 1 of each active interface in a stage, using
+/// exact curved `IFACE6` / `IFACE4` shape-function Jacobians and, in axisymmetric models, the radius
+/// as weight.
+pub fn compute_contact_resultants(model: &Model, stage: &StageResult) -> Vec<ContactResultants> {
+    let (mesh, analysis) = (&model.mesh, model.analysis);
     let mut out = Vec::new();
     for (_, b) in mesh.structural_blocks() {
         if !b.is_interface() {
@@ -285,10 +280,10 @@ pub fn compute_contact_resultants_with_analysis(
 }
 
 /// Extract multi-stage contact history across all stages of a `SolveResult`.
-pub fn extract_contact_history(mesh: &Mesh, result: &SolveResult) -> Vec<ContactHistoryRow> {
+pub fn extract_contact_history(model: &Model, result: &SolveResult) -> Vec<ContactHistoryRow> {
     let mut history = Vec::new();
     for (si, st) in result.stages.iter().enumerate() {
-        for r in compute_contact_resultants(mesh, st) {
+        for r in compute_contact_resultants(model, st) {
             history.push(ContactHistoryRow {
                 stage_index: si,
                 stage_name: st.name.clone(),

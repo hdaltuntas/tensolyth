@@ -38,6 +38,7 @@ pub fn without_arrays(result: &SolveResult) -> SolveResult {
         total_stress_regions: s.total_stress_regions.clone(),
         head: None,
         beams: s.beams.clone(),
+        beam_hoop: s.beam_hoop.clone(),
         bars: s.bars.clone(),
         interfaces: s.interfaces.clone(),
         bonds: s.bonds.clone(),

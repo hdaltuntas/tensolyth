@@ -230,8 +230,11 @@ impl TunnelSection {
         spacing: f64,
         min_y_rel: f64,
     ) -> Result<Vec<([f64; 2], [f64; 2])>> {
+        if !(spacing.is_finite() && spacing > 0.0 && length.is_finite() && length > 0.0) {
+            return Err(TensoLythError::Cad("radial bolts need a length and a spacing".into()));
+        }
         let outline = self.outline()?;
-        let [ox, oy] = self.center;
+        let oy = self.center[1];
         let mut bolts = Vec::new();
         let mut acc = 0.0_f64;
         let mut next_s = 0.5 * spacing;
@@ -245,8 +248,7 @@ impl TunnelSection {
             if l < 1e-12 {
                 continue;
             }
-            // Outward normal from CCW tunnel outline (points INTO the rock mass).
-            // Wait: for a CCW loop, right-hand normal `[dy, -dx] / l` points outward from the tunnel interior!
+            // The outline runs counterclockwise, so the normal on its right points into the rock.
             let nx = dy / l;
             let ny = -dx / l;
             while next_s <= acc + l {
@@ -260,7 +262,6 @@ impl TunnelSection {
             }
             acc += l;
         }
-        let _ = ox;
         Ok(bolts)
     }
 }
@@ -278,4 +279,18 @@ fn cut_at_level(outline: &[[f64; 2]], level: f64, tol: f64) -> Vec<[f64; 2]> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radial_bolts_need_a_length_and_a_spacing() {
+        let tunnel = TunnelSection::default();
+        assert!(tunnel.radial_bolts(3.0, 1.5, 0.0).unwrap().len() > 5);
+        for (length, spacing) in [(3.0, 0.0), (3.0, -1.0), (3.0, f64::NAN), (0.0, 1.5)] {
+            assert!(tunnel.radial_bolts(length, spacing, 0.0).is_err());
+        }
+    }
 }

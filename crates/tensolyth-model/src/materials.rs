@@ -597,6 +597,11 @@ impl MaterialSpec {
         [k1 * c * c + k2 * s * s, (k1 - k2) * s * c, k1 * s * s + k2 * c * c]
     }
 
+    /// Whether the law has a cohesion and a friction angle that an interface can take over.
+    pub fn has_cohesion_and_friction(&self) -> bool {
+        self.friction_angle().is_some()
+    }
+
     /// Friction angle [deg] of the laws that have one.
     pub fn friction_angle(&self) -> Option<f64> {
         match self.params {
@@ -693,7 +698,20 @@ impl MaterialSpec {
     pub fn with_strength_factor(&self, f: f64) -> Self {
         let mut copy = self.clone();
         // Lock unfactored initial K0 so InitialStressMode::K0Field never mutates across SRF trials.
-        copy.k0 = Some(self.effective_k0());
+        // Laws without a friction angle take it from Poisson's ratio, which stays, and may give 0.
+        if self.k0_follows_strength() {
+            copy.k0 = Some(self.effective_k0());
+        }
+        // The pore pressures hold `tan(phi_b) / tan(phi)` of the suction, so both angles go down
+        // together. The soil laws divide their whole strength in `reduction` instead.
+        if let Suction::Angle { phi_b, .. } = &mut copy.suction {
+            if matches!(
+                self.params,
+                ConstitutiveParams::MohrCoulomb { .. } | ConstitutiveParams::DruckerPrager { .. }
+            ) {
+                *phi_b = reduced_angle(*phi_b, f);
+            }
+        }
         copy.name = format!("{}@F={f:.6}", self.name);
         if let Some(residual) = &mut copy.residual {
             match &mut residual.strength {
@@ -744,6 +762,8 @@ impl MaterialSpec {
             ConstitutiveParams::HoekBrown { sigci, mi, psi, .. } => {
                 // Scale BOTH sigci and mi (=> mb) by 1/F so (s1' - s3') = sigci*(mb*s3'/sigci + s)^a
                 // reduces shear capacity by exact 1/F across all confining pressures (rather than sqrt(F)).
+                // The tensile strength `s * sigci / mb` stays the same: with it, no choice of
+                // `sigci`, `mi`, and `s` divides the shear strength by the same factor everywhere.
                 *sigci /= f;
                 *mi /= f;
                 *psi = (psi.to_radians().tan() / f).atan().to_degrees();
@@ -763,6 +783,18 @@ impl MaterialSpec {
     /// Effective K0: explicit `self.k0` if set, otherwise `self.default_k0()`.
     pub fn effective_k0(&self) -> f64 {
         self.k0.unwrap_or_else(|| self.default_k0())
+    }
+
+    /// Whether the default K0 comes from the strength.
+    fn k0_follows_strength(&self) -> bool {
+        matches!(
+            self.params,
+            ConstitutiveParams::MohrCoulomb { .. }
+                | ConstitutiveParams::DruckerPrager { .. }
+                | ConstitutiveParams::ModifiedCamClay { .. }
+                | ConstitutiveParams::HardeningSoil { .. }
+                | ConstitutiveParams::SoftSoil { .. }
+        )
     }
 
     /// Default K0 = 1 - sin(phi) for frictional models, or nu / (1 - nu) for elastic/VM.
@@ -835,6 +867,10 @@ impl MaterialSpec {
                 )));
             }
         }
+        let undrained = matches!(self.drainage, Drainage::UndrainedA | Drainage::UndrainedB);
+        if undrained && self.kw_n.is_some_and(|k| !(k.is_finite() && k > 0.0)) {
+            return self.invalid("Kw / n must be finite and positive");
+        }
         if !self.k_sat.iter().all(|v| v.is_finite() && *v >= 0.0)
             || !self.vg.iter().all(|v| v.is_finite())
             || self.vg[0] <= 0.0
@@ -866,7 +902,6 @@ impl MaterialSpec {
             }
         }
         if let Suction::Angle { phi_b, .. } = self.suction {
-            // Strength reduction lowers the friction, so `phi_b` may exceed it a little there.
             if !(0.0..90.0).contains(&phi_b) || !self.friction_angle().is_some_and(|phi| phi > 0.0)
             {
                 return Err(TensoLythError::Model(format!(
@@ -1535,7 +1570,12 @@ impl InterfaceSpec {
     /// share of the roughness in the friction angle, and its slope.
     pub fn barton_dilation(&self, n: f64) -> (f64, f64) {
         let most = STEEPEST_JOINT - self.phi;
-        let rough = if n > 0.0 { self.jrc * (self.jcs / n).log10() } else { most };
+        let rough = match n > 0.0 {
+            true => self.jrc * (self.jcs / n).log10(),
+            // A smooth joint does not dilate, however little presses on it.
+            false if self.jrc > 0.0 => most,
+            false => 0.0,
+        };
         if rough <= 0.0 {
             return (0.0, 0.0);
         }

@@ -426,11 +426,12 @@ pub fn insert_interface(
 
     // Propagate duplicated boundary nodes into non-protected `node_sets` (e.g., `left`, `right`,
     // `top`, `bottom`, `boundary`) so fixities/rollers/head BCs remain active on both sides.
-    let mut active_continuum_nodes: HashSet<usize> = HashSet::new();
-    for (_, b) in out.continuum_blocks() {
-        for &nid in &b.conn {
-            active_continuum_nodes.insert(nid);
-        }
+    // Where both faces of a wall come apart from the ground, its own node stays in the sets, so
+    // that a wall standing on the base of the model does not lose its support.
+    let mut standing_nodes: HashSet<usize> = HashSet::new();
+    let of_walls = out.blocks.iter().filter(|b| b.etype == ElemType::Beam2);
+    for b in out.continuum_blocks().map(|(_, b)| b).chain(of_walls) {
+        standing_nodes.extend(&b.conn);
     }
     for (set_name, set_nodes) in &mut out.node_sets {
         if is_protected(set_name) {
@@ -439,13 +440,13 @@ pub fn insert_interface(
         let mut additions = Vec::new();
         for &nid in set_nodes.iter() {
             if let Some(&copy_id) = orig_to_copy.get(&nid) {
-                if copy_id != nid && active_continuum_nodes.contains(&copy_id) {
+                if copy_id != nid && standing_nodes.contains(&copy_id) {
                     additions.push(copy_id);
                 }
             }
         }
         if !additions.is_empty() {
-            set_nodes.retain(|n| active_continuum_nodes.contains(n));
+            set_nodes.retain(|n| standing_nodes.contains(n));
             set_nodes.extend(additions);
             set_nodes.sort_unstable();
             set_nodes.dedup();

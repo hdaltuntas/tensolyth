@@ -4,10 +4,10 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ---
 
-## 0. Mevcut Durum (25 Aralık 2026)
+## 0. Mevcut Durum (26 Aralık 2026)
 
 - **Tamamlanan:** P0, P1, P2 ve P3'ün tamamı (P3.1–P3.5). Bu listede açık iş kalmadı.
-- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 291 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştırıyor; hepsinde geçiyor. Rust sürümü `rust-toolchain.toml` ile sabit; yükseltince clippy'yi yeniden çalıştırın, yeni sürümler yeni uyarılar getirir.
+- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 321 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştırıyor; hepsinde geçiyor. Rust sürümü `rust-toolchain.toml` ile sabit; yükseltince clippy'yi yeniden çalıştırın, yeni sürümler yeni uyarılar getirir.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
@@ -38,6 +38,9 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Yaylar yalnızca en az 5 köşeli ve köşe başına 35 dereceden az dönen çizgilerde tanınır. Başka bir çizginin kirişte bittiği noktanın yanındaki kenarlar düz kalır.
 - Ağ yumuşatma açı korumalı Laplacian'dır; Winslow yöntemi ve ilerleyen cephe (paving) kullanılmıyor, dörtgenler üçgen eşleştirmeyle üretilir.
 - Dört benchmark'ın (`plaxis_01a_footing`, `rs2_intro_tunnel_trench`, `rs2_b5_embedded_tieback`, `lined_tunnel`) referansı PLAXIS veya RS2 değil, aynı modelin dört kat ince ağlı çözümüdür. Ağ hatasını ve regresyonu yakalar, model hatasını yakalamaz.
+- Eksenel simetride kaplama, kesitinin tam çevresel rijitliğiyle çalışır. Çevresel kuvvet aktarmayan duvarlarda (aralıklı kazık, kilidi gevşek palplanş) bu rijitlik fazladır. Akabilen kaplamalar (`yields_at`) yalnızca düzlem birim deformasyonda kullanılabilir.
+- SRF, Hoek-Brown kayanın çekme dayanımını (`s sigci / mb`) azaltmaz: kayma dayanımını her çevre basıncında tam `1/F` azaltan ölçekleme bunu değiştirmez. Çekmeyle göçen kayada güvenlik sayısı iyimser çıkar.
+- Göçmeye çok yakın duvarlarda yaklaşık elli ağdan biri çözülmüyor (denenen 48 ağda 1); hangisi olduğu yuvarlama farkına bağlı. Eleman boyutunu biraz değiştirmek yeterlidir.
 - Göçmeye yakın modeller yavaş çözülüyor: c = 60 kPa kayada üç parçalı tünel yaklaşık 2 dakika sürdü.
 - Çekme sınırı verilmemiş (`sig_t` yok, Rankine tepesi kapalı) ve `psi = 0` olan Mohr-Coulomb zemininde çekme gerilmesi dönüşü başarısız olabilir. Arayüz `Rankine tension cutoff` seçeneğini açık getirir.
 
@@ -49,6 +52,11 @@ Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 - İki taraflı arayüzlü duvarlar ve `Reset disp` kullanan aşamalar.
 - Kürlenen püskürtme beton ve kohezyonlu `Goodman` arayüzleri.
 - Duvarsız arayüz içeren sızma modelleri ve birden fazla poligondan oluşan CAD modelleri.
+- Eksenel simetrik modellerdeki kaplamalar (çevresel kuvvet hesaba girmiyordu) ve temas bileşkeleri.
+- Su altında `UndrainedC` zeminle veya üstünde su duran zeminle başlayan `K0Field` modelleri.
+- Dilatasyonlu ya da açılıp kapanan arayüzler ve eklemler; sökülüp aynı adla geri gelen destekler.
+- Yumuşayan (`h < 0`) Von Mises ve Drucker-Prager; `f_first` değeri 1 olmayan veya boşluk suyu kuralı kullanan `phi_b` emmeli SRF çözümleri.
+- İki taraflı arayüzlü ve ucu model tabanına oturan duvarlar: ağ yeniden üretilince duvar ucu da mesnetlenir.
 - Çizim değiştirilip yeniden ağlanmadan kaydedilmiş eski `.tlproj` dosyaları: ağın eski olduğu dosyada yazmıyordu, açınca ağ günceldi sanılıyordu. Yeni dosyalar bunu saklıyor.
 
 ---
@@ -84,6 +92,8 @@ cargo check --workspace --all-targets
 
 # 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~5 dk sürer)
 cargo test --workspace --release
+# CI aynı testleri Ubuntu'da taşma ve debug_assert denetimleriyle de çalıştırır:
+# cargo test --workspace --profile checked
 
 # 3. Geoteknik benchmark doğrulaması (12 model, referans değerlerle; ~20 sn)
 cargo run --release --bin tensolyth-cli -- benchmark
@@ -106,21 +116,21 @@ cargo run --release --bin tensolyth
 2. **Gerilme ve Boşluk Suyu İşaret Kabulü:**
    - Sürekli ortam gerilme ve birim deformasyon tensörleri `[sxx, syy, szz, txy]` **çekme pozitiftir** (basınç negatif).
    - Boşluk suyu basıncı `p` ve aşırı boşluk suyu basıncı `pe` **basınç pozitiftir** (`p > 0` su tablası altında sıkışma).
-   - Efektif gerilme bağıntısı: $\boldsymbol{\sigma}_{\text{tot}} = \boldsymbol{\sigma}' - \mathbf{m} p$ (`m = [1, 1, 1, 0]`). `Drainage::UndrainedC` toplam gerilme modelidir (`phi == 0`); bu bölgelerde Biot efektif boşluk suyu kuvveti uygulanmaz.
+   - Efektif gerilme bağıntısı: $\boldsymbol{\sigma}_{\text{tot}} = \boldsymbol{\sigma}' - \mathbf{m} p$ (`m = [1, 1, 1, 0]`). `Drainage::UndrainedC` toplam gerilme modelidir (`phi == 0`); bu bölgelerde Biot efektif boşluk suyu kuvveti uygulanmaz, saklanan gerilme ve K0 toplam gerilmeye aittir. Efektif gerilme gereken yerde `effective_stress` kullanılır.
 3. **Sınır Yükleri ve Arayüzler (`IFACE4` / `IFACE6`):**
    - `EdgeLoad.qn > 0` yüzeye dik olarak **malzeme içine doğru** basar.
    - Sıfır kalınlıklı arayüzlerde `n_unit` her zaman `face1`'den `face2`'ye doğru yönlenir (`InterfaceSide::Right` üretilirken `(a, b)` ters çevrilerek bu yön korunur).
    - Arayüz bağıl açılması `gap_n > 0` (çekme/ayrılma), kapanması `gap_n < 0` (basınç/temas) işaretlidir. Goodman dilatasyonlu kaymada plastik açılma normal sıkışmayı artırır: `sn = sn_tr - dlam * kn * tan_psi`.
    - Gömülü açık poligon uçları (örn. zemin içinde biten palplanş/kazık alt ucu) `insert_interface` sırasında **tekil/mafsallı** kalmalı, kazık ucu altındaki sürekli zemin yırtılmamalıdır. Uç bir katman veya kazı kademesi çizgisine denk gelse de kural aynıdır.
    - Etkin bir arayüz elemanı yalnızca iki yüzü de aktif zemine, aktif kirişe veya arka arkaya bağlı başka bir arayüze dayanıyorsa gerilme aktarır (`DofMap::live_interfaces`). Kazılan taraftaki çıplak duvar yüzü su basıncını doğrudan alır.
-   - `Goodman` kayma dayanımı ayrılmaya yaklaşırken sıfıra sürekli iner (`SEPARATION_SLOPE`). Ani düşüş, kohezyonlu arayüzde dengesi olmayan yük seviyeleri bırakır.
+   - `Goodman` kayma dayanımı ayrılmaya yaklaşırken sıfıra sürekli iner (`SEPARATION_SLOPE`). Ani düşüş, kohezyonlu arayüzde dengesi olmayan yük seviyeleri bırakır. Dilatasyon ayrılma eşiğinin iki yanında da işler, gerilmede sıçrama olmaz (`goodman_joint`, `rough_joint`). Açık eklemdeki kayma plastiktir; eklem kesmesiz kapanır.
    - Kaya eklemleri zeminin parçasıdır: yeni eklem bütün aşamalarda etkin başlar ve su geçirir. Suyu yalnızca etkin duvar veya kaplama boyunca uzanan arayüz keser.
    - SRF denemelerinde deplasman ve birim deformasyon, sıfırlamalardan öncesini de içerir (`undo_resets`). Yerçekimi azaltılmış dayanımla uygulandığından göçme mekanizmasının çoğu ilk sıfırlamadan önce oluşur.
    - Bir eklem ağının bütün eklemleri tek arayüz adını paylaşır ve bölge ayırmaz. Çizim yalnızca üretim ayarlarını saklar; aynı `seed` her makinede aynı ağı vermelidir.
    - Malzeme durumunun ilk değeri `q[0]` her modelde eşdeğer plastik birim deformasyondur. Kalıcı dayanımı ani olan kayada kırılan nokta aynı yük adımında iyileşmez (`Broken`); yoksa Newton iki durum arasında gidip gelir.
    - `NaN` taşıyabilen sonuç alanları JSON'dan `nan_json` ile okunmalıdır; `serde_json` `NaN`'ı `null` yazar ve geri okumaz.
-   - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`).
-4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır.
+   - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`). Sökülen desteğin geçmişi silinir (`drop_removed_structures`); aynı adla geri gelen destek yenidir.
+4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır. Kaplama bir dönel kabuktur: çevresel kuvvet ve moment `ring_stiffness_and_forces` ile eklenir.
    - Süreli aşamada (`Stage::time`) aşırı boşluk suyu basıncı köşe düğümlerinde bilinmeyendir (`coupled.rs`) ve serbestlik dereceleri deplasmanlardan sonra gelir. Gauss noktalarındaki `excess_pore` bu alandan yazılır; iki yol aynı anda çalışmamalıdır.
    - Göçen zemin çok küçük zaman adımlarıyla ilerlemeyi sürdürebilir; `MOST_PARTS` sınırı bunu göçme sayar.
 5. **Deterministik Paralellik ve Çözücü Önbelleği:**

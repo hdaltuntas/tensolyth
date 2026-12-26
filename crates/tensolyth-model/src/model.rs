@@ -59,8 +59,10 @@ impl Model {
     /// Stiffness of the shotcrete in a lining in a stage [%], as the solver uses it.
     pub fn shotcrete_percent(&self, tag: &str, stage: usize) -> f64 {
         let Some(liner) = self.liners.get(tag) else { return 100.0 };
-        let earlier = self.stages.iter().take(stage).any(|s| s.active_structures.contains(tag));
-        let own = if earlier { 100.0 } else { liner.initial_capacity_percent };
+        // A lining that was taken out and comes back is a new one.
+        let before = stage.checked_sub(1).and_then(|i| self.stages.get(i));
+        let stands = before.is_some_and(|s| s.active_structures.contains(tag));
+        let own = if stands { 100.0 } else { liner.initial_capacity_percent };
         let set = self.stages.get(stage).and_then(|s| s.liner_capacity.get(tag));
         set.copied().unwrap_or(own)
     }
@@ -107,6 +109,54 @@ impl Model {
             if !self.materials.contains_key(mname) {
                 return Err(TensoLythError::Model(format!(
                     "region {r} references unknown material '{mname}'"
+                )));
+            }
+        }
+
+        // Active regions and structures must exist, or the solver has nothing to look up.
+        let meshed: BTreeSet<i32> = self.mesh.regions().into_iter().collect();
+        let tags: BTreeSet<&String> =
+            self.mesh.structural_blocks().filter_map(|(_, b)| b.tag.as_ref()).collect();
+        let check_active = |regions: &Option<BTreeSet<i32>>,
+                            structures: &BTreeSet<String>,
+                            place: &str|
+         -> Result<()> {
+            let assigned = |r: &i32| {
+                let name = self.region_material.get(r);
+                name.is_some_and(|m| self.materials.contains_key(m))
+            };
+            let mut regions = regions.iter().flatten();
+            if let Some(r) = regions.find(|r| !meshed.contains(r) && !assigned(r)) {
+                return Err(TensoLythError::Model(format!(
+                    "{place}: active region {r} is not in the mesh"
+                )));
+            }
+            let known = |t: &String| {
+                tags.contains(t)
+                    || self.liners.contains_key(t)
+                    || self.bolts.contains_key(t)
+                    || self.interfaces.contains_key(t)
+            };
+            match structures.iter().find(|t| !known(t)) {
+                Some(t) => Err(TensoLythError::Model(format!(
+                    "{place}: active structure '{t}' does not exist"
+                ))),
+                None => Ok(()),
+            }
+        };
+        let of_initial = self.initial.active_structures.clone().unwrap_or_default();
+        check_active(&self.initial.active_regions, &of_initial, "initial")?;
+        for s in &self.stages {
+            check_active(&s.active_regions, &s.active_structures, &format!("stage '{}'", s.name))?;
+        }
+
+        if self.analysis == Analysis::Axisymmetric {
+            // The hoop force of a ring takes from the strength that the axial force and the moment
+            // leave, which the yield region does not know.
+            if let Some(l) = self.liners.values().find(|l| l.yields_at.is_some()) {
+                return Err(TensoLythError::Model(format!(
+                    "liner '{}': liners that yield work in plane strain only",
+                    l.name
                 )));
             }
         }
@@ -220,7 +270,14 @@ impl Model {
         for stage in &self.stages {
             self.check_stage_places(stage)?;
         }
+        let finite = |d: &Displacement| [d.ux, d.uy].into_iter().flatten().all(f64::is_finite);
         for d in &self.displacements {
+            if !finite(d) {
+                return Err(TensoLythError::Model(format!(
+                    "the displacement of '{}' must be finite",
+                    d.node_set
+                )));
+            }
             if !self.mesh.node_sets.contains_key(&d.node_set) {
                 return Err(TensoLythError::Model(format!(
                     "displacement references unknown node_set '{}'",
@@ -288,6 +345,12 @@ impl Model {
                         }
                     }
                     StageLoad::Point(pl) => {
+                        if !(pl.fx.is_finite() && pl.fy.is_finite()) {
+                            return Err(TensoLythError::Model(format!(
+                                "stage '{}': the point load at node {} must be finite",
+                                stage.name, pl.node
+                            )));
+                        }
                         if pl.node >= nn {
                             return Err(TensoLythError::Model(format!(
                                 "stage '{}' point load node {} out of range (nn={nn})",
@@ -304,6 +367,12 @@ impl Model {
                 }
             }
             for d in &stage.displacements {
+                if !finite(d) {
+                    return Err(TensoLythError::Model(format!(
+                        "stage '{}': the displacement of '{}' must be finite",
+                        stage.name, d.node_set
+                    )));
+                }
                 if !self.mesh.node_sets.contains_key(&d.node_set) {
                     return Err(TensoLythError::Model(format!(
                         "stage '{}' displacement references unknown node_set '{}'",

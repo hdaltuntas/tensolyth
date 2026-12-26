@@ -131,6 +131,9 @@ pub enum TensoLythError {
     SingularSystem(String),
     #[error("convergence error: {0}")]
     Convergence(String),
+    /// The heads found no solution, which says nothing about the strength of the ground.
+    #[error("seepage error: {0}")]
+    Seepage(String),
     #[error("solver cancelled")]
     Cancelled,
     #[error("I/O error: {0}")]

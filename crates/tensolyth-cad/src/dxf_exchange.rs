@@ -5,6 +5,7 @@
 //! | `EXTERNAL`, `MATERIAL`, `EXCAVATION` | region | split line |
 //! | `VOID` | void | split line |
 //! | `LINER`, `PILE`, `JOINT`, `GEOGRID` | closed line | line |
+//! | `GEOGRID_SLIP` | geogrid with interfaces on both sides | same |
 //! | `LINER_IF_{ring}` | liner with an unbroken interface on its right side | same |
 //! | `BOLT_{tag}`, `BOND_{tag}` | - | bolt from head to anchor; `BOND` is grouted over its length |
 //! | `XBOLT_{tag}`, `XBOND_{tag}` | - | the same for bolts that cross the mesh |
@@ -50,7 +51,8 @@ enum LayerKind {
     Network(String),
     /// Kind, tag, and whether it crosses the mesh.
     Bolt(BoltKind, String, bool),
-    Geogrid,
+    /// Whether it slips in the ground.
+    Geogrid(bool),
     Water,
     Other,
 }
@@ -97,8 +99,8 @@ fn layer_kind(layer: &str) -> LayerKind {
         LayerKind::Bolt(BoltKind::EndAnchored, tag.to_string(), true)
     } else if let Some(tag) = is("XBOND") {
         LayerKind::Bolt(BoltKind::FullyBonded, tag.to_string(), true)
-    } else if is("GEOGRID").is_some() {
-        LayerKind::Geogrid
+    } else if let Some(rest) = is("GEOGRID") {
+        LayerKind::Geogrid(after_keyword(rest, "SLIP").is_some())
     } else if is("WATER").is_some() {
         LayerKind::Water
     } else {
@@ -384,7 +386,7 @@ impl DxfImport {
             LayerKind::Liner(_) => ("liner", CadLineKind::Liner),
             LayerKind::Pile => ("pile", CadLineKind::Pile),
             LayerKind::Joint => ("joint", CadLineKind::Joint),
-            LayerKind::Geogrid => ("geogrid", CadLineKind::Geogrid),
+            LayerKind::Geogrid(_) => ("geogrid", CadLineKind::Geogrid),
             LayerKind::Other => ("dxf_line", CadLineKind::Constraint),
             LayerKind::Water => {
                 if self.water.is_empty() && !closed {
@@ -404,6 +406,9 @@ impl DxfImport {
         d.add_line(name, points, line);
         if let (LayerKind::Liner(Some(ring)), Some(line)) = (kind, d.lines.last_mut()) {
             line.ring = Some(ring.clone());
+        }
+        if let (LayerKind::Geogrid(true), Some(line)) = (kind, d.lines.last_mut()) {
+            line.add_interfaces = true;
         }
     }
 
@@ -485,6 +490,7 @@ pub fn export_dxf(path: &Path, drawing: &Drawing, model: Option<(&Model, usize)>
             (CadLineKind::Liner, None) => "LINER".into(),
             (CadLineKind::Pile, _) => "PILE".into(),
             (CadLineKind::Joint, _) => "JOINT".into(),
+            (CadLineKind::Geogrid, _) if l.add_interfaces => "GEOGRID_SLIP".into(),
             (CadLineKind::Geogrid, _) => "GEOGRID".into(),
         };
         add(layer, &l.vertices, false);
@@ -577,6 +583,8 @@ mod tests {
         d.add_line("lining", vec![[22.0, 4.0], [24.0, 4.0]], CadLineKind::Liner);
         d.lines[4].ring = Some("tünel".into());
         d.add_line("grid", vec![[32.0, 18.0], [38.0, 18.0]], CadLineKind::Geogrid);
+        d.add_line("slipping", vec![[32.0, 16.0], [38.0, 16.0]], CadLineKind::Geogrid);
+        d.lines.last_mut().unwrap().add_interfaces = true;
         let rows = [([8.0, 18.0], [16.0, 15.0]), ([8.0, 16.0], [16.0, 13.0])];
         d.add_bolts("row", BoltKind::Tieback, 4.0, &rows).unwrap();
         d.add_bolts("nail", BoltKind::FullyBonded, 0.0, &[([30.0, 20.0], [31.0, 15.0])]).unwrap();

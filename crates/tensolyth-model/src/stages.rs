@@ -394,8 +394,6 @@ pub struct SolverSettings {
     pub max_iter: usize,
     #[serde(default = "default_tol")]
     pub tol_force: f64,
-    #[serde(default = "default_tol")]
-    pub tol_energy: f64,
     #[serde(default = "default_dlam0")]
     pub dlam0: f64,
     #[serde(default = "default_dlam_min")]
@@ -445,7 +443,6 @@ impl Default for SolverSettings {
             method: NonlinearMethod::NewtonRaphson,
             max_iter: 30,
             tol_force: 1e-3,
-            tol_energy: 1e-3,
             dlam0: 0.1,
             dlam_min: 1e-4,
             dlam_max: 0.5,
@@ -466,9 +463,6 @@ impl SolverSettings {
         }
         if !self.tol_force.is_finite() || self.tol_force <= 0.0 {
             return Err(TensoLythError::Model("tol_force must be finite and > 0".into()));
-        }
-        if !self.tol_energy.is_finite() || self.tol_energy <= 0.0 {
-            return Err(TensoLythError::Model("tol_energy must be finite and > 0".into()));
         }
         if !self.dlam_min.is_finite()
             || !self.dlam0.is_finite()

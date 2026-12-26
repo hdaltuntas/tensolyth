@@ -3,13 +3,13 @@
 
 use crate::result_blocks::{decode, encode, without_arrays};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use tensolyth_cad::Drawing;
 use tensolyth_core::{Result, TensoLythError};
-use tensolyth_fem::{SolveResult, SrfResult};
+use tensolyth_fem::{SolveResult, SrfResult, StageResult};
 use tensolyth_model::Model;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -87,9 +87,59 @@ pub fn validate_solve_result(model: &Model, result: &SolveResult) -> Result<()> 
                 )));
             }
         }
+        check_element_lists(model, st).map_err(|what| {
+            TensoLythError::Io(format!("results.json stage {}: {what} do not fit the mesh", si + 1))
+        })?;
     }
     Ok(())
 }
+
+/// Check that every list of values per element or point is as long as its block of the mesh, which
+/// the windows and exports look the elements up in. Names the values that are not.
+fn check_element_lists(model: &Model, st: &StageResult) -> std::result::Result<(), String> {
+    for (bi, b) in model.mesh.blocks.iter().enumerate().filter(|(_, b)| b.is_continuum()) {
+        let points = st.stress[bi].len();
+        let same = |n: usize| n == points;
+        let optional = |lists: Option<usize>| lists.is_none_or(|n| n == 0 || n == points);
+        if !points.is_multiple_of(b.ne().max(1))
+            || !(same(st.plastic[bi].len()) && same(st.eps_p[bi].len()))
+            || !(same(st.pore[bi].len()) && same(st.excess_pore[bi].len()))
+            || !optional(st.strain.get(bi).map(Vec::len))
+            || !optional(st.strength_factor.get(bi).map(Vec::len))
+        {
+            return Err(format!("the values in block {}", bi + 1));
+        }
+    }
+    let fits = |tag: &String, len: usize, interface: bool| {
+        model.mesh.structural_blocks().any(|(_, b)| {
+            let each = if interface { b.nen() / 2 } else { 1 };
+            b.tag.as_ref() == Some(tag) && b.is_interface() == interface && len == each * b.ne()
+        })
+    };
+    fn lengths<T>(map: &BTreeMap<String, Vec<T>>) -> Vec<(&String, usize)> {
+        map.iter().map(|(tag, list)| (tag, list.len())).collect()
+    }
+    let supports = [
+        lengths(&st.beams),
+        lengths(&st.beam_hoop),
+        lengths(&st.beam_plastic),
+        lengths(&st.bars),
+        lengths(&st.bonds),
+        lengths(&st.bond_limits),
+    ];
+    let interfaces = [lengths(&st.interfaces), lengths(&st.interface_plastic)];
+    let supports = supports.iter().flatten().map(|s| (s, false));
+    for (&(tag, len), interface) in supports.chain(interfaces.iter().flatten().map(|s| (s, true))) {
+        if !fits(tag, len, interface) {
+            return Err(format!("the values of '{tag}'"));
+        }
+    }
+    Ok(())
+}
+
+/// Largest member of a project that is read [bytes]. A damaged or malicious file can expand to far
+/// more than its size.
+const LARGEST_MEMBER: u64 = 8 << 30;
 
 /// Save a `Model` to pretty JSON.
 pub fn save_model_json(path: &Path, model: &Model) -> Result<()> {
@@ -212,9 +262,12 @@ pub fn load_project_bundle(path: &Path) -> Result<ProjectBundle> {
             return Ok(None);
         }
         let failed = |e: String| TensoLythError::Io(format!("read {name}: {e}"));
-        let mut member = archive.by_name(name).map_err(|e| failed(e.to_string()))?;
+        let member = archive.by_name(name).map_err(|e| failed(e.to_string()))?;
         let mut bytes = Vec::new();
-        member.read_to_end(&mut bytes).map_err(|e| failed(e.to_string()))?;
+        let read = member.take(LARGEST_MEMBER + 1).read_to_end(&mut bytes);
+        if read.map_err(|e| failed(e.to_string()))? as u64 > LARGEST_MEMBER {
+            return Err(failed("it is larger than any project".into()));
+        }
         Ok(Some(bytes))
     };
 
@@ -316,6 +369,28 @@ mod tests {
 
     const DRAWING: &str = r#"{"regions": [], "lines": [], "bolts": [], "refinement_zones": [],
         "material_assignments": {}, "disturbance_regions": [], "mesh_size": 1.5}"#;
+
+    #[test]
+    fn lists_that_do_not_fit_the_mesh_are_refused() {
+        let model = tensolyth_examples::lined_tunnel().unwrap();
+        let result = tensolyth_fem::run_model(&model).unwrap();
+        validate_solve_result(&model, &result).unwrap();
+        let last = result.stages.len() - 1;
+        let broken: [fn(&mut StageResult); 4] = [
+            |s| {
+                let forces = s.beams.values_mut().next().unwrap();
+                forces.push(forces[0]);
+            },
+            |s| drop(s.beams.insert("nobody".into(), Vec::new())),
+            |s| s.stress[0].truncate(1),
+            |s| s.pore[0].truncate(1),
+        ];
+        for change in broken {
+            let mut bad = result.clone();
+            change(&mut bad.stages[last]);
+            assert!(validate_solve_result(&model, &bad).is_err());
+        }
+    }
 
     #[test]
     fn files_of_every_version_open() {

@@ -311,8 +311,8 @@ impl ConstitutiveModel for ModifiedCamClay {
                 let k_min = self.k_at(0.0) * self.apex_stiffness_ratio;
                 let g_min = self.g_at(k_min);
                 let dep = Self::elastic_d_from_kg(k_min, g_min);
-                let dq_p =
-                    ((2.0 / 9.0) * evp_apex * evp_apex + (q_tr / (3.0 * g_tr)).powi(2)).sqrt();
+                // Like on the ellipse, only the change of shape counts.
+                let dq_p = q_tr / (3.0 * g_tr);
                 return Ok(MaterialOutput {
                     sig: [0.0; 4],
                     q: vec![ep_bar_old + dq_p, pc_apex],

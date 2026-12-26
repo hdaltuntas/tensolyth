@@ -118,7 +118,8 @@ pub fn add_crossing_bolt(
         CrossingKind::Bonded => length,
         CrossingKind::Tieback { bonded, .. } => bonded,
     };
-    if !(length > 1e-9 && bonded <= length) {
+    let held = kind == CrossingKind::Ends || bonded > 1e-9;
+    if !(length > 1e-9 && bonded <= length && held) {
         return fail("it needs a length, and a bonded part no longer than that");
     }
     let mut out = mesh.clone();
@@ -255,5 +256,9 @@ mod tests {
         assert_eq!(of("a_bond").ne(), 3);
         let out = add_crossing_bolt(&mesh, [3.0, 2.0], [6.0, 2.0], None, CrossingKind::Ends, "a");
         assert!(out.is_err());
+        for bonded in [0.0, -1.0, f64::NAN] {
+            let kind = CrossingKind::Tieback { bonded, bond_tag: "a_bond" };
+            assert!(add_crossing_bolt(&mesh, [0.5, 2.5], [3.5, 1.5], None, kind, "a").is_err());
+        }
     }
 }

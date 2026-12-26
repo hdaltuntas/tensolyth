@@ -1,7 +1,7 @@
 //! Weight of the ground above a point.
 
 use std::collections::{BTreeMap, BTreeSet};
-use tensolyth_core::ElemType;
+use tensolyth_core::{ElemType, GAMMA_W};
 use tensolyth_model::Mesh;
 
 type Point = [f64; 2];
@@ -17,6 +17,10 @@ struct Triangle {
 /// Column of active ground up to the surface.
 pub(crate) struct Overburden {
     triangles: Vec<Triangle>,
+    /// Triangles over each of the equal strips from `left` on, which are `width` wide.
+    strips: Vec<Vec<usize>>,
+    left: f64,
+    width: f64,
     /// Segments of the surface from left to right.
     top: Vec<(Point, Point)>,
     /// Level of the surface if it was given, else the highest node for places without a surface.
@@ -31,6 +35,11 @@ pub(crate) struct Slice {
     pub region: Option<i32>,
     /// Total head there, or `NaN` without seepage.
     pub head: f64,
+}
+
+/// Places left of the first strip count as in it.
+fn strip_of(x: f64, left: f64, width: f64) -> usize {
+    ((x - left) / width).floor().max(0.0) as usize
 }
 
 /// Parts that the column above a point is cut into.
@@ -88,10 +97,28 @@ impl Overburden {
         let top = edges.into_values().filter(faces_up);
         let top = top.map(|(_, a, b, _)| if a[0] <= b[0] { (a, b) } else { (b, a) }).collect();
         let highest = mesh.coords.iter().map(|c| c[1]).fold(f64::NEG_INFINITY, f64::max);
-        Self { triangles, top, level: surface_y.unwrap_or(highest), given: surface_y.is_some() }
+        let left = triangles.iter().map(|t| t.bounds[0]).fold(f64::INFINITY, f64::min);
+        let right = triangles.iter().map(|t| t.bounds[1]).fold(f64::NEG_INFINITY, f64::max);
+        let count = ((triangles.len() as f64).sqrt().ceil() as usize).max(1);
+        let width = ((right - left) / count as f64).max(1e-12);
+        let mut strips = vec![Vec::new(); count];
+        for (i, t) in triangles.iter().enumerate() {
+            let [first, last] =
+                [t.bounds[0], t.bounds[1]].map(|x| strip_of(x, left, width).min(count - 1));
+            strips[first..=last].iter_mut().for_each(|s| s.push(i));
+        }
+        Self {
+            triangles,
+            strips,
+            left,
+            width,
+            top,
+            level: surface_y.unwrap_or(highest),
+            given: surface_y.is_some(),
+        }
     }
 
-    fn surface_at(&self, x: f64) -> f64 {
+    pub fn surface_at(&self, x: f64) -> f64 {
         if self.given {
             return self.level;
         }
@@ -108,7 +135,8 @@ impl Overburden {
 
     fn slice(&self, at: Point) -> Slice {
         let [x, y] = at;
-        for t in &self.triangles {
+        let strip = self.strips.get(strip_of(x, self.left, self.width).min(self.strips.len() - 1));
+        for t in strip.into_iter().flatten().map(|&i| &self.triangles[i]) {
             let [x0, x1, y0, y1] = t.bounds;
             if x < x0 || x > x1 || y < y0 || y > y1 {
                 continue;
@@ -126,6 +154,21 @@ impl Overburden {
             }
         }
         Slice { at, region: None, head: f64::NAN }
+    }
+
+    /// Pressure of the water that stands on the ground at `x`, where `level` gives its head, or
+    /// `None` to take that of the seepage. Nothing is known about it above a given surface.
+    pub fn pond_at(&self, x: f64, level: Option<f64>) -> f64 {
+        if self.given {
+            return 0.0;
+        }
+        let top = self.surface_at(x);
+        let head = level.unwrap_or_else(|| self.slice([x, top]).head);
+        if head > top {
+            GAMMA_W * (head - top)
+        } else {
+            0.0
+        }
     }
 
     /// Vertical pressure from the unit weights that `weight` gives for the ground above a point.

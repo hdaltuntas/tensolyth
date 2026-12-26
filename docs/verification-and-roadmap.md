@@ -20,6 +20,7 @@ The verification tests live in `crates/tensolyth-fem/tests`, next to unit tests 
 | **Slope Stability & Persistence** | PLAXIS $\phi$-$c$ / Bishop slope SRF + gravity equilibrium budget + `.tlproj` full `ProjectBundle` (`Drawing` + `Model` + `SolveResult` + `SrfResult`) & VTU round-trip | Equilibrium imbalance `< 1e-3`, validated FoS bracket, and lossless CAD/model reload |
 | **Supports, Loads & Field Stress** (`tests/supports_and_loads.rs`) | Oblique rollers, supports and springs by stage, load profiles, pore pressures by material, tectonic stress, core support and softening | A turned block behaves like a level one, exact spring settlements and resultants, no movement under the initial stress |
 | **Yielding Linings & Reinforcement** (`tests/reinforcement.rs`) | Plastic hinges, M-N interaction, lining layers, bolts across the mesh, friction bolts, geogrids | Plastic collapse load of a propped cantilever, two layers bend like one section, crossing and conforming bolts agree |
+| **Regressions** (`tests/regressions.rs`) | Wet ground at rest under every drainage and initial stress, shaft lining and round plate in axisymmetric models, softening to nothing, supports that come back, contact forces, suction and zero Poisson's ratio in SRF, small loads, names that do not exist | $N_\theta = p r$, plate deflection $q a^4 / 64 D$ within 1 %, no movement at rest, weight above an interface, and clear errors |
 | **Dynamics** (`tests/dynamics.rs`) | Sudden load, wave through a compliant base, free-field sides, Rayleigh damping | Twice the static movement, the wave leaves without coming back, level ground stays level |
 | **Files & Exports** | Binary results, version 1, damaged, and newer `.tlproj` files, VTU/PVD contents, bolt table, SVG/DXF figures, HTML report, and excavation outlines | Results equal bit by bit, and clear errors for damaged or newer files |
 
@@ -31,11 +32,11 @@ The verification tests live in `crates/tensolyth-fem/tests`, next to unit tests 
 |---|---|
 | Closed-form or separately integrated solution | `surcharge_elastic`, `plaxis_dupuit_seepage` (Charny), `unilateral_contact`, `hoek_brown_tunnel`, `cam_clay_triaxial`, `layered_k0` |
 | Bishop's method with a search for the critical circle | `plaxis_bishop_slope`, `seismic_slope` |
-| The same model with elements a quarter as large | `plaxis_01a_footing`, `rs2_intro_tunnel_trench`, `rs2_b5_embedded_tieback`, `lined_tunnel` |
+| The same model with elements a quarter as large | `plaxis_01a_footing` (uniform load, so a flexible footing), `rs2_intro_tunnel_trench`, `rs2_b5_embedded_tieback`, `lined_tunnel` |
 
 The last group shows that the mesh is fine enough and that results have not changed. It does not compare with PLAXIS or RS2.
 
-The CI workflow runs formatting, clippy, the tests, and the benchmarks on Windows, Ubuntu, and macOS.
+The CI workflow runs formatting, clippy, the tests, and the benchmarks on Windows, Ubuntu, and macOS. On Ubuntu it runs the tests a second time with overflow checks and debug assertions (`--profile checked`), which release builds leave out.
 
 ## 2. Roadmap Toward Full Rocscience RS2 Parity
 

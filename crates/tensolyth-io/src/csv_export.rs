@@ -60,22 +60,23 @@ pub fn export_nodes_csv(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result
 pub fn export_beams_csv(path: &Path, stage: &StageResult) -> Result<()> {
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
-    wtr.write_record(["tag", "elem", "N0", "V0", "M0", "N1", "V1", "M1"])
-        .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
+    // The hoop columns are only there for the rings of axisymmetric models.
+    let mut header = vec!["tag", "elem", "N0", "V0", "M0", "N1", "V1", "M1"];
+    if !stage.beam_hoop.is_empty() {
+        header.extend(["Nhoop0", "Mhoop0", "Nhoop1", "Mhoop1"]);
+    }
+    wtr.write_record(header).map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
 
     for (tag, elems) in &stage.beams {
         for (e, f) in elems.iter().enumerate() {
-            wtr.write_record(&[
-                tag.clone(),
-                e.to_string(),
-                format!("{:.4}", f[0][0]),
-                format!("{:.4}", f[0][1]),
-                format!("{:.4}", f[0][2]),
-                format!("{:.4}", f[1][0]),
-                format!("{:.4}", f[1][1]),
-                format!("{:.4}", f[1][2]),
-            ])
-            .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
+            let mut row = vec![tag.clone(), e.to_string()];
+            row.extend(f.iter().flatten().map(|v| format!("{v:.4}")));
+            if !stage.beam_hoop.is_empty() {
+                let ring = stage.beam_hoop.get(tag).and_then(|r| r.get(e));
+                let ring = ring.copied().unwrap_or([[f64::NAN; 2]; 2]);
+                row.extend(ring.iter().flatten().map(|v| format!("{v:.4}")));
+            }
+            wtr.write_record(&row).map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
         }
     }
     wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
@@ -170,7 +171,7 @@ pub fn export_contact_points_csv(path: &Path, mesh: &Mesh, stage: &StageResult) 
     wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
-pub fn export_contact_history_csv(path: &Path, mesh: &Mesh, result: &SolveResult) -> Result<()> {
+pub fn export_contact_history_csv(path: &Path, model: &Model, result: &SolveResult) -> Result<()> {
     let mut wtr = csv::Writer::from_path(path)
         .map_err(|e| TensoLythError::Io(format!("CSV open failed: {e}")))?;
     wtr.write_record([
@@ -184,7 +185,7 @@ pub fn export_contact_history_csv(path: &Path, mesh: &Mesh, result: &SolveResult
         "Fy_kN_m",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
-    for h in extract_contact_history(mesh, result) {
+    for h in extract_contact_history(model, result) {
         wtr.write_record(&[
             (h.stage_index + 1).to_string(),
             h.stage_name,
@@ -200,8 +201,8 @@ pub fn export_contact_history_csv(path: &Path, mesh: &Mesh, result: &SolveResult
     wtr.flush().map_err(|e| TensoLythError::Io(format!("CSV flush: {e}")))
 }
 
-pub fn export_contact_audit_json(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result<()> {
-    let res = compute_contact_resultants(mesh, stage);
+pub fn export_contact_audit_json(path: &Path, model: &Model, stage: &StageResult) -> Result<()> {
+    let res = compute_contact_resultants(model, stage);
     let json = serde_json::to_string_pretty(&res)
         .map_err(|e| TensoLythError::Io(format!("JSON serialize failed: {e}")))?;
     std::fs::write(path, json).map_err(|e| TensoLythError::Io(format!("write failed: {e}")))

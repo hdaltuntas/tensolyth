@@ -60,12 +60,17 @@ pub fn describe(
         let Some((tag, forces)) = b.tag.as_ref().and_then(|t| Some((t, st.beams.get(t)?))) else {
             continue;
         };
-        for (el, [f, g]) in b.conn.chunks(2).zip(forces) {
+        let rings = st.beam_hoop.get(tag);
+        for (e, (el, [f, g])) in b.conn.chunks(2).zip(forces).enumerate() {
             let (d, t) = to_segment(p, [nodes[el[0]], nodes[el[1]]]);
             if near(&liner, d) {
                 let [n, v, m] = [0, 1, 2].map(|k| f[k] + t * (g[k] - f[k]));
-                let text =
+                let mut text =
                     format!("Liner {tag}: N = {n:.1} kN/m, V = {v:.1} kN/m, M = {m:.2} kNm/m");
+                if let Some([a, b]) = rings.and_then(|r| r.get(e)) {
+                    let hoop = a[0] + t * (b[0] - a[0]);
+                    text.push_str(&format!(", hoop N = {hoop:.1} kN/m"));
+                }
                 liner = Some((d, text));
             }
         }

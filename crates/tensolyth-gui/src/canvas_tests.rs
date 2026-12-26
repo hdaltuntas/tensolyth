@@ -1388,3 +1388,96 @@ fn sliding_supports_and_beds_are_assigned_by_picking() {
     assert!(m.mesh.node_sets.contains_key(&stage.fixities[0].node_set));
     assert!(m.mesh.edge_sets.contains_key(stage.springs[0].place.set()));
 }
+
+#[test]
+fn mesh_stays_while_the_solver_runs() {
+    let mut w = Window::open();
+    let nodes = w.model().mesh.nn();
+    w.app.solving = true;
+    w.app.drawing.mesh_size = 1.0;
+    w.frame(vec![]);
+    w.press_text("4. Mesh");
+    assert_eq!(w.model().mesh.nn(), nodes);
+    assert!(!w.app.remesh());
+    w.app.solving = false;
+    w.press_text("4. Mesh");
+    assert!(w.model().mesh.nn() > nodes);
+}
+
+#[test]
+fn window_is_free_again_after_a_solver_crash() {
+    let mut w = Window::open();
+    let (tx, rx) = mpsc::channel();
+    (w.app.solving, w.app.rx) = (true, Some(rx));
+    w.frame(vec![]);
+    assert!(w.app.solving, "nothing has arrived yet");
+    drop(tx);
+    w.frame(vec![]);
+    assert!(!w.app.solving && w.app.rx.is_none());
+    assert!(w.app.status_text.contains("unexpectedly"), "{}", w.app.status_text);
+}
+
+#[test]
+fn solving_keeps_the_geometry_of_an_open_example() {
+    let mut w = Window::open();
+    w.app.load_example(0);
+    w.frame(vec![]);
+    let mesh = w.model().mesh.clone();
+    w.app.drawing.add_rectangle("another", 9, 30.0, 0.0, 5.0, 5.0);
+    w.frame(vec![]);
+    assert!(!w.app.mesh_outdated);
+    assert!(w.app.mesh_is_ready());
+    assert_eq!(w.model().mesh, mesh);
+    assert!(w.app.solve_log.iter().any(|l| l.contains("not its geometry")));
+    // Asking for the mesh of the drawing still gives it.
+    w.app.generate_mesh_from_cad();
+    assert!(w.app.mesh_from_drawing && w.model().mesh != mesh);
+}
+
+#[test]
+fn renamed_stages_keep_their_results() {
+    let mut w = solved();
+    w.app.model.as_mut().unwrap().stages[0].name = "renamed".into();
+    w.app.editors.show_stages = true;
+    w.frame(vec![]);
+    let result = w.app.result.as_ref().expect("a name changes no result");
+    assert_eq!(result.stages[0].name, "renamed");
+}
+
+#[test]
+fn cad_files_tell_when_they_fail() {
+    let mut w = Window::open();
+    let dir = std::env::temp_dir().join(format!("tensolyth_cad_{}", std::process::id()));
+    let path = dir.join("drawing.tlcad.json");
+    w.app.save_cad(&path);
+    assert!(w.app.status_text.contains("not saved"), "{}", w.app.status_text);
+    std::fs::create_dir_all(&dir).unwrap();
+    w.app.save_cad(&path);
+    assert!(w.app.status_text.starts_with("Saved CAD"), "{}", w.app.status_text);
+    let drawing = std::mem::take(&mut w.app.drawing);
+    w.app.load_cad(&path);
+    assert_eq!(w.app.drawing.regions.len(), drawing.regions.len());
+    std::fs::write(&path, "{ broken").unwrap();
+    w.app.load_cad(&path);
+    assert!(w.app.status_text.contains("not loaded"), "{}", w.app.status_text);
+    assert_eq!(w.app.drawing.regions.len(), drawing.regions.len());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn forgotten_core_support_can_be_taken_off() {
+    let mut w = Window::open();
+    let stage = &mut w.app.model.as_mut().unwrap().stages[1];
+    stage.active_regions = None;
+    stage.core_support.insert(2, 60.0);
+    assert!(w.model().validate().is_err());
+    w.app.selected_stage = 1;
+    w.app.mode = WorkspaceMode::MeshAndResults;
+    w.app.editors.show_stages = true;
+    w.frame(vec![]);
+    // Sections above it have to be drawn before it is in its place.
+    w.frame(vec![]);
+    w.press_text("Tunnel core");
+    w.frame(vec![]);
+    assert!(w.shows("is not excavated, please uncheck"));
+}

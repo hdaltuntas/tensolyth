@@ -130,6 +130,9 @@ pub struct CapacityPoint {
     pub v: f64,
     pub m: f64,
     pub factor_mn: f64,
+    /// Axial force that goes with `v` in V-N. It differs from `n` where the steel is off the middle
+    /// and the worse side for shear is not the one for bending.
+    pub n_vn: f64,
     /// Infinite where the part carries no shear.
     pub factor_vn: f64,
 }
@@ -226,7 +229,11 @@ pub fn support_capacity(
                 let mut sum = [0.0; 3];
                 let mut before = [0.0; 3];
                 for &(stage, result) in stages {
-                    let Some(f) = result.beams.get(tag).and_then(|b| b.get(e)) else { continue };
+                    let Some(f) = result.beams.get(tag).and_then(|b| b.get(e)) else {
+                        // A lining that comes back later is a new one.
+                        (sum, before) = ([0.0; 3], [0.0; 3]);
+                        continue;
+                    };
                     // The solver counts tension positive.
                     let f = [-f[end][0], f[end][1], f[end][2]];
                     let step = [0, 1, 2].map(|k| f[k] - before[k]);
@@ -242,12 +249,17 @@ pub fn support_capacity(
                     v,
                     m,
                     factor_mn: strength.factor_mn(n, m),
+                    n_vn: n,
                     factor_vn: if shear { strength.factor_vn(n, v) } else { f64::INFINITY },
                 }
             };
-            // The liner does not say which face the steel is closer to, so take the worse case.
+            // The liner does not say which face the steel is closer to, so take the worse case, for
+            // bending and for shear on their own.
             let (a, b) = (forces(1.0), forces(-1.0));
-            points.push(if b.factor_mn < a.factor_mn { b } else { a });
+            let mut worst = if b.factor_mn < a.factor_mn { b } else { a };
+            let shear = if b.factor_vn < a.factor_vn { b } else { a };
+            (worst.n_vn, worst.factor_vn) = (shear.n_vn, shear.factor_vn);
+            points.push(worst);
         }
     }
     Some(SupportCapacity { strength, points })
@@ -298,6 +310,41 @@ mod tests {
         assert!((concrete.envelope_mn(1.0)[0][1] - 9000.0).abs() < 1e-9);
         assert!((concrete.factor_mn(0.0, 3e3 * 0.09 / 6.0) - 1.0).abs() < 1e-12);
         assert!((concrete.factor_vn(0.0, 3e3 * 0.3 / 1.5) - 1.0).abs() < 1e-12);
+    }
+
+    /// The side that is worse for bending is not always the one that is worse for shear.
+    #[test]
+    fn bending_and_shear_each_take_their_worse_side() {
+        let mut model = tensolyth_examples::lined_tunnel().unwrap();
+        let tag = model.liners.keys().next().unwrap().clone();
+        let block = model.mesh.blocks.iter().find(|b| b.tag.as_ref() == Some(&tag)).unwrap();
+        let count = block.ne();
+        let s = section();
+        let liner = model.liners.get_mut(&tag).unwrap();
+        liner.section = Some(s.clone());
+        (liner.shotcrete_ea, liner.shotcrete_ei) = (0.0, 0.0);
+        let mut stage = tensolyth_fem::run_model(&model).unwrap().stages.pop().unwrap();
+        let mut differs = 0;
+        for n in [-900.0, -200.0, -20.0, 20.0, 200.0] {
+            for m in [-60.0, -10.0, 10.0, 60.0] {
+                let f = [n, 80.0, m];
+                stage.beams.insert(tag.clone(), vec![[f, f]; count]);
+                let at = [(0, &stage)];
+                for part in [SectionPart::Concrete, SectionPart::Steel] {
+                    let got = support_capacity(&model, &at, &tag, part).unwrap();
+                    let sides = [1.0, -1.0].map(|side| share(&s, part, 1.0, side, [-n, 80.0, m]));
+                    let least = |f: &dyn Fn([f64; 3]) -> f64| f(sides[0]).min(f(sides[1]));
+                    let bending = least(&|[n, _, m]| got.strength.factor_mn(n, m));
+                    let shear = least(&|[n, v, _]| got.strength.factor_vn(n, v));
+                    let p = got.points[0];
+                    assert!((p.factor_mn / bending - 1.0).abs() < 1e-12);
+                    assert!((p.factor_vn / shear - 1.0).abs() < 1e-12);
+                    assert!((got.strength.factor_vn(p.n_vn, p.v) / shear - 1.0).abs() < 1e-12);
+                    differs += usize::from(p.n != p.n_vn);
+                }
+            }
+        }
+        assert!(differs > 0);
     }
 
     #[test]

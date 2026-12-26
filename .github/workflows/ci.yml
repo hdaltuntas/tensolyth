@@ -31,5 +31,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run verification tests
         run: cargo test --workspace --release
+      - name: Run them again with overflow checks and debug assertions
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --workspace --profile checked
       - name: Run benchmarks
         run: cargo run --release --bin tensolyth-cli -- benchmark

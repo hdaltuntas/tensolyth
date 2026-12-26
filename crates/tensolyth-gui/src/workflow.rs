@@ -83,11 +83,13 @@ impl WorkflowStatus {
     }
 }
 
-/// Draw the 8-step guided workflow bar and return any clicked step.
+/// Draw the 8-step guided workflow bar and return any clicked step. While `solving`, the steps that
+/// mesh and solve are locked.
 pub fn show_workflow_bar(
     ui: &mut egui::Ui,
     active: WorkflowStep,
     status: &WorkflowStatus,
+    solving: bool,
 ) -> Option<WorkflowStep> {
     let mut clicked = None;
     ui.horizontal_wrapped(|ui| {
@@ -104,7 +106,9 @@ pub fn show_workflow_bar(
             } else {
                 Color32::LIGHT_GRAY
             });
-            if ui.selectable_label(active == *step, text).clicked() {
+            let locked = solving && matches!(step, WorkflowStep::Mesh | WorkflowStep::Solve);
+            let label = egui::SelectableLabel::new(active == *step, text);
+            if ui.add_enabled(!locked, label).clicked() {
                 clicked = Some(*step);
             }
         }

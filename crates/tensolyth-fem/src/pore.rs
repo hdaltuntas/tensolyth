@@ -11,7 +11,7 @@ use crate::assembly::{active_beam_edges, beam_along, DofMap};
 use crate::elements::{edge_shape_1d, gauss_1d, BlockGeometry};
 use crate::seepage::{effective_saturation, solve_seepage_staged, SeepageResult, SeepageStage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use tensolyth_core::{Analysis, Drainage, ElemType, Result, GAMMA_W};
+use tensolyth_core::{Analysis, Drainage, ElemType, Result, TensoLythError, GAMMA_W};
 use tensolyth_model::{Fixity, MaterialSpec, Mesh, Suction, WaterCondition};
 
 /// Evaluate steady pore water pressures at all continuum Gauss points (treating all interfaces as active).
@@ -107,7 +107,14 @@ pub fn evaluate_water_staged(
                 flux_bcs,
                 seepage_faces,
                 stage,
-            )?;
+            )
+            // Without this, a strength reduction would take it for a failure of the ground.
+            .map_err(|e| match e {
+                TensoLythError::Convergence(m) | TensoLythError::SingularSystem(m) => {
+                    TensoLythError::Seepage(m)
+                }
+                e => e,
+            })?;
             for (bi, b) in mesh.continuum_blocks() {
                 let Some(reg) = b.region else { continue };
                 if !active_regions.contains(&reg) {

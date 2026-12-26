@@ -109,7 +109,8 @@ impl TensoLythApp {
         if let Some(d) = bundle.drawing {
             self.drawing = d;
         }
-        self.mesh_outdated = bundle.model.is_none() || bundle.mesh_outdated;
+        self.mesh_outdated =
+            bundle.model.is_none() || (bundle.mesh_outdated && !bundle.drawing_unrelated);
         self.model = bundle.model;
         self.result = bundle.result;
         self.srf_result = bundle.srf_result;

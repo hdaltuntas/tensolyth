@@ -220,7 +220,7 @@ enum Commands {
 }
 
 fn load_any(path: &Path) -> tensolyth_core::Result<tensolyth_model::Model> {
-    if path.extension().and_then(|e| e.to_str()) == Some("tlproj") {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlproj")) {
         let (m, _) = load_project(path)?;
         Ok(m)
     } else {

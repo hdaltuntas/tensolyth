@@ -107,7 +107,7 @@ impl CapacityWindow {
             if c.strength.carries_shear() {
                 let shear = format!("Shear V [kN{per}]");
                 plot(&mut ui[1], "capacity_vn", (&shear, per), &c, Strength::envelope_vn, |p| {
-                    ([p.v, p.n], p.factor_vn)
+                    ([p.v, p.n_vn], p.factor_vn)
                 });
             } else {
                 ui[1].weak("Without a shear area, the concrete carries the shear.");

@@ -30,11 +30,12 @@ use crate::springs::assemble_springs;
 use crate::structural::{
     add_liner_body_forces, assemble_bars, assemble_beams, assemble_bonded_bars,
     assemble_hinged_beams, assemble_interface, assemble_unbonded_tendons, BeamEndForces,
-    HingedBeams, InterfacePointResult,
+    BeamForces, HingedBeams, InterfacePointResult,
 };
 use crate::ties::{Holds, Ties};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +82,10 @@ pub struct StageResult {
     pub head: Option<Vec<f64>>,
     /// Active `BEAM2` end forces `[N, V, M]` per element, keyed by structure tag.
     pub beams: BTreeMap<String, Vec<BeamEndForces>>,
+    /// Hoop force and hoop moment `[N, M]` at both ends of each `BEAM2` element of an axisymmetric
+    /// model, per metre along the element. Missing in older files.
+    #[serde(default)]
+    pub beam_hoop: BTreeMap<String, Vec<[[f64; 2]; 2]>>,
     /// Active `BAR2`/`BOND4`/`TENDON3` axial forces per element, keyed by structure tag.
     pub bars: BTreeMap<String, Vec<f64>>,
     /// Active interface point tractions & relative displacements, keyed by tag.
@@ -175,9 +180,9 @@ pub(crate) struct SolverState {
     pub struct_slip_ref: BTreeMap<String, Vec<f64>>,
     pub struct_activation_stage: BTreeMap<String, usize>,
     /// Section and end forces of each `BEAM2` tag at the end of the last stage it was active in.
-    pub beam_last: BTreeMap<String, (tensolyth_model::LinerSpec, Vec<BeamEndForces>)>,
+    pub beam_last: BTreeMap<String, (tensolyth_model::LinerSpec, BeamForces)>,
     /// Forces carried since before the section last changed, at the reference displacements.
-    pub beam_locked: BTreeMap<String, Vec<BeamEndForces>>,
+    pub beam_locked: BTreeMap<String, BeamForces>,
     /// Committed elasto-plastic axial forces for `BAR2`/`BOND4`/`TENDON3` tags.
     pub bar_n: BTreeMap<String, Vec<f64>>,
     /// Committed elasto-plastic bond-slip shear tractions `[q0, q1]` for `BOND4` tags.
@@ -209,6 +214,25 @@ pub(crate) struct SolverState {
 }
 
 impl SolverState {
+    /// Forget structures that are not among the active ones. Whatever comes back later is a new
+    /// structure, free of force where it is installed.
+    fn drop_removed_structures(&mut self, active: &BTreeSet<String>) {
+        let keep = |tag: &String| active.contains(tag);
+        self.struct_u_ref.retain(|t, _| keep(t));
+        self.struct_rz_ref.retain(|t, _| keep(t));
+        self.struct_slip_ref.retain(|t, _| keep(t));
+        self.struct_activation_stage.retain(|t, _| keep(t));
+        self.beam_last.retain(|t, _| keep(t));
+        self.beam_locked.retain(|t, _| keep(t));
+        self.bar_n.retain(|t, _| keep(t));
+        self.bond_q.retain(|t, _| keep(t));
+        self.hinged.retain(|t, _| keep(t));
+        self.iface_init_tractions.retain(|t, _| keep(t));
+        self.iface_plastic.retain(|t, _| keep(t));
+        self.iface_exposed.retain(|t, _| keep(t));
+        self.iface_live.retain(|t, _| keep(t));
+    }
+
     /// Count displacements from the current position on. The references move along, so forces in
     /// supports and interfaces, which follow from `u - u_ref`, stay as they are.
     fn restart_displacements(&mut self) {
@@ -699,6 +723,16 @@ fn initialize_k0_field(
                     sp.gamma_unsat
                 }
             });
+            let pond = match &model.initial.water {
+                WaterCondition::None => 0.0,
+                WaterCondition::PiezoLine { .. } => {
+                    above.pond_at(xg, Some(model.initial.water.head_at(xg)))
+                }
+                WaterCondition::Seepage { .. } => above.pond_at(xg, None),
+            };
+            let sv_tot = sv_tot + pond;
+            // Total stress regions carry the water in their stress, and K0 applies to all of it.
+            let p = if spec.drainage == Drainage::UndrainedC { 0.0 } else { p };
             let sv_eff = -(sv_tot - p).max(0.0);
             let k0_z = model.initial.k0_z.unwrap_or(k0);
             let [in_plane, out_of_plane] = model.initial.locked;
@@ -801,7 +835,7 @@ struct SubstepCommitOut {
     bar_n: BTreeMap<String, Vec<f64>>,
     bond_q: BTreeMap<String, Vec<[f64; 2]>>,
     iface_plastic: BTreeMap<String, Vec<[f64; 2]>>,
-    beams: BTreeMap<String, Vec<BeamEndForces>>,
+    beams: BTreeMap<String, BeamForces>,
     bars: BTreeMap<String, Vec<f64>>,
     hinged: BTreeMap<String, HingedBeams>,
     bond_limits: BTreeMap<String, Vec<[f64; 2]>>,
@@ -929,6 +963,8 @@ where
         }
     }
 
+    state.drop_removed_structures(&active_structures);
+
     // Initialize reference displacements and internal plastic history for newly activated structures.
     for b in &mesh.blocks {
         if b.is_continuum() {
@@ -959,8 +995,8 @@ where
                     state.bond_q.insert(tag.clone(), vec![[0.0, 0.0]; b.ne()]);
                 }
                 ElemType::Iface4 | ElemType::Iface6 => {
-                    let tr =
-                        project_interface_initial_tractions(mesh, b, &active_regions, &state.sig);
+                    let sig = effective_stress(mesh, &region_specs, &state.sig, gp_pore);
+                    let tr = project_interface_initial_tractions(mesh, b, &active_regions, &sig);
                     let n_pts = tr.len();
                     state.iface_init_tractions.insert(tag.clone(), tr);
                     state.iface_plastic.insert(tag.clone(), vec![[0.0, 0.0]; n_pts]);
@@ -1411,8 +1447,13 @@ where
             kb.as_mut(),
             &mut f_int,
         );
-        let around =
-            if by_friction { nodal_stress(mesh, &active_regions, &sub.sig) } else { Vec::new() };
+        let around = match by_friction {
+            true => {
+                let sig = effective_stress(mesh, &region_specs, &sub.sig, gp_pore);
+                nodal_stress(mesh, &active_regions, &sig)
+            }
+            false => Vec::new(),
+        };
 
         for (bi, b) in mesh.structural_blocks() {
             let Some(ref tag) = b.tag else { continue };
@@ -1443,25 +1484,26 @@ where
                             &mut f_int,
                         )?;
                         if want_commit {
-                            out_beams.insert(tag.clone(), beams.forces.clone());
+                            let ends = beams.forces.clone();
+                            out_beams.insert(tag.clone(), BeamForces { ends, rings: Vec::new() });
                             next_hinged.insert(tag.clone(), beams);
                         }
                     } else if let Some(spec) = active_liner_specs.get(tag) {
                         let u_rel: Vec<f64> =
                             u_vec.iter().zip(&u_ref_g).map(|(a, b)| a - b).collect();
-                        let ef = assemble_beams(
+                        let forces = assemble_beams(
                             mesh,
                             b,
                             spec,
                             model.analysis,
                             &dm,
                             &u_rel,
-                            state.beam_locked.get(tag).map(Vec::as_slice).unwrap_or(&[]),
+                            state.beam_locked.get(tag),
                             kb.as_mut(),
                             &mut f_int,
                         )?;
                         if want_commit {
-                            out_beams.insert(tag.clone(), ef);
+                            out_beams.insert(tag.clone(), forces);
                         }
                     }
                 }
@@ -1917,6 +1959,10 @@ where
     let bend = state.hinged.iter().filter(|(tag, _)| active_structures.contains(*tag));
     let beam_plastic = bend.map(|(tag, b)| (tag.clone(), b.hinges.clone())).collect();
 
+    let beam_hoop = stage_beams.iter().filter(|(_, f)| !f.rings.is_empty());
+    let beam_hoop =
+        beam_hoop.map(|(tag, f)| (tag.clone(), f.rings.iter().map(|r| r.hoop).collect())).collect();
+
     let ifaces_out = stage_ifaces
         .into_iter()
         .map(|(k, v)| (k, v.into_iter().map(|p| (p.traction, p.rel_disp, p.flag)).collect()))
@@ -1944,7 +1990,8 @@ where
         strength_factor,
         total_stress_regions: Some(total_stress_regions),
         head: seep_res.map(|s| s.head.clone()),
-        beams: stage_beams,
+        beams: stage_beams.into_iter().map(|(tag, f)| (tag, f.ends)).collect(),
+        beam_hoop,
         bars: stage_bars,
         interfaces: ifaces_out,
         bonds,
@@ -2049,6 +2096,26 @@ fn stress_sums(
         }
     }
     (sum, cnt)
+}
+
+/// Effective stresses at the Gauss points. Those of `UndrainedC` regions are kept as total ones.
+fn effective_stress<'a>(
+    mesh: &Mesh,
+    region_specs: &BTreeMap<i32, &MaterialSpec>,
+    sig: &'a [Vec<Stress4>],
+    pore: &[Vec<f64>],
+) -> Cow<'a, [Vec<Stress4>]> {
+    let total = |b: &ElementBlock| {
+        let spec = b.region.and_then(|r| region_specs.get(&r));
+        spec.is_some_and(|m| m.drainage == Drainage::UndrainedC)
+    };
+    let mut out = Cow::Borrowed(sig);
+    for (bi, _) in mesh.continuum_blocks().filter(|(_, b)| total(b)) {
+        for (s, p) in out.to_mut()[bi].iter_mut().zip(&pore[bi]) {
+            s[..3].iter_mut().for_each(|s| *s += p);
+        }
+    }
+    out
 }
 
 /// Mean effective stress of the active ground around each node.

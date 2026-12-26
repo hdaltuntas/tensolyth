@@ -80,6 +80,6 @@
 
 When a CAD `Drawing` is remeshed into a new `Mesh`:
 
-1. `transfer_model` preserves material definitions, region assignments, valid fixities/displacements, stage sequences, solver settings, and structural libraries. A region ID that did not exist before inherits the material, stage overrides, and active/excavated state of the old region covering most of its area.
+1. `transfer_model` preserves material definitions, region assignments, valid fixities/displacements, stage sequences, solver settings, and structural libraries. A region ID that did not exist before inherits the material, stage overrides, and active/excavated state of the old region covering most of its area. `transfer_model_with_notes` also lists what found no place on the new mesh (loads, supports, heads, drains, springs, structures) and which materials it had to guess; the workbench writes the list to the log.
 2. `PointLoad`s are geometrically remapped from their prior `(x, y)` coordinates to the nearest non-scalar continuum node in the new mesh, and `WaterCondition::Seepage` set references are pruned cleanly if boundaries were deleted.
 3. `populate_missing_structure_specs` automatically creates default `LinerSpec`, `BoltSpec`, and soil-derived `InterfaceSpec` (`InterfaceSpec::from_soil`) entries for any newly drawn CAD liners, piles, bolt patterns, or split pile interfaces and activates them cleanly so `Model::validate()` passes out of the box.

@@ -1,5 +1,6 @@
 //! Structural and interface elements:
-//! - Timoshenko `BEAM2` (exact Przemieniecki 1968 stiffness, zero shear locking, self-weight)
+//! - Timoshenko `BEAM2` (exact Przemieniecki 1968 stiffness, zero shear locking, self-weight), a
+//!   ring with hoop forces in axisymmetric models
 //! - `BAR2` end-anchored bolt/anchor (incremental elasto-plastic history, pretension, yield)
 //! - `BOND4` embedded bonded bar with incremental elasto-plastic bond-slip & pretension
 //! - `TENDON3` unbonded tieback free-length tendon in series with `BOND4`
@@ -7,7 +8,7 @@
 //!   persistent plastic slip/uplift history & joint pore water pressure) + `UnilateralNormal`
 
 use crate::assembly::DofMap;
-use crate::elements::edge_shape_1d;
+use crate::elements::{edge_shape_1d, gauss_1d};
 use crate::linsolve::SparseBuilder;
 use tensolyth_core::{Analysis, ElemType, PlasticFlag, Result, Stress4, TensoLythError};
 use tensolyth_model::{BoltSpec, ElementBlock, InterfaceLaw, InterfaceSpec, LinerSpec, Mesh};
@@ -113,6 +114,124 @@ pub fn beam2_stiffness_and_forces(
     Ok((k_glob, end_forces, f_glob))
 }
 
+/// What the hoop direction adds to a `BEAM2` element of an axisymmetric model, which is a ring.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RingForces {
+    /// Hoop force and hoop moment `[N, M]` at both ends, per metre along the element.
+    pub hoop: [[f64; 2]; 2],
+    /// Shares of `N` and `M` along the element that come from the hoop strain.
+    along: [[f64; 2]; 2],
+    /// Internal nodal forces for one radian from all of the above.
+    nodal: [f64; 6],
+}
+
+/// Stiffness and forces of a `BEAM2` ring besides those of `beam2_stiffness_and_forces`, for one
+/// radian. Together they are a shell of revolution: `N = C (e + nu h)`, with `h = u_r / r` around
+/// the axis and `e` along the element, and the moments alike with the turn `c theta / r`.
+fn ring_stiffness_and_forces(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    spec: &LinerSpec,
+    u_elem: &[f64; 6],
+) -> ([[f64; 6]; 6], RingForces) {
+    let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+    let (c, s) = ((p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l);
+    let e_eff = spec.e / (1.0 - spec.nu * spec.nu);
+    let (membrane, bending) = (e_eff * spec.a, e_eff * spec.i);
+    let g = spec.e / (2.0 * (1.0 + spec.nu));
+    let phi = if spec.a_s > 0.0 { 12.0 * bending / (g * spec.a_s * l * l) } else { 0.0 };
+    let o = spec.offset;
+    // Turns nodal displacements into those along and across the element.
+    let local = |along: [f64; 2], across: [f64; 4]| -> [f64; 6] {
+        let [u0, u1] = along;
+        let [w0, t0, w1, t1] = across;
+        [
+            c * u0 - s * w0,
+            s * u0 + c * w0,
+            t0 - o * u0,
+            c * u1 - s * w1,
+            s * u1 + c * w1,
+            t1 - o * u1,
+        ]
+    };
+    // Strain along the element, radial displacement, curvature, and `c theta` at the share `x`.
+    let rows = |x: f64| -> [[f64; 6]; 4] {
+        let op = 1.0 + phi;
+        let w = [
+            (1.0 - 3.0 * x * x + 2.0 * x.powi(3) + phi * (1.0 - x)) / op,
+            l * (x - 2.0 * x * x + x.powi(3) + 0.5 * phi * (x - x * x)) / op,
+            (3.0 * x * x - 2.0 * x.powi(3) + phi * x) / op,
+            l * (x.powi(3) - x * x - 0.5 * phi * (x - x * x)) / op,
+        ];
+        let turn = [
+            6.0 * (x * x - x) / (l * op),
+            (1.0 - 4.0 * x + 3.0 * x * x + phi * (1.0 - x)) / op,
+            6.0 * (x - x * x) / (l * op),
+            (3.0 * x * x - 2.0 * x + phi * x) / op,
+        ];
+        let bend = [
+            6.0 * (2.0 * x - 1.0) / (l * l * op),
+            (6.0 * x - 4.0 - phi) / (l * op),
+            6.0 * (1.0 - 2.0 * x) / (l * l * op),
+            (6.0 * x - 2.0 + phi) / (l * op),
+        ];
+        [
+            local([-1.0 / l, 1.0 / l], [0.0; 4]),
+            local([c * (1.0 - x), c * x], w.map(|v| -s * v)),
+            local([0.0; 2], bend),
+            local([0.0; 2], turn.map(|v| c * v)),
+        ]
+    };
+    // Of the middle of the section, which may be off the line.
+    let radius = |x: f64| p0[0] + x * (p1[0] - p0[0]) - s * o;
+    let least = 1e-9 * l;
+    let middle = 0.5 * (p0[0] + p1[0]);
+
+    let mut k = [[0.0; 6]; 6];
+    for (at, weight) in gauss_1d(3) {
+        let x = 0.5 * (1.0 + at);
+        let r = radius(x);
+        if r <= least {
+            continue;
+        }
+        let [stretch, out, bend, turn] = rows(x);
+        let w = 0.5 * l * weight;
+        // The stiffness along the element is that at the radius of its middle. Near the axis, it
+        // matters where along the element it bends.
+        let shift = p0[0] + x * (p1[0] - p0[0]) - middle;
+        for i in 0..6 {
+            for j in 0..6 {
+                k[i][j] += w
+                    * (membrane
+                        * (out[i] * out[j] / r
+                            + spec.nu * (stretch[i] * out[j] + out[i] * stretch[j]))
+                        + bending
+                            * (shift * bend[i] * bend[j]
+                                + turn[i] * turn[j] / r
+                                + spec.nu * (bend[i] * turn[j] + turn[i] * bend[j])));
+            }
+        }
+    }
+    let dot = |row: &[f64; 6]| row.iter().zip(u_elem).map(|(a, b)| a * b).sum::<f64>();
+    let mut forces = RingForces { nodal: k.map(|row| dot(&row)), ..Default::default() };
+    for (end, x) in [0.0, 1.0].into_iter().enumerate() {
+        let [stretch, out, bend, turn] = rows(x).map(|row| dot(&row));
+        let r = radius(x);
+        // On the axis, both directions deform alike.
+        let (h, k_h) = if r > least { (out / r, turn / r) } else { (stretch, bend) };
+        forces.hoop[end] = [membrane * (h + spec.nu * stretch), bending * (k_h + spec.nu * bend)];
+        forces.along[end] = [membrane * spec.nu * h, bending * spec.nu * k_h];
+    }
+    (k, forces)
+}
+
+/// Forces in the elements of a liner. `rings` is empty in plane strain.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BeamForces {
+    pub ends: Vec<BeamEndForces>,
+    pub rings: Vec<RingForces>,
+}
+
 #[inline]
 fn seg_radius_factor(analysis: Analysis, p0: [f64; 2], p1: [f64; 2]) -> f64 {
     if analysis == Analysis::Axisymmetric {
@@ -168,7 +287,7 @@ pub fn add_liner_body_forces(
 
 /// Assemble active `BEAM2` block into global tangent `k_builder` and internal force `f_int`.
 ///
-/// `locked` holds the forces the elements carry at `u_rel = 0`; empty for none.
+/// `locked` holds the forces the elements carry at `u_rel = 0`, if any.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_beams(
     mesh: &Mesh,
@@ -177,11 +296,11 @@ pub fn assemble_beams(
     analysis: Analysis,
     dm: &DofMap,
     u_rel: &[f64],
-    locked: &[BeamEndForces],
+    locked: Option<&BeamForces>,
     k_builder: Option<&mut SparseBuilder>,
     f_int: &mut [f64],
-) -> Result<Vec<BeamEndForces>> {
-    let mut forces = Vec::with_capacity(block.ne());
+) -> Result<BeamForces> {
+    let mut forces = BeamForces::default();
     let mut kb = k_builder;
     for e in 0..block.ne() {
         let el = block.elem(e);
@@ -205,11 +324,16 @@ pub fn assemble_beams(
         let p1 = mesh.coords[n1];
         let r_fac = seg_radius_factor(analysis, p0, p1);
         let (kg, mut ef, mut fg) = beam2_stiffness_and_forces(p0, p1, spec, &ue)?;
-        if let Some(locked) = locked.get(e) {
+        let ring = (analysis == Analysis::Axisymmetric)
+            .then(|| ring_stiffness_and_forces(p0, p1, spec, &ue));
+        let locked_ring = locked.and_then(|l| l.rings.get(e)).copied().unwrap_or_default();
+        if let Some(locked) = locked.and_then(|l| l.ends.get(e)) {
             let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
             let (c, s) = ((p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l);
             for (end, sign) in [(0, -1.0), (1, 1.0)] {
-                let [n, v, m] = locked[end];
+                // The ring brings its own share of these forces.
+                let [n0, m0] = locked_ring.along[end];
+                let [n, v, m] = [locked[end][0] - n0, locked[end][1], locked[end][2] - m0];
                 fg[3 * end] += sign * (c * n - s * v);
                 fg[3 * end + 1] += sign * (s * n + c * v);
                 fg[3 * end + 2] += sign * (m - spec.offset * n);
@@ -218,10 +342,27 @@ pub fn assemble_beams(
                 }
             }
         }
-        forces.push(ef);
+        let mut k_ring = [[0.0; 6]; 6];
+        let mut f_ring = [0.0; 6];
+        if let Some((k, mut now)) = ring {
+            for (a, b) in now.nodal.iter_mut().zip(locked_ring.nodal) {
+                *a += b;
+            }
+            let ends = now.hoop.as_flattened_mut().iter_mut();
+            ends.zip(locked_ring.hoop.as_flattened()).for_each(|(a, b)| *a += b);
+            let along = now.along.as_flattened_mut().iter_mut();
+            along.zip(locked_ring.along.as_flattened()).for_each(|(a, b)| *a += b);
+            for (end, [n, m]) in ef.iter_mut().zip(now.along) {
+                end[0] += n;
+                end[2] += m;
+            }
+            (k_ring, f_ring) = (k, now.nodal);
+            forces.rings.push(now);
+        }
+        forces.ends.push(ef);
         for i in 0..6 {
             if dofs[i] != usize::MAX {
-                f_int[dofs[i]] += fg[i] * r_fac;
+                f_int[dofs[i]] += fg[i] * r_fac + f_ring[i];
             }
         }
         if let Some(ref mut b) = kb {
@@ -231,7 +372,7 @@ pub fn assemble_beams(
                 }
                 for j in 0..6 {
                     if dofs[j] != usize::MAX {
-                        b.add(dofs[i], dofs[j], kg[i][j] * r_fac);
+                        b.add(dofs[i], dofs[j], kg[i][j] * r_fac + k_ring[i][j]);
                     }
                 }
             }
@@ -696,8 +837,8 @@ pub struct InterfacePointResult {
     pub flag: PlasticFlag,
 }
 
-/// Traction of a rough joint, and how it changes with the opening and the slip.
-struct RoughJoint {
+/// Traction of a joint, and how it changes with the opening and the slip.
+struct JointState {
     traction: [f64; 2],
     tangent: [[f64; 2]; 2],
     /// Irreversible opening and slip in this step.
@@ -705,31 +846,81 @@ struct RoughJoint {
     flag: PlasticFlag,
 }
 
-/// Barton-Bandis joint under the elastic trial traction. The strength is that at the final normal
-/// stress and the dilation that at the trial one. The strength starts from zero at separation.
-fn rough_joint(spec: &InterfaceSpec, sn_tr: f64, ts_tr: f64) -> RoughJoint {
+/// Goodman joint under the elastic trial traction: exact return to the strength at the final normal
+/// stress, with dilation. A joint that opens less than its slip lifts it stays in contact, so the
+/// traction has no jump at separation.
+fn goodman_joint(spec: &InterfaceSpec, sn_tr: f64, ts_tr: f64) -> JointState {
     let (kn, ks) = (spec.kn, spec.ks);
-    if sn_tr >= 0.0 {
-        return RoughJoint {
-            traction: [0.0; 2],
+    let [tan_phi, tan_psi] = [spec.phi, spec.psi].map(|a| a.to_radians().tan());
+    // Friction and cohesion may give out before the tensile strength does.
+    let sig_t = if tan_phi > 0.0 { spec.sig_t.min(spec.c / tan_phi) } else { spec.sig_t };
+    // The strength fades out towards separation, which leaves no shear. A sudden drop would leave
+    // load levels without any equilibrium.
+    let rise = SEPARATION_SLOPE.max(2.0 * tan_phi);
+    let slip_to = |(at_zero, slope): (f64, f64)| {
+        let give = (ks + kn * slope * tan_psi).max(1e-30);
+        ((ts_tr.abs() - (at_zero - sn_tr * slope)) / give, give, slope)
+    };
+    let [a, b] = [(spec.c, tan_phi), (sig_t * rise, rise)].map(slip_to);
+    let (slip, give, slope) = if b.0 >= a.0 { b } else { a };
+    if sn_tr > sig_t && (ks == 0.0 || slip * ks >= ts_tr.abs()) {
+        // Separation. The faces slide freely, so the joint closes again without shear.
+        return JointState {
+            traction: [sig_t, 0.0],
             tangent: [[0.0; 2]; 2],
-            plastic: [0.0; 2],
+            plastic: [0.0, if ks > 0.0 { ts_tr / ks } else { 0.0 }],
             flag: PlasticFlag::Tension,
         };
     }
-    let (n, tau) = (-sn_tr, ts_tr.abs());
-    if tau <= spec.barton_strength(n).0 {
-        return RoughJoint {
+    if slip <= 0.0 {
+        return JointState {
             traction: [sn_tr, ts_tr],
             tangent: [[kn, 0.0], [0.0, ks]],
             plastic: [0.0; 2],
             flag: PlasticFlag::Elastic,
         };
     }
+    // Dilatant slip opens the joint irreversibly, which INCREASES the normal compression.
+    let sign = if ts_tr >= 0.0 { 1.0 } else { -1.0 };
+    let both = kn * ks / give;
+    JointState {
+        traction: [sn_tr - slip * kn * tan_psi, ts_tr - sign * slip * ks],
+        tangent: [[both, -sign * both * tan_psi], [-sign * both * slope, both * slope * tan_psi]],
+        plastic: [slip * tan_psi, sign * slip],
+        flag: PlasticFlag::Shear,
+    }
+}
+
+/// Barton-Bandis joint under the elastic trial traction. The strength is that at the final normal
+/// stress and the dilation that at the trial one. The strength starts from zero at separation. A
+/// joint that opens less than its slip lifts it stays in contact.
+fn rough_joint(spec: &InterfaceSpec, sn_tr: f64, ts_tr: f64) -> JointState {
+    let (kn, ks) = (spec.kn, spec.ks);
+    let (n, tau) = (-sn_tr, ts_tr.abs());
     let (dilation, bend) = spec.barton_dilation(n);
+    if n <= 0.0 && (tau == 0.0 || n * ks + kn * tau * dilation <= 0.0) {
+        return JointState {
+            traction: [0.0; 2],
+            tangent: [[0.0; 2]; 2],
+            plastic: [0.0, if ks > 0.0 { ts_tr / ks } else { 0.0 }],
+            flag: PlasticFlag::Tension,
+        };
+    }
+    if tau <= spec.barton_strength(n).0 {
+        return JointState {
+            traction: [sn_tr, ts_tr],
+            tangent: [[kn, 0.0], [0.0, ks]],
+            plastic: [0.0; 2],
+            flag: PlasticFlag::Elastic,
+        };
+    }
     // The shear stress falls and the strength rises with the slip, so they meet once.
     let (mut lo, mut hi) = (0.0, tau / ks);
-    let mut slip = 0.0;
+    if n < 0.0 && dilation > 0.0 {
+        // The slip that brings an open joint back into contact.
+        lo = -n / (kn * dilation);
+    }
+    let mut slip = lo;
     for _ in 0..100 {
         let (strength, slope) = spec.barton_strength(n + kn * slip * dilation);
         let excess = tau - ks * slip - strength;
@@ -752,7 +943,7 @@ fn rough_joint(spec: &InterfaceSpec, sn_tr: f64, ts_tr: f64) -> RoughJoint {
     let slip_over = [-slope * through / give, 1.0 / give];
     let n_over = [through + kn * dilation * slip_over[0], kn * dilation * slip_over[1]];
     let tau_over = [-ks * slip_over[0], 1.0 - ks * slip_over[1]];
-    RoughJoint {
+    JointState {
         traction: [-(n + kn * slip * dilation), sign * (tau - ks * slip)],
         tangent: [
             [n_over[0] * kn, -n_over[1] * sign * ks],
@@ -795,8 +986,6 @@ pub fn assemble_interface<'a>(
 
     for e in 0..block.ne() {
         let spec = spec_of(e);
-        let tan_phi = spec.phi.to_radians().tan();
-        let tan_psi = spec.psi.to_radians().tan();
         let el = block.elem(e);
         let f1 = &el[0..n_face];
         let f2 = &el[n_face..2 * n_face];
@@ -886,62 +1075,9 @@ pub fn assemble_interface<'a>(
                     // Elastic trial effective tractions relative to accumulated plastic uplift/slip.
                     let sn_tr = t0[0] + spec.kn * (gap_n - gp_p_old[0]);
                     let ts_tr = t0[1] + spec.ks * (slip_s - gp_p_old[1]);
-                    if sn_tr > spec.sig_t {
-                        // Tensile separation: effective normal traction drops to sig_t, shear to 0.
-                        (
-                            spec.sig_t,
-                            0.0,
-                            [[0.0, 0.0], [0.0, 0.0]],
-                            gp_p_old,
-                            PlasticFlag::Tension,
-                            pj,
-                        )
-                    } else {
-                        // The strength fades out towards separation, which leaves no shear. A
-                        // sudden drop would leave load levels without any equilibrium.
-                        let rise = SEPARATION_SLOPE.max(2.0 * tan_phi);
-                        let lines = [(spec.c, tan_phi), (spec.sig_t * rise, rise)];
-                        let (dlam, denom, slope) = lines
-                            .map(|(at_zero, slope)| {
-                                let denom = (spec.ks + spec.kn * slope * tan_psi).max(1e-30);
-                                let limit = (at_zero - sn_tr * slope).max(0.0);
-                                ((ts_tr.abs() - limit) / denom, denom, slope)
-                            })
-                            .into_iter()
-                            .max_by(|a, b| a.0.total_cmp(&b.0))
-                            .unwrap_or_default();
-                        if dlam <= 0.0 {
-                            (
-                                sn_tr,
-                                ts_tr,
-                                [[spec.kn, 0.0], [0.0, spec.ks]],
-                                gp_p_old,
-                                PlasticFlag::Elastic,
-                                pj,
-                            )
-                        } else {
-                            // Dilatant shear slip: plastic uplift `dgn_p = +dlam * tan(psi) >= 0`
-                            // INCREASES normal compression (`sn = sn_tr - dlam * kn * tan(psi)`).
-                            let sgn = if ts_tr >= 0.0 { 1.0 } else { -1.0 };
-                            let sn = sn_tr - dlam * spec.kn * tan_psi;
-                            let ts = ts_tr - sgn * dlam * spec.ks;
-                            let gn_p = gp_p_old[0] + dlam * tan_psi;
-                            let gs_p = gp_p_old[1] + sgn * dlam;
-                            let fac = (spec.kn * spec.ks) / denom;
-                            let dsn_dgn = fac;
-                            let dsn_dgs = -sgn * fac * tan_psi;
-                            let dts_dgn = -sgn * fac * slope;
-                            let dts_dgs = fac * slope * tan_psi;
-                            (
-                                sn,
-                                ts,
-                                [[dsn_dgn, dsn_dgs], [dts_dgn, dts_dgs]],
-                                [gn_p, gs_p],
-                                PlasticFlag::Shear,
-                                pj,
-                            )
-                        }
-                    }
+                    let joint = goodman_joint(spec, sn_tr, ts_tr);
+                    let gp_p = [0, 1].map(|k| gp_p_old[k] + joint.plastic[k]);
+                    (joint.traction[0], joint.traction[1], joint.tangent, gp_p, joint.flag, pj)
                 }
             };
 
@@ -1009,4 +1145,94 @@ pub fn assemble_interface<'a>(
     }
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joints() -> Vec<(&'static str, InterfaceSpec)> {
+        let goodman = |c: f64, phi: f64, psi: f64, sig_t: f64| InterfaceSpec {
+            ks: 1e4,
+            c,
+            phi,
+            psi,
+            sig_t,
+            law: InterfaceLaw::Goodman,
+            ..InterfaceSpec::unilateral_normal("joint", 1e5, 0.0)
+        };
+        vec![
+            ("friction", goodman(0.0, 30.0, 10.0, 0.0)),
+            ("no dilation", goodman(10.0, 30.0, 0.0, 0.0)),
+            ("cohesion", goodman(10.0, 30.0, 10.0, 0.0)),
+            ("tension", goodman(10.0, 30.0, 10.0, 5.0)),
+            ("more tension than friction allows", goodman(1.0, 30.0, 10.0, 5.0)),
+            ("rough", InterfaceSpec::barton_bandis("joint", 1e5, 1e4, 10.0, 5e4, 28.0)),
+            ("smooth", InterfaceSpec::barton_bandis("joint", 1e5, 1e4, 0.0, 5e4, 28.0)),
+        ]
+    }
+
+    fn state(spec: &InterfaceSpec, sn: f64, ts: f64) -> JointState {
+        match spec.law {
+            InterfaceLaw::BartonBandis => rough_joint(spec, sn, ts),
+            _ => goodman_joint(spec, sn, ts),
+        }
+    }
+
+    /// Newton's method swings back and forth across a jump.
+    #[test]
+    fn tractions_have_no_jump_at_separation() {
+        for (name, spec) in joints() {
+            for ts in [-40.0, -3.0, 0.0, 3.0, 40.0] {
+                let step = 1e-3;
+                let mut last = state(&spec, -20.0, ts);
+                for i in 1..220_000 {
+                    let now = state(&spec, -20.0 + i as f64 * step, ts);
+                    let jump = (0..2).map(|k| (now.traction[k] - last.traction[k]).abs());
+                    let jump = jump.fold(0.0, f64::max);
+                    assert!(jump < 4.0 * step, "{name}: {jump} at {}", -20.0 + i as f64 * step);
+                    last = now;
+                }
+                assert_eq!(last.flag, PlasticFlag::Tension, "{name}");
+                assert_eq!(last.traction[1], 0.0, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn joint_tangents_match_the_tractions() {
+        for (name, spec) in joints() {
+            for (sn, ts) in [(-20.0, 3.0), (-20.0, 40.0), (-1.0, -30.0), (2.0, 30.0), (9.0, 1.0)] {
+                let at = state(&spec, sn, ts);
+                let h = 1e-5;
+                for (k, stiff) in [spec.kn, spec.ks].into_iter().enumerate() {
+                    let moved = |by: f64| match k {
+                        0 => state(&spec, sn + by, ts).traction,
+                        _ => state(&spec, sn, ts + by).traction,
+                    };
+                    let (up, down) = (moved(h), moved(-h));
+                    for r in 0..2 {
+                        let slope = (up[r] - down[r]) / (2.0 * h) * stiff;
+                        let off = (slope - at.tangent[r][k]).abs();
+                        assert!(off < 1e-4 * spec.kn, "{name} {sn} {ts}: {r}{k} off by {off}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_joints_close_without_shear() {
+        for (name, spec) in joints() {
+            // Open by 5 mm and slid by 3 mm.
+            let open = state(&spec, 5e-3 * spec.kn, 3e-3 * spec.ks);
+            assert_eq!(open.flag, PlasticFlag::Tension, "{name}");
+            assert!((open.plastic[1] - 3e-3).abs() < 1e-15 && open.plastic[0] == 0.0, "{name}");
+            // Closing by 1 mm without further slip.
+            let ts = spec.ks * (3e-3 - open.plastic[1]);
+            let closed = state(&spec, spec.kn * (-1e-3 - open.plastic[0]), ts);
+            assert_eq!(closed.flag, PlasticFlag::Elastic, "{name}");
+            assert!(closed.traction[1].abs() < 1e-9, "{name}: {:?}", closed.traction);
+        }
+    }
 }

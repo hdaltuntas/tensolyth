@@ -1,12 +1,12 @@
 //! Full Material Library, RS2-style Stage Manager, Boundary/Load, and Structure Editors.
 
 use crate::conditions::{
-    add_layer, remove_layer, show_bolt_details, show_directions, show_edge_load,
+    add_layer, parse_points, remove_layer, show_bolt_details, show_directions, show_edge_load,
     show_initial_details, show_liner_details, show_stage_conditions, Picks,
 };
 use crate::law_editor::{show_advanced_law, show_interface_law, show_weakening};
 use crate::stage_bar::add_stage;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_cad::bond_tag;
 use tensolyth_core::{Analysis, Drainage};
 use tensolyth_fem::materials::hoek_brown::hb_parameters;
@@ -54,6 +54,10 @@ pub struct EditorWindows {
     pub new_iface_name: String,
     pub new_iface_r: f64,
     pub new_iface_tv: f64,
+    /// Material to derive an interface from. Empty takes the ground along the interface.
+    pub new_iface_soil: String,
+    pub iface_error: String,
+    pub piezo_error: String,
 
     pub initial_level: f64,
     pub picks: Picks,
@@ -96,6 +100,9 @@ impl Default for EditorWindows {
             new_iface_name: "if_wall".into(),
             new_iface_r: 0.67,
             new_iface_tv: 0.1,
+            new_iface_soil: String::new(),
+            iface_error: String::new(),
+            piezo_error: String::new(),
             initial_level: 0.0,
             picks: Picks::default(),
             initial_pore_material: String::new(),
@@ -274,7 +281,7 @@ pub fn show_material_editor(
                         }
                     });
                 if ui.button("Add").clicked() && !ed.new_mat_name.trim().is_empty() {
-                    let name = ed.new_mat_name.trim().to_string();
+                    let name = unused_name(&model.materials, ed.new_mat_name.trim());
                     let spec = match ed.new_mat_kind {
                         0 => MaterialSpec::elastic(&name, 3e4, 0.3, 18.0),
                         1 => MaterialSpec::mohr_coulomb(&name, 5e4, 0.3, 15.0, 28.0, 0.0, 19.0)
@@ -725,7 +732,8 @@ pub fn show_stage_manager(
             if let Some(st) = model.stages.get_mut(*selected_stage) {
                 ui.horizontal(|ui| {
                     ui.label("Stage Name:");
-                    modified |= ui.text_edit_singleline(&mut st.name).changed();
+                    // Results stay valid under another name, like when renaming in the tabs.
+                    ui.text_edit_singleline(&mut st.name);
                     modified |= ui
                         .add(
                             egui::DragValue::new(&mut st.load_split)
@@ -828,20 +836,24 @@ pub fn show_stage_manager(
                         egui::TextEdit::singleline(&mut ed.piezo_poly_text).desired_width(140.0),
                     );
                     if ui.button("Apply Poly").clicked() {
-                        let pts: Vec<[f64; 2]> = ed
-                            .piezo_poly_text
-                            .split(';')
-                            .filter_map(|tok| {
-                                let (xs, ys) = tok.trim().split_once(',')?;
-                                Some([xs.trim().parse().ok()?, ys.trim().parse().ok()?])
-                            })
-                            .collect();
-                        if let Ok(w) = WaterCondition::piezo(pts) {
-                            st.water = w;
-                            modified = true;
+                        // A line that misses a point would be another water table.
+                        let points = parse_points::<2>(&ed.piezo_poly_text)
+                            .ok_or_else(|| "cannot read all points, expected x,y; x,y".to_string());
+                        let line = points
+                            .and_then(|p| WaterCondition::piezo(p).map_err(|e| e.to_string()));
+                        ed.piezo_error.clear();
+                        match line {
+                            Ok(w) => {
+                                st.water = w;
+                                modified = true;
+                            }
+                            Err(e) => ed.piezo_error = e,
                         }
                     }
                 });
+                if !ed.piezo_error.is_empty() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, &ed.piezo_error);
+                }
                 ui.horizontal(|ui| {
                     ui.label("Seepage Head:");
                     egui::ComboBox::from_id_salt("seep_head_ns")
@@ -1255,6 +1267,55 @@ pub fn show_boundary_editor(
     modified
 }
 
+/// `wanted`, or that with a number if the name is taken.
+fn unused_name<V>(taken: &BTreeMap<String, V>, wanted: &str) -> String {
+    let names = (2..).map(|k| format!("{wanted}_{k}"));
+    let mut names = std::iter::once(wanted.to_string()).chain(names);
+    names.find(|n| !taken.contains_key(n)).unwrap_or_default()
+}
+
+/// First free name out of `prefix_1`, `prefix_2`, and so on, counted from how many there are.
+fn numbered_name<V>(taken: &BTreeMap<String, V>, prefix: &str) -> String {
+    let mut names = (taken.len() + 1..).map(|k| format!("{prefix}_{k}"));
+    names.find(|n| !taken.contains_key(n)).unwrap_or_default()
+}
+
+/// Interface with a share `r` of the strength of a material, or without one of the weakest ground
+/// along the interface of this name.
+fn interface_from_soil(
+    model: &Model,
+    name: &str,
+    material: &str,
+    r: f64,
+    t_v: f64,
+) -> Result<InterfaceSpec, String> {
+    if name.is_empty() {
+        return Err("The interface needs a name.".into());
+    }
+    let soils: Vec<&MaterialSpec> = match material {
+        "" => tensolyth_cad::ground_along(model, name),
+        _ => model.materials.get(material).into_iter().collect(),
+    };
+    if soils.is_empty() {
+        return Err(format!("No ground lies along '{name}' in the mesh. Choose a material."));
+    }
+    let known: Vec<&MaterialSpec> =
+        soils.iter().copied().filter(|m| m.has_cohesion_and_friction()).collect();
+    if known.is_empty() {
+        return Err(format!(
+            "'{}' has no cohesion and friction angle to derive a strength from. Choose another \
+             material.",
+            soils[0].name
+        ));
+    }
+    let specs = known.iter().map(|m| InterfaceSpec::from_soil(name, m, r, t_v, None));
+    let specs: Vec<InterfaceSpec> = specs.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    // Strengths compare at a normal stress of 100 kPa.
+    let strength = |s: &InterfaceSpec| s.c + 100.0 * s.phi.to_radians().tan();
+    let weakest = specs.into_iter().min_by(|a, b| strength(a).total_cmp(&strength(b)));
+    weakest.ok_or_else(|| "No strength was found.".into())
+}
+
 /// Structure & Interface Property Editor (Liners, Bolts, Interfaces with `from_soil`).
 pub fn show_structure_editor(
     ctx: &egui::Context,
@@ -1264,6 +1325,7 @@ pub fn show_structure_editor(
     if !ed.show_structures {
         return false;
     }
+    let mat_names: Vec<String> = model.materials.keys().cloned().collect();
     let mut modified = false;
     let mut open = ed.show_structures;
     egui::Window::new("Structure & Interface Properties")
@@ -1331,7 +1393,7 @@ pub fn show_structure_editor(
                 modified = true;
             }
             if ui.button("+ Default Liner").clicked() {
-                let n = format!("liner_{}", model.liners.len() + 1);
+                let n = numbered_name(&model.liners, "liner");
                 model.liners.insert(
                     n.clone(),
                     LinerSpec {
@@ -1385,7 +1447,7 @@ pub fn show_structure_editor(
                 }
             }
             if ui.button("+ Default Bolt").clicked() {
-                let n = format!("bolt_{}", model.bolts.len() + 1);
+                let n = numbered_name(&model.bolts, "bolt");
                 model.bolts.insert(
                     n.clone(),
                     BoltSpec {
@@ -1406,21 +1468,38 @@ pub fn show_structure_editor(
                 ui.add(egui::TextEdit::singleline(&mut ed.new_iface_name).desired_width(90.0));
                 ui.add(egui::DragValue::new(&mut ed.new_iface_r).prefix("R: ").speed(0.05).range(0.05..=1.0));
                 ui.add(egui::DragValue::new(&mut ed.new_iface_tv).prefix("tv: ").speed(0.01).range(0.01..=1.0));
+                let along = "ground along it";
+                let shown = match ed.new_iface_soil.as_str() {
+                    "" => along,
+                    name => name,
+                };
+                egui::ComboBox::from_id_salt("iface_soil").selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut ed.new_iface_soil, String::new(), along);
+                    for name in &mat_names {
+                        ui.selectable_value(&mut ed.new_iface_soil, name.clone(), name);
+                    }
+                });
                 if ui.button("+ From Soil").clicked() {
-                    if let Some(soil) = model.materials.values().next() {
-                        if let Ok(spec) = InterfaceSpec::from_soil(
-                            &ed.new_iface_name,
-                            soil,
-                            ed.new_iface_r,
-                            ed.new_iface_tv,
-                            None,
-                        ) {
-                            model.interfaces.insert(ed.new_iface_name.clone(), spec);
+                    ed.iface_error.clear();
+                    let made = interface_from_soil(
+                        model,
+                        ed.new_iface_name.trim(),
+                        &ed.new_iface_soil,
+                        ed.new_iface_r,
+                        ed.new_iface_tv,
+                    );
+                    match made {
+                        Ok(spec) => {
+                            model.interfaces.insert(spec.name.clone(), spec);
                             modified = true;
                         }
+                        Err(e) => ed.iface_error = e,
                     }
                 }
             });
+            if !ed.iface_error.is_empty() {
+                ui.colored_label(egui::Color32::LIGHT_RED, &ed.iface_error);
+            }
             for (tag, iface) in &mut model.interfaces {
                 ui.horizontal(|ui| {
                     ui.label(format!("{tag}:"));
@@ -1495,14 +1574,6 @@ pub fn show_project_properties(
             .changed();
         modified |= ui
             .add(
-                egui::DragValue::new(&mut model.settings.tol_energy)
-                    .prefix("tol_energy: ")
-                    .speed(1e-4)
-                    .range(1e-8..=0.1),
-            )
-            .changed();
-        modified |= ui
-            .add(
                 egui::DragValue::new(&mut model.settings.dlam0)
                     .prefix("dlam0: ")
                     .speed(0.01)
@@ -1536,4 +1607,30 @@ pub fn show_project_properties(
     });
     ed.show_project_props = open;
     modified
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_entries_do_not_replace_old_ones() {
+        let taken = BTreeMap::from([("liner_1".to_string(), ()), ("liner_3".to_string(), ())]);
+        assert_eq!(numbered_name(&taken, "liner"), "liner_4");
+        assert_eq!(numbered_name(&taken, "bolt"), "bolt_3");
+        assert_eq!(unused_name(&taken, "liner_1"), "liner_1_2");
+        assert_eq!(unused_name(&taken, "clay"), "clay");
+    }
+
+    #[test]
+    fn interfaces_come_from_ground_with_a_strength() {
+        let mut model = tensolyth_examples::surcharge_elastic().unwrap();
+        model.materials.insert("a rock".into(), MaterialSpec::elastic("a rock", 1e6, 0.2, 25.0));
+        let clay = MaterialSpec::mohr_coulomb("clay", 1e4, 0.3, 20.0, 25.0, 0.0, 18.0);
+        model.materials.insert("clay".into(), clay);
+        assert!(interface_from_soil(&model, "seam", "a rock", 0.7, 0.1).is_err());
+        assert!(interface_from_soil(&model, "seam", "", 0.7, 0.1).is_err(), "not in the mesh");
+        let seam = interface_from_soil(&model, "seam", "clay", 0.5, 0.1).unwrap();
+        assert!((seam.c - 10.0).abs() < 1e-9 && seam.phi > 0.0);
+    }
 }

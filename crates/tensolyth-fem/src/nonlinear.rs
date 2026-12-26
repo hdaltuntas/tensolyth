@@ -1,8 +1,4 @@
 //! Adaptive load-stepping nonlinear Newton-Raphson / mNR / hybrid / initial-stiffness solver.
-//!
-//! Fixes audited bug (Finding #5):
-//! - Energy convergence norm evaluates `|ddu_i . R_i| / |ddu_0 . R_0|` using the **current**
-//!   Newton step `ddu_i` and current residual `R_i` (not the stale previous step `ddu_{i-1}`).
 
 use crate::linsolve::{CscMatrix, SparseLU, SymbolicCache};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +35,9 @@ pub struct TimeSteps {
     /// Prescribed unknowns from this one on change at once instead of with the load factor.
     pub sudden_from: usize,
 }
+
+/// Smallest force that residuals are measured by [kN], far below any that matters.
+const LEAST_FORCE: f64 = 1e-9;
 
 /// Most parts that a time step is cut into. Ground that fails while its water flows can keep moving
 /// in ever so small steps, each of which converges.
@@ -112,7 +111,7 @@ where
     }
     let has_external_load =
         df_free_norm2 > 0.0 || f_target.iter().enumerate().any(|(d, &v)| !is_fixed[d] && v != 0.0);
-    let mut f_scale = df_free_norm2
+    let load_scale = df_free_norm2
         .sqrt()
         .max(
             f_target
@@ -123,7 +122,9 @@ where
                 .sum::<f64>()
                 .sqrt(),
         )
-        .max(1.0);
+        .max(LEAST_FORCE);
+
+    let mut f_scale = load_scale;
 
     let mut sym_cache = SymbolicCache::new();
 
@@ -200,7 +201,6 @@ where
         let mut converged = false;
         let mut step_iters = 0usize;
         let mut prev_r_norm = f64::INFINITY;
-        let mut g0: Option<f64> = None;
         // Iterations of this step that found no way to a smaller residual.
         let mut lost = 0;
         let mut need_refactor =
@@ -232,12 +232,14 @@ where
             };
 
             // Under pure displacement control (zero external free-DOF loads), scale residual
-            // against internal/reaction force magnitude rather than a hardcoded 1.0 kN constant.
-            if !has_external_load {
-                let fint_norm = ev.f_int.iter().map(|v| v * v).sum::<f64>().sqrt();
-                if fint_norm.is_finite() && fint_norm > 0.0 {
-                    f_scale = fint_norm;
-                }
+            // against internal/reaction force magnitude. Loads below 1 kN count as that much only
+            // if the ground carries it, so that small models are solved as closely as large ones.
+            let fint_norm = ev.f_int.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if fint_norm.is_finite() && fint_norm > 0.0 {
+                f_scale = match has_external_load {
+                    true => load_scale.max(fint_norm.min(1.0)),
+                    false => fint_norm,
+                };
             }
 
             // Residual on free DOFs: R = f_ext - f_int.
@@ -293,34 +295,7 @@ where
                 Err(e) => return Err(e),
             };
 
-            // FIX (Audit #5): Energy norm uses CURRENT Newton step `ddu_i` dotted with CURRENT residual `rf_i`!
             let g_curr: f64 = ddu.iter().zip(&rf).map(|(a, b)| a * b).sum();
-            let g_ref = *g0.get_or_insert_with(|| g_curr.abs().max(1e-300));
-            let e_rel = g_curr.abs() / g_ref;
-
-            if rel_force < settings.tol_force && e_rel < settings.tol_energy {
-                // Apply final correction and verify post-update evaluation remains admissible & converged.
-                let mut u_cand = u_try.clone();
-                for (fi, &d) in free_dofs.iter().enumerate() {
-                    u_cand[d] += ddu[fi];
-                }
-                if let Ok(ev_post) = eval(&u_cand, lam_try, false) {
-                    let post_r2: f64 = free_dofs
-                        .iter()
-                        .map(|&d| {
-                            let r = f_ext_try[d] - ev_post.f_int[d];
-                            r * r
-                        })
-                        .sum();
-                    let post_rel = post_r2.sqrt() / f_scale;
-                    if post_rel <= settings.tol_force.max(rel_force * 2.0) {
-                        u_try = u_cand;
-                        final_rel = post_rel;
-                        converged = true;
-                        break;
-                    }
-                }
-            }
 
             // Optional backtracking line search.
             let mut alpha = 1.0_f64;
@@ -420,7 +395,8 @@ where
             // The first time steps are short, so there the limit goes by their size.
             let (tried, least) = match time {
                 Some(t) => (dlam_try, settings.dlam_min * t.ends[0].min(1.0)),
-                None => (dlam, settings.dlam_min),
+                // What is left of the stage may be shorter than the least step already.
+                None => (dlam_try, settings.dlam_min.min(0.25 * (1.0 - lam))),
             };
             dlam = 0.5 * tried;
             if dlam < least {

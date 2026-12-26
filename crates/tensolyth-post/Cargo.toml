@@ -15,6 +15,7 @@ serde = { workspace = true }
 
 [dev-dependencies]
 tensolyth-mesh = { workspace = true }
+tensolyth-examples = { workspace = true }
 
 [lints]
 workspace = true

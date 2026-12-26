@@ -1,6 +1,6 @@
 //! Constitutive models (L3): Elastic, Mohr-Coulomb, Drucker-Prager, Von Mises,
 //! Generalized Hoek-Brown (2002), Modified Cam-Clay (Borja-Lee), Hardening Soil, Soft Soil (Creep),
-//! residual strengths, layered rock, joint sets, and adaptive substepping.
+//! residual strengths, layered rock, and joint sets.
 
 pub mod drucker_prager;
 pub mod elastic;
@@ -11,7 +11,6 @@ pub mod mcc;
 pub mod mohr_coulomb;
 pub mod soft_soil;
 pub mod softening;
-pub mod substep;
 mod surfaces;
 
 pub use drucker_prager::DruckerPrager;

@@ -1,12 +1,12 @@
 //! Mesh boundary topology helpers.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use tensolyth_core::ElemType;
 use tensolyth_model::Mesh;
 
-/// Extract all exterior boundary edges of continuum blocks.
+/// Extract all exterior boundary edges of continuum blocks, in the order of their nodes.
 pub fn boundary_edges(mesh: &Mesh) -> Vec<Vec<usize>> {
-    let mut counts: HashMap<(usize, usize), (Vec<usize>, usize)> = HashMap::new();
+    let mut counts: BTreeMap<(usize, usize), (Vec<usize>, usize)> = BTreeMap::new();
     for (_, b) in mesh.continuum_blocks() {
         for e in 0..b.ne() {
             let el = b.elem(e);

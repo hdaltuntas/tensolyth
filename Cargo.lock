@@ -4198,6 +4198,7 @@ dependencies = [
  "nalgebra",
  "serde",
  "tensolyth-core",
+ "tensolyth-examples",
  "tensolyth-fem",
  "tensolyth-mesh",
  "tensolyth-model",

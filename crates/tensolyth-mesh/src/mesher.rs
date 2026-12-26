@@ -500,6 +500,7 @@ pub fn unstructured_mesh_sized(
     let mut named_buckets: BTreeMap<String, Vec<(usize, f64, (usize, usize), Vec<usize>)>> =
         BTreeMap::new();
     let seg_tol = (h * 1e-4).max(1e-7);
+    let strips = Strips::new(&named_segments, seg_tol);
 
     for (&(k0, k1), &(u, v, count)) in &edge_counts {
         if count == 1 {
@@ -512,7 +513,7 @@ pub fn unstructured_mesh_sized(
         let edx = pv[0] - pu[0];
         let edy = pv[1] - pu[1];
 
-        for &(seg_seq, sa, sb, ref name) in &named_segments {
+        for &(seg_seq, sa, sb, ref name) in strips.at(mx).map(|i| &named_segments[i]) {
             if point_on_segment(pu, sa, sb, seg_tol) && point_on_segment(pv, sa, sb, seg_tol) {
                 let sdx = sb[0] - sa[0];
                 let sdy = sb[1] - sa[1];
@@ -714,6 +715,42 @@ fn point_on_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2], tol: f64) -> bool {
     let proj_x = a[0] + t.clamp(0.0, 1.0) * dx;
     let proj_y = a[1] + t.clamp(0.0, 1.0) * dy;
     (p[0] - proj_x).hypot(p[1] - proj_y) <= tol
+}
+
+/// Upright strips of equal width with the segments that pass through each, so that an edge does not
+/// have to be compared with every segment of a large drawing.
+struct Strips {
+    left: f64,
+    width: f64,
+    segments: Vec<Vec<usize>>,
+}
+
+impl Strips {
+    fn new(segments: &[(usize, [f64; 2], [f64; 2], String)], reach: f64) -> Self {
+        let bounds = |s: &(usize, [f64; 2], [f64; 2], String)| {
+            [s.1[0].min(s.2[0]) - reach, s.1[0].max(s.2[0]) + reach]
+        };
+        let left = segments.iter().map(|s| bounds(s)[0]).fold(f64::INFINITY, f64::min);
+        let right = segments.iter().map(|s| bounds(s)[1]).fold(f64::NEG_INFINITY, f64::max);
+        let count = segments.len().max(1);
+        let width = ((right - left) / count as f64).max(1e-12);
+        let mut strips = Self { left, width, segments: vec![Vec::new(); count] };
+        for (i, s) in segments.iter().enumerate() {
+            let [first, last] = bounds(s).map(|x| strips.index(x));
+            strips.segments[first..=last].iter_mut().for_each(|list| list.push(i));
+        }
+        strips
+    }
+
+    fn index(&self, x: f64) -> usize {
+        let i = ((x - self.left) / self.width).floor().max(0.0) as usize;
+        i.min(self.segments.len() - 1)
+    }
+
+    /// Segments that may pass `x`, in their order.
+    fn at(&self, x: f64) -> impl Iterator<Item = usize> + '_ {
+        self.segments[self.index(x)].iter().copied()
+    }
 }
 
 #[cfg(test)]
