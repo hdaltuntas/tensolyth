@@ -323,6 +323,12 @@ pub fn unstructured_mesh_sized(
     let arcs = chains_on_arcs(&arr, &arcs);
     let mut in_ring = Vec::new();
     for &(polygon, layers) in &domain.rings {
+        if polygon >= domain.polygons.len() {
+            return Err(TensoLythError::Mesh(format!(
+                "ring references polygon {polygon}, but domain has only {} polygons",
+                domain.polygons.len()
+            )));
+        }
         let front = outline_nodes(domain, polygon, &arr, &between);
         let is_free = |p: [f64; 2], gap: f64| {
             classify_point(p).is_some()
@@ -551,7 +557,10 @@ pub fn unstructured_mesh_sized(
             let db = (b[0] - pt.coord[0]).hypot(b[1] - pt.coord[1]);
             da.total_cmp(&db)
         }) {
-            node_sets.insert(pt.name.clone(), vec![nid]);
+            let entry = node_sets.entry(pt.name.clone()).or_default();
+            if !entry.contains(&nid) {
+                entry.push(nid);
+            }
         }
     }
     node_sets.insert("all".into(), (0..coords.len()).collect());

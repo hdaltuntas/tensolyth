@@ -301,7 +301,13 @@ impl HardeningSoil {
             })?;
             sig = from_principal(&back.s, &frame);
             out[0] += equivalent_plastic_strain_principal(&back.strain);
-            flag = back.flag;
+            flag = match (flag, back.flag) {
+                (_, PlasticFlag::Elastic) => flag,
+                (PlasticFlag::Elastic, _) => back.flag,
+                (PlasticFlag::Apex, _) | (_, PlasticFlag::Apex) => PlasticFlag::Apex,
+                (PlasticFlag::Tension, _) | (_, PlasticFlag::Tension) => PlasticFlag::Tension,
+                (PlasticFlag::Shear, PlasticFlag::Shear) => PlasticFlag::Shear,
+            };
         }
         (out[1], out[2]) = (state.gamma, state.pc);
         Ok(MaterialOutput { sig, q: out, dep: [[0.0; 4]; 4], flag })

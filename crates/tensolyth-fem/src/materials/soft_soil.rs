@@ -186,6 +186,13 @@ impl SoftSoil {
         let parts = (size / (0.05 * self.kappa)).max(least);
         let mut sig = *sig;
         let (mut eps, mut pc) = (q[0], q[1]);
+        let merge_flag = |prev: PlasticFlag, next: PlasticFlag| match (prev, next) {
+            (_, PlasticFlag::Elastic) => prev,
+            (PlasticFlag::Elastic, _) => next,
+            (PlasticFlag::Apex, _) | (_, PlasticFlag::Apex) => PlasticFlag::Apex,
+            (PlasticFlag::Tension, _) | (_, PlasticFlag::Tension) => PlasticFlag::Tension,
+            (PlasticFlag::Shear, PlasticFlag::Shear) => PlasticFlag::Shear,
+        };
         let mut flag = PlasticFlag::Elastic;
         for share in shares(parts) {
             let flow = self.cap_flow(&principal(&sig).0);
@@ -203,13 +210,14 @@ impl SoftSoil {
                 let back = self.returned(s, e, &mut pc, &flow)?;
                 s = back.s;
                 eps += equivalent_plastic_strain_principal(&back.strain);
+                flag = merge_flag(flag, back.flag);
                 let crept = self.creep(&mut s, &mut pc, e, mu, days * share);
                 eps += equivalent_plastic_strain_principal(&crept);
             }
             let back = self.returned(s, e, &mut pc, &flow)?;
             sig = from_principal(&back.s, &frame);
             eps += equivalent_plastic_strain_principal(&back.strain);
-            flag = back.flag;
+            flag = merge_flag(flag, back.flag);
         }
         Ok(MaterialOutput { sig, q: vec![eps, pc], dep: [[0.0; 4]; 4], flag })
     }

@@ -385,6 +385,7 @@ pub fn apply_to_boundary(
             continue;
         }
         if let BoundaryCommand::Bed(kn) = command {
+            stage.springs.retain(|s| s.name != name);
             stage.springs.push(Spring {
                 name: name.into(),
                 place: SpringPlace::Bed(name.into()),

@@ -106,9 +106,7 @@ impl TensoLythApp {
         self.post_cache.clear_all();
         self.contour.custom.clear();
         self.mesh_from_drawing = bundle.drawing.is_some() && !bundle.drawing_unrelated;
-        if let Some(d) = bundle.drawing {
-            self.drawing = d;
-        }
+        self.drawing = bundle.drawing.unwrap_or_else(|| Drawing::new(1.0));
         self.mesh_outdated =
             bundle.model.is_none() || (bundle.mesh_outdated && !bundle.drawing_unrelated);
         self.model = bundle.model;

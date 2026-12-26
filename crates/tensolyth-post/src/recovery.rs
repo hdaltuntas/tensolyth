@@ -71,13 +71,38 @@ pub fn principal_stresses(sig: &Stress4) -> PrincipalStress {
     }
 }
 
-/// Region-aware nodal averaging of Gauss-point stresses strictly over active regions.
+fn effective_stress_blocks<'a>(
+    mesh: &Mesh,
+    stage: &'a StageResult,
+) -> std::borrow::Cow<'a, [Vec<Stress4>]> {
+    let Some(total) = &stage.total_stress_regions else {
+        return std::borrow::Cow::Borrowed(&stage.stress);
+    };
+    if total.is_empty() {
+        return std::borrow::Cow::Borrowed(&stage.stress);
+    }
+    let mut out = std::borrow::Cow::Borrowed(stage.stress.as_slice());
+    for (bi, b) in mesh.continuum_blocks() {
+        if !b.region.is_some_and(|r| total.contains(&r)) {
+            continue;
+        }
+        if let Some(pore) = stage.pore.get(bi) {
+            for (s, &p) in out.to_mut()[bi].iter_mut().zip(pore) {
+                s[..3].iter_mut().for_each(|v| *v += p);
+            }
+        }
+    }
+    out
+}
+
+/// Region-aware nodal averaging of Gauss-point effective stresses strictly over active regions.
 pub fn nodal_average_stress(
     mesh: &Mesh,
     stage: &StageResult,
     region_filter: Option<i32>,
 ) -> Vec<Stress4> {
-    average_stress(mesh, stage, &stage.stress, region_filter)
+    let eff = effective_stress_blocks(mesh, stage);
+    average_stress(mesh, stage, &eff, region_filter)
 }
 
 fn average_stress(
@@ -137,10 +162,11 @@ fn average_stress(
         .collect()
 }
 
-/// Superconvergent Patch Recovery (Zienkiewicz-Zhu SPR) per region, with fixed mid-side
-/// averaging across all adjacent elements and region-aware boundary fallback (Fixes Post #1 & #2).
+/// Superconvergent Patch Recovery (Zienkiewicz-Zhu SPR) of effective stresses per region,
+/// with fixed mid-side averaging across all adjacent elements and region-aware boundary fallback.
 pub fn spr_stress(mesh: &Mesh, stage: &StageResult) -> Vec<Stress4> {
-    recover_stress(mesh, stage, &stage.stress)
+    let eff = effective_stress_blocks(mesh, stage);
+    recover_stress(mesh, stage, &eff)
 }
 
 /// `spr_stress` of the total stresses: effective stresses less steady and excess pore pressures.
@@ -245,7 +271,10 @@ fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> 
                     a[(i, 2)] = pt[1] - c0[1];
                 }
                 let ata = a.transpose() * &a;
-                if let Some(lu) = ata.lu().try_inverse() {
+                let diag_prod = (ata[(0, 0)] * ata[(1, 1)] * ata[(2, 2)]).abs();
+                let well_conditioned =
+                    diag_prod > 0.0 && ata.determinant().abs() > 1e-12 * diag_prod;
+                if let Some(lu) = well_conditioned.then(|| ata.lu().try_inverse()).flatten() {
                     let pinv = lu * a.transpose();
                     let mut coeffs = [[0.0; 3]; 4];
                     let mut sig_c = [0.0; 4];

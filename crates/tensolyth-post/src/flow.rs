@@ -113,6 +113,45 @@ pub fn discharge(
     let elements = seeping(model, stage, result, head);
     let mut crossed: Vec<(&Seeping, [f64; 2])> = Vec::new();
     let mut cuts: Vec<f64> = Vec::new();
+    let tight = model.watertight(&result.active_structures);
+    let mut barrier_edges: Vec<([f64; 2], [f64; 2])> = Vec::new();
+    for (_, b) in model.mesh.structural_blocks() {
+        let Some(tag) = b.tag.as_deref() else { continue };
+        if !tight.contains(tag) {
+            continue;
+        }
+        if b.etype == ElemType::Beam2 {
+            for el in b.conn.chunks(2) {
+                barrier_edges.push((model.mesh.coords[el[0]], model.mesh.coords[el[1]]));
+            }
+        } else if b.is_interface() {
+            let nf = if b.etype == ElemType::Iface6 { 3 } else { 2 };
+            for el in b.conn.chunks(2 * nf) {
+                barrier_edges.push((model.mesh.coords[el[0]], model.mesh.coords[el[1]]));
+            }
+        }
+    }
+    let on_barrier = |pt: [f64; 2]| -> bool {
+        let tol = 1e-6 * length.max(1.0);
+        barrier_edges.iter().any(|&(p, q)| {
+            let ex = q[0] - p[0];
+            let ey = q[1] - p[1];
+            let l2 = ex * ex + ey * ey;
+            if l2 <= 1e-24 {
+                return false;
+            }
+            let t = ((pt[0] - p[0]) * ex + (pt[1] - p[1]) * ey) / l2;
+            if !(-1e-6..=1.0 + 1e-6).contains(&t) {
+                return false;
+            }
+            let proj = [p[0] + t * ex, p[1] + t * ey];
+            let dist = (pt[0] - proj[0]).hypot(pt[1] - proj[1]);
+            // Parallel to the barrier (normal to the section line is roughly normal to the barrier).
+            let cross = (ex * d[1] - ey * d[0]).abs() / (l2.sqrt() * length);
+            dist <= tol && cross <= 1e-4
+        })
+    };
+
     for el in &elements {
         // Keep the part of the line on the inner side of every edge.
         let (mut from, mut to) = (0.0_f64, 1.0_f64);
@@ -122,6 +161,9 @@ pub fn discharge(
             let q = model.mesh.coords[el.nodes[(i + 1) % nc]];
             let edge = [q[0] - p[0], q[1] - p[1]];
             let size = edge[0].hypot(edge[1]);
+            if size <= 1e-15 {
+                continue;
+            }
             let inside = (edge[0] * (a[1] - p[1]) - edge[1] * (a[0] - p[0])) / size;
             let change = (edge[0] * d[1] - edge[1] * d[0]) / size;
             if change.abs() < 1e-9 * length {
@@ -147,6 +189,10 @@ pub fn discharge(
     let mut sum = 0.0;
     for w in cuts.windows(2).filter(|w| w[1] - w[0] > 1e-9) {
         let middle = 0.5 * (w[0] + w[1]);
+        let mid_pt = [a[0] + middle * d[0], a[1] + middle * d[1]];
+        if on_barrier(mid_pt) {
+            continue;
+        }
         // Along an edge there are elements on both sides, which share the line.
         let here = |t: &[f64; 2]| t[0] < middle && middle < t[1];
         let here: Vec<&Seeping> = crossed.iter().filter(|(_, t)| here(t)).map(|c| c.0).collect();

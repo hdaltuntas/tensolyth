@@ -155,10 +155,41 @@ pub fn add_crossing_bolt(
     let first = path[0];
     let last = path[path.len() - 1];
     let ground = |out: &mut Mesh, t: f64, of: ([f64; 2], usize, usize)| {
-        // The end of a pass can lie a rounding error outside of its element.
+        // The end of a pass can lie a rounding error outside of its element, or in a curved arc
+        // crescent belonging to an adjacent quadratic element.
+        let p = point(t);
         let inward = t + 1e-9 * (0.5 * (of.0[0] + of.0[1]) - t).signum();
-        let node = follow(out, of.1, of.2, point(t));
-        node.or_else(|| follow(out, of.1, of.2, point(inward))).ok_or_else(|| {
+        let node = follow(out, of.1, of.2, p)
+            .or_else(|| follow(out, of.1, of.2, point(inward)))
+            .or_else(|| {
+                for (bi, b) in mesh.continuum_blocks() {
+                    let nen = b.nen();
+                    for e in 0..b.ne() {
+                        let el = &b.conn[e * nen..(e + 1) * nen];
+                        let (mut xmin, mut xmax) = (f64::INFINITY, f64::NEG_INFINITY);
+                        let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
+                        for &n in el {
+                            let c = mesh.coords[n];
+                            xmin = xmin.min(c[0]);
+                            xmax = xmax.max(c[0]);
+                            ymin = ymin.min(c[1]);
+                            ymax = ymax.max(c[1]);
+                        }
+                        let pad = 0.05 * (xmax - xmin).hypot(ymax - ymin).max(1e-6);
+                        if p[0] >= xmin - pad
+                            && p[0] <= xmax + pad
+                            && p[1] >= ymin - pad
+                            && p[1] <= ymax + pad
+                        {
+                            if let Some(id) = follow(out, bi, e, p) {
+                                return Some(id);
+                            }
+                        }
+                    }
+                }
+                None
+            });
+        node.ok_or_else(|| {
             TensoLythError::Mesh(format!("bolt '{tag}': no ground at {:.2} m", t * length))
         })
     };
@@ -209,7 +240,9 @@ pub fn add_crossing_bolt(
     )?);
     if !whole {
         let head = head_node(&mut out)?;
-        out = add_unbonded_tendon(&out, head, hosts[0], slip, tag)?;
+        if head != hosts[0] {
+            out = add_unbonded_tendon(&out, head, hosts[0], slip, tag)?;
+        }
     }
     sync_all(&mut out);
     Ok(out)

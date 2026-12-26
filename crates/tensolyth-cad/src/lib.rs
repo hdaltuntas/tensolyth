@@ -268,11 +268,25 @@ impl Drawing {
         });
     }
 
-    /// Rename a region while keeping `material_assignments` and `disturbance_regions` in sync (Audit #8).
+    /// Rename a region while keeping `material_assignments`, `disturbance_regions`,
+    /// `edge_names`, and `boundary_groups` in sync.
     pub fn rename_region(&mut self, old: &str, new: &str) {
+        if old == new || new.trim().is_empty() || self.regions.iter().any(|r| r.name == new) {
+            return;
+        }
+        let old_prefix = format!("{old}_edge_");
+        let new_prefix = format!("{new}_edge_");
+        let rename_edge = |name: &mut String| {
+            if let Some(rest) = name.strip_prefix(&old_prefix) {
+                *name = format!("{new_prefix}{rest}");
+            }
+        };
         for r in &mut self.regions {
             if r.name == old {
                 r.name = new.to_string();
+                for edge in r.edge_names.iter_mut().flatten() {
+                    rename_edge(edge);
+                }
             }
         }
         if let Some(mat) = self.material_assignments.remove(old) {
@@ -281,6 +295,11 @@ impl Drawing {
         for d in &mut self.disturbance_regions {
             if d == old {
                 *d = new.to_string();
+            }
+        }
+        for group in &mut self.boundary_groups {
+            for span in &mut group.spans {
+                rename_edge(&mut span.edge);
             }
         }
     }
@@ -352,12 +371,14 @@ impl Drawing {
                         &format!("{}_ifL", line.name),
                         InterfaceSide::Left,
                     )?;
-                    mesh = insert_interface(
-                        &mesh,
-                        &line.name,
-                        &format!("{}_ifR", line.name),
-                        InterfaceSide::Right,
-                    )?;
+                    if line.ring.is_none() {
+                        mesh = insert_interface(
+                            &mesh,
+                            &line.name,
+                            &format!("{}_ifR", line.name),
+                            InterfaceSide::Right,
+                        )?;
+                    }
                 }
             }
         }
@@ -520,6 +541,12 @@ impl LiningSystem {
                 .all(|&v| v > 0.0)
                 .then_some(steel),
         };
+        const STEEL_UNIT_WEIGHT: f64 = 78.5;
+        let eq_unit_weight = if self.unit_weight > 0.0 && a_eq > 0.0 {
+            (self.unit_weight * t + STEEL_UNIT_WEIGHT * (self.rib_area / self.rib_spacing)) / a_eq
+        } else {
+            0.0
+        };
         let spec = LinerSpec {
             name: self.name.clone(),
             e: self.e_shotcrete,
@@ -527,7 +554,7 @@ impl LiningSystem {
             a: a_eq,
             i: i_eq,
             a_s: (5.0 / 6.0) * t,
-            unit_weight: self.unit_weight,
+            unit_weight: eq_unit_weight,
             shotcrete_ea: ea_sc,
             shotcrete_ei: ei_sc,
             initial_capacity_percent: 100.0,

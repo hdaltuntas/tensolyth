@@ -302,5 +302,17 @@ pub fn merge_meshes(meshes: &[Mesh], tol: f64) -> Result<Mesh> {
     }
     node_sets.insert("all".into(), (0..new_coords.len()).collect());
 
-    Ok(Mesh::new(new_coords, blocks, node_sets, edge_sets))
+    let mut hanging = Vec::new();
+    for (mi, m) in meshes.iter().enumerate() {
+        let off = offsets[mi];
+        for h in &m.hanging {
+            hanging.push(tensolyth_model::HangingNode {
+                node: remap[off + h.node],
+                hosts: h.hosts.iter().map(|&(n, w)| (remap[off + n], w)).collect(),
+            });
+        }
+    }
+    let mut out = Mesh::new(new_coords, blocks, node_sets, edge_sets);
+    out.hanging = hanging;
+    Ok(out)
 }

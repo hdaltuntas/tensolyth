@@ -43,7 +43,7 @@ fn strip_of(x: f64, left: f64, width: f64) -> usize {
 }
 
 /// Parts that the column above a point is cut into.
-const SLICES: usize = 16;
+const SLICES: usize = 64;
 
 impl Overburden {
     pub fn new(

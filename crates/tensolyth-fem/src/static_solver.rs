@@ -733,10 +733,18 @@ fn initialize_k0_field(
             let sv_tot = sv_tot + pond;
             // Total stress regions carry the water in their stress, and K0 applies to all of it.
             let p = if spec.drainage == Drainage::UndrainedC { 0.0 } else { p };
-            let sv_eff = -(sv_tot - p).max(0.0);
             let k0_z = model.initial.k0_z.unwrap_or(k0);
             let [in_plane, out_of_plane] = model.initial.locked;
-            let sig = [k0 * sv_eff - in_plane, sv_eff, k0_z * sv_eff - out_of_plane, 0.0];
+            let (sxx, sv_eff, szz) = if p < 0.0 {
+                // Unsaturated suction (p < 0) adds isotropic compression; K0 acts on net stress
+                // so total horizontal stress (-k0 * sv_tot) stays non-tensile at the ground surface.
+                let sv_net = -sv_tot.max(0.0);
+                (k0 * sv_net + p, sv_net + p, k0_z * sv_net + p)
+            } else {
+                let sv_eff = -(sv_tot - p).max(0.0);
+                (k0 * sv_eff, sv_eff, k0_z * sv_eff)
+            };
+            let sig = [sxx - in_plane, sv_eff, szz - out_of_plane, 0.0];
             state.sig[bi][idx] = sig;
             state.q[bi][idx] = mat.of(idx / geom.ngp).initial_internal(&sig);
         }
@@ -932,7 +940,11 @@ where
                 state.excess_pore[bi].fill(0.0);
                 state.flag[bi].fill(PlasticFlag::Elastic);
             } else {
-                if stage.drained {
+                let is_undrained_ab = matches!(
+                    region_specs[&reg].drainage,
+                    Drainage::UndrainedA | Drainage::UndrainedB
+                );
+                if stage.drained || !is_undrained_ab {
                     state.excess_pore[bi].fill(0.0);
                 }
                 let cur_mname =
@@ -1051,9 +1063,14 @@ where
             let is_install_stage = state.struct_activation_stage.get(tag) == Some(&stage_idx);
             let own = if is_install_stage { spec.initial_capacity_percent } else { 100.0 };
             let percent = stage.liner_capacity.get(tag).copied().unwrap_or(own);
-            let eff_spec =
-                if percent < 100.0 { spec.at_shotcrete_capacity(percent)? } else { spec.clone() };
-            let sides = spec.yield_sides(0.01 * percent.min(100.0));
+            let cures = spec.shotcrete_ea > 0.0 || spec.shotcrete_ei > 0.0;
+            let eff_spec = if cures && percent < 100.0 {
+                spec.at_shotcrete_capacity(percent)?
+            } else {
+                spec.clone()
+            };
+            let yield_factor = if cures { 0.01 * percent.min(100.0) } else { 1.0 };
+            let sides = spec.yield_sides(yield_factor);
             if !sides.is_empty() {
                 is_linear = false;
                 yield_sides.insert(tag.clone(), sides);
@@ -1311,8 +1328,9 @@ where
                     let mut pe_new = st_pe_b[idx];
 
                     if undrained_ab {
-                        let k_eff = cmod.bulk_modulus(&res.sig, &res.q);
-                        let kw_n = spec.kw_n.unwrap_or(100.0 * k_eff);
+                        let kw_n = spec
+                            .kw_n
+                            .unwrap_or_else(|| 100.0 * cmod.bulk_modulus(&st_sig_b[idx], old_q));
                         let deps_v = deps[0] + deps[1] + deps[2];
                         pe_new -= kw_n * deps_v;
                         sig_tot[0] -= pe_new;
@@ -1657,6 +1675,9 @@ where
                 if d != usize::MAX {
                     f_target[d] = f_base[d];
                 }
+            }
+            if support.rz && dm.rz_dof[n] != usize::MAX {
+                f_target[dm.rz_dof[n]] = f_base[dm.rz_dof[n]];
             }
         }
     }

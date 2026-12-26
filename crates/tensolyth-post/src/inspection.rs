@@ -131,7 +131,7 @@ pub(crate) fn local_coords(
     let p1 = mesh.coords[el[1]];
     let p2 = mesh.coords[el[2]];
     match etype {
-        ElemType::T3 | ElemType::T6 => {
+        ElemType::T3 => {
             let det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
             if det.abs() < 1e-24 {
                 return None;
@@ -139,6 +139,55 @@ pub(crate) fn local_coords(
             let xi = ((pt[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (pt[1] - p0[1])) / det;
             let eta = ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det;
             if xi >= -1e-6 && eta >= -1e-6 && xi + eta <= 1.0 + 1e-6 {
+                return Some((xi, eta));
+            }
+            None
+        }
+        ElemType::T6 => {
+            let det0 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+            let (mut xi, mut eta) = if det0.abs() > 1e-24 {
+                let x0 =
+                    ((pt[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (pt[1] - p0[1])) / det0;
+                let y0 =
+                    ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det0;
+                (x0.clamp(0.0, 1.0), y0.clamp(0.0, 1.0))
+            } else {
+                (1.0 / 3.0, 1.0 / 3.0)
+            };
+            let mut converged = false;
+            for _ in 0..10 {
+                let (n, dxi, deta) = tensolyth_fem::shape_functions(etype, xi, eta);
+                let (mut x, mut y) = (0.0, 0.0);
+                let (mut j00, mut j01, mut j10, mut j11) = (0.0, 0.0, 0.0, 0.0);
+                for a in 0..n.len() {
+                    let c = mesh.coords[el[a]];
+                    x += n[a] * c[0];
+                    y += n[a] * c[1];
+                    j00 += dxi[a] * c[0];
+                    j01 += deta[a] * c[0];
+                    j10 += dxi[a] * c[1];
+                    j11 += deta[a] * c[1];
+                }
+                let (rx, ry) = (pt[0] - x, pt[1] - y);
+                if rx.hypot(ry) <= 1e-10 {
+                    converged = true;
+                    break;
+                }
+                let det = j00 * j11 - j01 * j10;
+                if det.abs() <= 1e-24 {
+                    return None;
+                }
+                xi += (j11 * rx - j01 * ry) / det;
+                eta += (-j10 * rx + j00 * ry) / det;
+                if !xi.is_finite() || !eta.is_finite() || xi.abs() > 2.5 || eta.abs() > 2.5 {
+                    return None;
+                }
+            }
+            if converged && xi >= -1e-5 && eta >= -1e-5 && xi + eta <= 1.0 + 1e-5 {
+                let xi = xi.max(0.0);
+                let eta = eta.max(0.0);
+                let s = xi + eta;
+                let (xi, eta) = if s > 1.0 { (xi / s, eta / s) } else { (xi, eta) };
                 return Some((xi, eta));
             }
             None

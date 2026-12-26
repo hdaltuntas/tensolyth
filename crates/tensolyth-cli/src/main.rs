@@ -10,8 +10,8 @@ use tensolyth_fem::{
 };
 use tensolyth_io::{
     export_beams_csv, export_bolts_csv, export_contour_dxf, export_html_report, export_nodes_csv,
-    export_pvd, export_svg, export_vtu, load_model_json, load_project, save_project,
-    save_project_bundle, Figure, ProjectBundle,
+    export_pvd, export_svg, export_vtu, load_model_json, load_project_bundle, save_project_bundle,
+    Figure, ProjectBundle,
 };
 use tensolyth_mesh::mesh_quality;
 use tensolyth_model::Model;
@@ -219,20 +219,29 @@ enum Commands {
     Benchmark,
 }
 
-fn load_any(path: &Path) -> tensolyth_core::Result<tensolyth_model::Model> {
+fn load_any_bundle(path: &Path) -> tensolyth_core::Result<(tensolyth_model::Model, ProjectBundle)> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tlproj")) {
-        let (m, _) = load_project(path)?;
-        Ok(m)
+        let bundle = load_project_bundle(path)?;
+        let model = bundle.model.clone().ok_or_else(|| {
+            tensolyth_core::TensoLythError::Io("project archive does not contain a model".into())
+        })?;
+        Ok((model, bundle))
     } else {
-        load_model_json(path)
+        let model = load_model_json(path)?;
+        let bundle = ProjectBundle { model: Some(model.clone()), ..Default::default() };
+        Ok((model, bundle))
     }
+}
+
+fn load_any(path: &Path) -> tensolyth_core::Result<tensolyth_model::Model> {
+    load_any_bundle(path).map(|(m, _)| m)
 }
 
 fn main() {
     let cli = Cli::parse();
     let res = match cli.command {
         Commands::Run { input, save, html, files, choice } => (|| -> tensolyth_core::Result<()> {
-            let model = load_any(&input)?;
+            let (model, mut bundle) = load_any_bundle(&input)?;
             // A wrong number should not wait for the solver.
             let only = choice.index(model.stages.len())?;
             let result = run_model_with_callbacks(&model, None, |p| {
@@ -257,14 +266,16 @@ fn main() {
                 println!("  Exported HTML Report -> {}", p.display());
             }
             if let Some(p) = save {
-                save_project(&p, &model, Some(&result))?;
+                bundle.model = Some(model);
+                bundle.result = Some(result);
+                save_project_bundle(&p, &bundle)?;
                 println!("  Saved project -> {}", p.display());
             }
             Ok(())
         })(),
         Commands::Srf { input, f_first, growth, tol, f_min, f_max, exclude, save, html, files } => {
             (|| -> tensolyth_core::Result<()> {
-                let model = load_any(&input)?;
+                let (model, mut bundle) = load_any_bundle(&input)?;
                 if let Some(name) = exclude.iter().find(|n| !model.materials.contains_key(*n)) {
                     return Err(tensolyth_core::TensoLythError::Model(format!(
                         "--exclude: there is no material '{name}'"
@@ -300,12 +311,9 @@ fn main() {
                     println!("  Exported HTML Report -> {}", p.display());
                 }
                 if let Some(p) = save {
-                    let bundle = ProjectBundle {
-                        model: Some(model),
-                        result: Some(result),
-                        srf_result: Some(srf),
-                        ..Default::default()
-                    };
+                    bundle.model = Some(model);
+                    bundle.result = Some(result);
+                    bundle.srf_result = Some(srf);
                     save_project_bundle(&p, &bundle)?;
                     println!("  Saved project -> {}", p.display());
                 }
@@ -391,7 +399,7 @@ mod tests {
             let path = std::env::temp_dir().join(name);
             match extension {
                 "json" => tensolyth_io::save_model_json(&path, &model).unwrap(),
-                _ => save_project(&path, &model, None).unwrap(),
+                _ => tensolyth_io::save_project(&path, &model, None).unwrap(),
             }
             let back = load_any(&path).unwrap();
             std::fs::remove_file(&path).unwrap();

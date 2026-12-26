@@ -206,23 +206,42 @@ pub(crate) fn to_quadratic(mesh: &Mesh, arcs: &ArcEdges) -> Result<Mesh> {
         blocks.push(ElementBlock::new(etype, conn, b.region, b.tag.clone())?);
     }
     let nodes = middles.nodes;
-    for b in &blocks {
-        let n = b.nen() / 2;
-        for el in b.conn.chunks(2 * n) {
-            let curved = (0..n).any(|i| arcs.contains_key(&key(el[i], el[(i + 1) % n])));
-            let pts: Vec<[f64; 2]> = el.iter().map(|&m| coords[m]).collect();
-            let (least, most) = jacobian_range(b.etype, &pts);
-            if curved && least < 0.2 * most {
-                for i in 0..n {
-                    let (p, q) = (coords[el[i]], coords[el[(i + 1) % n]]);
-                    coords[el[n + i]] = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+    loop {
+        let mut straightened = false;
+        for b in &blocks {
+            let n = b.nen() / 2;
+            for el in b.conn.chunks(2 * n) {
+                let curved = (0..n).any(|i| arcs.contains_key(&key(el[i], el[(i + 1) % n])));
+                if !curved {
+                    continue;
+                }
+                let pts: Vec<[f64; 2]> = el.iter().map(|&m| coords[m]).collect();
+                let (least, most) = jacobian_range(b.etype, &pts);
+                if least < 0.2 * most {
+                    for i in 0..n {
+                        let (p, q) = (coords[el[i]], coords[el[(i + 1) % n]]);
+                        let mid = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+                        if (coords[el[n + i]][0] - mid[0]).hypot(coords[el[n + i]][1] - mid[1])
+                            > 1e-12
+                        {
+                            coords[el[n + i]] = mid;
+                            straightened = true;
+                        }
+                    }
                 }
             }
+        }
+        if !straightened {
+            break;
         }
     }
     let mut edge_sets = mesh.edge_sets.clone();
     for e in edge_sets.values_mut().flatten() {
-        e.push(nodes[&key(e[0], e[1])]);
+        if e.len() == 2 {
+            if let Some(&mid) = nodes.get(&key(e[0], e[1])) {
+                e.push(mid);
+            }
+        }
     }
     Ok(with_sets(mesh, coords, blocks, edge_sets))
 }

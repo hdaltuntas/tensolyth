@@ -40,8 +40,9 @@ impl CapacityWindow {
         model: Option<&mut Model>,
         stages: &[(usize, &StageResult)],
         locked: bool,
-    ) {
+    ) -> bool {
         let mut open = self.open;
+        let mut invalidate = false;
         egui::Window::new("Support Capacity (M-N, V-N)").open(&mut open).default_width(720.0).show(
             ctx,
             |ui| {
@@ -61,12 +62,19 @@ impl CapacityWindow {
                     },
                 );
                 if let Some(liner) = model.liners.get_mut(&self.tag) {
+                    let before = liner.section.clone();
                     ui.add_enabled_ui(!locked, |ui| edit_section(ui, liner));
+                    if liner.yields_at == Some(tensolyth_model::LinerStrength::Section)
+                        && liner.section != before
+                    {
+                        invalidate = true;
+                    }
                 }
                 self.show_plots(ui, model, stages);
             },
         );
         self.open = open;
+        invalidate
     }
 
     fn show_plots(&mut self, ui: &mut egui::Ui, model: &Model, stages: &[(usize, &StageResult)]) {

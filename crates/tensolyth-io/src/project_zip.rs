@@ -87,6 +87,25 @@ pub fn validate_solve_result(model: &Model, result: &SolveResult) -> Result<()> 
                 )));
             }
         }
+        if let Some(ref dyn_hist) = st.dynamic {
+            if !dyn_hist.peak_acceleration.is_empty() && dyn_hist.peak_acceleration.len() != nn {
+                return Err(TensoLythError::Io(format!(
+                    "results.json stage {} peak_acceleration length ({}) != mesh.nn() ({nn})",
+                    si + 1,
+                    dyn_hist.peak_acceleration.len()
+                )));
+            }
+            for (name, series) in &dyn_hist.points {
+                if series.len() != dyn_hist.time.len() {
+                    return Err(TensoLythError::Io(format!(
+                        "results.json stage {} watch point '{name}' length ({}) != time length ({})",
+                        si + 1,
+                        series.len(),
+                        dyn_hist.time.len()
+                    )));
+                }
+            }
+        }
         check_element_lists(model, st).map_err(|what| {
             TensoLythError::Io(format!("results.json stage {}: {what} do not fit the mesh", si + 1))
         })?;
@@ -101,7 +120,8 @@ fn check_element_lists(model: &Model, st: &StageResult) -> std::result::Result<(
         let points = st.stress[bi].len();
         let same = |n: usize| n == points;
         let optional = |lists: Option<usize>| lists.is_none_or(|n| n == 0 || n == points);
-        if !points.is_multiple_of(b.ne().max(1))
+        if (b.ne() > 0 && points == 0)
+            || !points.is_multiple_of(b.ne().max(1))
             || !(same(st.plastic[bi].len()) && same(st.eps_p[bi].len()))
             || !(same(st.pore[bi].len()) && same(st.excess_pore[bi].len()))
             || !optional(st.strain.get(bi).map(Vec::len))

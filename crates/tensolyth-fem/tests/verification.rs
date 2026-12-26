@@ -1074,9 +1074,21 @@ fn test_hoek_brown_srf_scaling_multilayer_k0_and_high_gauss_spr() {
         interfaces: BTreeMap::new(),
     };
     let res = run_model(&model).unwrap();
-    let sigs = spr_stress(&model.mesh, &res.stages[0]);
-    for s in &sigs {
-        assert!((s[1] + 100.0).abs() < 1e-3, "High-Gauss SPR / UndrainedC syy={} != -100.0", s[1]);
+    let tot = tensolyth_post::spr_total_stress(&model.mesh, &res.stages[0]);
+    let eff = spr_stress(&model.mesh, &res.stages[0]);
+    for (i, (st_tot, st_eff)) in tot.iter().zip(&eff).enumerate() {
+        assert!(
+            (st_tot[1] + 100.0).abs() < 1e-3,
+            "High-Gauss SPR / UndrainedC total syy={} != -100.0",
+            st_tot[1]
+        );
+        let p = tensolyth_core::GAMMA_W * (6.0 - model.mesh.coords[i][1]).max(0.0);
+        assert!(
+            (st_eff[1] - (-100.0 + p)).abs() < 1e-2,
+            "High-Gauss SPR / UndrainedC eff syy={} != {}",
+            st_eff[1],
+            -100.0 + p
+        );
     }
 }
 

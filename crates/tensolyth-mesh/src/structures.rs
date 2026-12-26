@@ -429,8 +429,9 @@ pub fn insert_interface(
     // Where both faces of a wall come apart from the ground, its own node stays in the sets, so
     // that a wall standing on the base of the model does not lose its support.
     let mut standing_nodes: HashSet<usize> = HashSet::new();
-    let of_walls = out.blocks.iter().filter(|b| b.etype == ElemType::Beam2);
-    for b in out.continuum_blocks().map(|(_, b)| b).chain(of_walls) {
+    let of_structures =
+        out.blocks.iter().filter(|b| matches!(b.etype, ElemType::Beam2 | ElemType::Bar2));
+    for b in out.continuum_blocks().map(|(_, b)| b).chain(of_structures) {
         standing_nodes.extend(&b.conn);
     }
     for (set_name, set_nodes) in &mut out.node_sets {

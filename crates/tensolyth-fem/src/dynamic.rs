@@ -34,9 +34,15 @@ pub(crate) struct Ground {
 }
 
 impl Ground {
-    /// Resistance to waves across and along a surface [kPa per m/s].
-    fn impedance(&self) -> [f64; 2] {
-        [self.stiffness[0][0], self.stiffness[3][3]].map(|m| (m * self.density).max(0.0).sqrt())
+    /// Resistance to waves across (`normal`) and along a surface [kPa per m/s].
+    fn impedance(&self, normal: [f64; 2]) -> [f64; 2] {
+        let [nx, ny] = normal;
+        let d = &self.stiffness;
+        let d_nn = nx.powi(4) * d[0][0]
+            + ny.powi(4) * d[1][1]
+            + 2.0 * nx * nx * ny * ny * (d[0][1] + 2.0 * d[3][3])
+            + 4.0 * nx * ny * (nx * nx * d[0][3] + ny * ny * d[1][3]);
+        [d_nn, d[3][3]].map(|m| (m * self.density).max(0.0).sqrt())
     }
 }
 
@@ -188,7 +194,7 @@ impl<'a> Motion<'a> {
         for set in spec.open_edges() {
             for (edge, soil) in edges_of(set) {
                 for p in points(edge) {
-                    let c = across_and_along(p.normal, soil.impedance());
+                    let c = across_and_along(p.normal, soil.impedance(p.normal));
                     add_edge_matrix(&mut damping, dm, edge, &p, c);
                     if spec.compliant_base.as_ref() == Some(set) {
                         for (n, shape) in edge.iter().zip(&p.shape) {
@@ -368,7 +374,7 @@ impl Column {
                 return fail("the side must be vertical");
             }
             let side = points(edge).first().map_or(1.0, |p| p.normal[0].signum());
-            let [across, along] = soil.impedance();
+            let [across, along] = soil.impedance([1.0, 0.0]);
             let c = &soil.stiffness;
             for (s, w) in gauss_1d(3) {
                 let (shape, slope) = edge_shape_1d(edge.len(), s);
@@ -401,7 +407,7 @@ impl Column {
         let bottom = edges.iter().find(|(e, _)| e.contains(&lowest)).map_or(edges[0].1, |e| e.1);
         let mass = mass.to_csc()?;
         if spec.compliant_base.is_some() {
-            let [across, along] = bottom.impedance();
+            let [across, along] = bottom.impedance([0.0, 1.0]);
             for (k, c) in [along, across].into_iter().enumerate() {
                 damping.add(base[k], base[k], c);
                 drive[k][base[k]] = -c;

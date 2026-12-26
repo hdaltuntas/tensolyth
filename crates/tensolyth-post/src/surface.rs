@@ -230,10 +230,12 @@ pub fn borders(mesh: &Mesh, active: &BTreeSet<i32>) -> Vec<BorderEdge> {
     let ends: Vec<[usize; 2]> = outer.iter().map(|&i| edge_ends(&out[i], &mut point)).collect();
     for chain in chains(&ends) {
         let closed = ends[chain[0]][0] == ends[chain[chain.len() - 1]][1];
+        let origin = mesh.coords[out[outer[chain[0]]].nodes[0]];
         let twice_area = |i: &usize| {
             let e = &out[outer[*i]].nodes;
-            let (p, q) = (mesh.coords[e[0]], mesh.coords[e[e.len() - 1]]);
-            p[0] * q[1] - q[0] * p[1]
+            let p = mesh.coords[e[0]];
+            let q = mesh.coords[e[e.len() - 1]];
+            (p[0] - origin[0]) * (q[1] - origin[1]) - (q[0] - origin[0]) * (p[1] - origin[1])
         };
         if closed && chain.iter().map(twice_area).sum::<f64>() < 0.0 {
             chain.iter().for_each(|&i| out[outer[i]].excavated = true);

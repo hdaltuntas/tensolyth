@@ -114,11 +114,12 @@ impl ContourSettings {
         };
         let values = nodal.values.iter().map(|v| v * factor).collect();
         let palette = *self.palette_mut(field);
-        let bands = (self.fill != Fill::Smooth).then_some(self.levels);
+        let levels = self.levels.max(2);
+        let bands = (self.fill != Fill::Smooth).then_some(levels);
         Some(Contour {
             values,
             range: widen(range),
-            levels: self.levels,
+            levels,
             fill: self.fill,
             lines: self.lines,
             palette,
@@ -436,8 +437,8 @@ impl Contour {
 
         // Ticks are at band limits where there are bands.
         let banded = self.lines || self.fill != Fill::Smooth;
-        let parts = if banded { self.levels } else { 5 };
-        let every = parts.div_ceil(10);
+        let parts = if banded { self.levels.max(2) } else { 5 };
+        let every = parts.div_ceil(10).max(1);
         for k in (0..=parts).step_by(every) {
             let t = k as f64 / parts as f64;
             let y = bar.bottom() - t as f32 * bar.height();

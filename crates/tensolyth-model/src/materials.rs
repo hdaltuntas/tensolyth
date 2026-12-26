@@ -1335,7 +1335,7 @@ impl LinerSection {
                 && s.shear_area >= 0.0
                 && s.offset.is_finite()
         });
-        if concrete && steel {
+        if (self.concrete.is_some() || self.steel.is_some()) && concrete && steel {
             return Ok(());
         }
         Err(TensoLythError::Model("liner section: invalid dimensions or strengths".into()))
@@ -1454,9 +1454,31 @@ impl LinerSpec {
             return Err(TensoLythError::Model("shotcrete percentage must be in (0, 100]".into()));
         }
         let factor = percent / 100.0;
-        let ea = self.e * self.a - (1.0 - factor) * self.shotcrete_ea;
-        let ei = self.e * self.i - (1.0 - factor) * self.shotcrete_ei;
+        let ea_steel = (self.e * self.a - self.shotcrete_ea).max(0.0);
+        let ea = (ea_steel + factor * self.shotcrete_ea).max(factor * self.e * self.a * 1e-12);
+        let ei = if let Some(sec) = &self.section {
+            if let (Some(c), Some(s)) = (&sec.concrete, &sec.steel) {
+                let ea_c = c.e * factor * c.thickness;
+                let ei_c = c.e * factor * c.inertia();
+                let ea_s = s.e * s.area / s.spacing;
+                let ei_s = s.e * s.inertia / s.spacing;
+                let ea_t = ea_c + ea_s;
+                ei_c + ei_s
+                    + if ea_t > 0.0 { ea_c * ea_s / ea_t * s.offset * s.offset } else { 0.0 }
+            } else {
+                let ei_steel = (self.e * self.i - self.shotcrete_ei).max(0.0);
+                (ei_steel + factor * self.shotcrete_ei).max(factor * self.e * self.i * 1e-12)
+            }
+        } else {
+            let ei_steel = (self.e * self.i - self.shotcrete_ei).max(0.0);
+            (ei_steel + factor * self.shotcrete_ei).max(factor * self.e * self.i * 1e-12)
+        };
         let new_a = ea / self.e;
+        let unit_weight = if self.unit_weight == 0.0 || new_a <= 0.0 {
+            0.0
+        } else {
+            self.unit_weight * (self.a / new_a)
+        };
         Ok(Self {
             name: self.name.clone(),
             e: self.e,
@@ -1464,7 +1486,7 @@ impl LinerSpec {
             a: new_a,
             i: ei / self.e,
             a_s: self.a_s * ea / (self.e * self.a),
-            unit_weight: self.unit_weight * (self.a / new_a),
+            unit_weight,
             shotcrete_ea: 0.0,
             shotcrete_ei: 0.0,
             initial_capacity_percent: 100.0,
@@ -1581,10 +1603,10 @@ impl InterfaceSpec {
         }
         let tan = (0.5 * rough.min(most)).to_radians().tan();
         if rough >= most {
-            return (tan, 0.0);
+            return (tan / self.reduction, 0.0);
         }
         let turn = -(0.5 * self.jrc / std::f64::consts::LN_10).to_radians() / n;
-        (tan, (1.0 + tan * tan) * turn)
+        (tan / self.reduction, (1.0 + tan * tan) * turn / self.reduction)
     }
 
     pub fn unilateral_normal(name: impl Into<String>, kn: f64, initial_gap: f64) -> Self {

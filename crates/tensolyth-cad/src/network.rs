@@ -177,7 +177,10 @@ impl JointNetwork {
         match self.kind {
             NetworkKind::Parallel { angle, spacing, length, persistence } => {
                 let period = if persistence < 1.0 { length / persistence } else { 2.0 * reach };
-                too_many(2.0 * reach / spacing * (2.0 * reach / period).max(1.0))?;
+                let row_count = (2.0 * (reach / spacing).ceil() + 1.0).max(1.0);
+                let per_row =
+                    if persistence < 1.0 { (2.0 * reach / period + 2.0).max(1.0) } else { 1.0 };
+                too_many(row_count * per_row)?;
                 let rows = (reach / spacing).ceil() as i64;
                 for row in -rows..=rows {
                     let across = (row as f64 + self.variation * random.around_zero()) * spacing;
@@ -195,7 +198,9 @@ impl JointNetwork {
                 }
             }
             NetworkKind::CrossJointed { angle, spacing, cross_spacing } => {
-                too_many(4.0 * reach * reach / (spacing * cross_spacing) + 2.0 * reach / spacing)?;
+                let row_count = (2.0 * (reach / spacing).ceil() + 1.0).max(1.0);
+                let col_count = (2.0 * ((reach / cross_spacing).ceil() + 1.0) + 1.0).max(1.0);
+                too_many(row_count + (row_count - 1.0).max(0.0) * col_count)?;
                 let rows = (reach / spacing).ceil() as i64;
                 let mut bed = || -> Vec<f64> {
                     let row = |r: i64| (r as f64 + self.variation * random.around_zero()) * spacing;
@@ -238,7 +243,10 @@ impl JointNetwork {
                 }
             }
             NetworkKind::Voronoi { size } => {
-                too_many(3.0 * (hi[0] - lo[0]) * (hi[1] - lo[1]) / (size * size))?;
+                let row_height = size * 0.75_f64.sqrt();
+                let cols = ((hi[0] - lo[0]) / size).ceil() + 4.0;
+                let rows = ((hi[1] - lo[1]) / row_height).ceil() + 4.0;
+                too_many(3.0 * cols * rows)?;
                 out = voronoi(size, self.variation, lo, hi, &mut random);
             }
             NetworkKind::Drawn { ref joints } => {

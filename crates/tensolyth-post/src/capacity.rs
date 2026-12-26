@@ -209,7 +209,7 @@ pub fn support_capacity(
     let &(now, last) = stages.last()?;
     last.beams.get(tag)?;
 
-    let cures = liner.shotcrete_ea > 0.0;
+    let cures = liner.shotcrete_ea > 0.0 || liner.shotcrete_ei > 0.0;
     let cured = |stage: usize| {
         if cures {
             model.shotcrete_percent(tag, stage) / 100.0
@@ -222,27 +222,37 @@ pub fn support_capacity(
         SectionPart::Steel => Strength::steel(section.steel.as_ref()?),
     };
 
+    let has_hoop = model.analysis == tensolyth_core::Analysis::Axisymmetric
+        && last.beam_hoop.contains_key(tag);
     let mut points = Vec::with_capacity(2 * block.ne());
     for e in 0..block.ne() {
         for end in 0..2 {
-            let forces = |side: f64| {
+            let forces = |side: f64, hoop: bool| {
                 let mut sum = [0.0; 3];
                 let mut before = [0.0; 3];
                 for &(stage, result) in stages {
-                    let Some(f) = result.beams.get(tag).and_then(|b| b.get(e)) else {
-                        // A lining that comes back later is a new one.
-                        (sum, before) = ([0.0; 3], [0.0; 3]);
-                        continue;
+                    let f = if hoop {
+                        let Some(h) = result.beam_hoop.get(tag).and_then(|b| b.get(e)) else {
+                            (sum, before) = ([0.0; 3], [0.0; 3]);
+                            continue;
+                        };
+                        [-h[end][0], 0.0, h[end][1]]
+                    } else {
+                        let Some(f) = result.beams.get(tag).and_then(|b| b.get(e)) else {
+                            // A lining that comes back later is a new one.
+                            (sum, before) = ([0.0; 3], [0.0; 3]);
+                            continue;
+                        };
+                        // The solver counts tension positive.
+                        [-f[end][0], f[end][1], f[end][2]]
                     };
-                    // The solver counts tension positive.
-                    let f = [-f[end][0], f[end][1], f[end][2]];
                     let step = [0, 1, 2].map(|k| f[k] - before[k]);
                     let added = share(section, part, cured(stage), side, step);
                     sum = [0, 1, 2].map(|k| sum[k] + added[k]);
                     before = f;
                 }
                 let [n, v, m] = sum;
-                let shear = strength.carries_shear();
+                let shear = !hoop && strength.carries_shear();
                 CapacityPoint {
                     node: block.elem(e)[end],
                     n,
@@ -255,10 +265,19 @@ pub fn support_capacity(
             };
             // The liner does not say which face the steel is closer to, so take the worse case, for
             // bending and for shear on their own.
-            let (a, b) = (forces(1.0), forces(-1.0));
+            let (a, b) = (forces(1.0, false), forces(-1.0, false));
             let mut worst = if b.factor_mn < a.factor_mn { b } else { a };
             let shear = if b.factor_vn < a.factor_vn { b } else { a };
             (worst.n_vn, worst.factor_vn) = (shear.n_vn, shear.factor_vn);
+            if has_hoop {
+                let (ha, hb) = (forces(1.0, true), forces(-1.0, true));
+                let h_worst = if hb.factor_mn < ha.factor_mn { hb } else { ha };
+                if h_worst.factor_mn < worst.factor_mn {
+                    worst.n = h_worst.n;
+                    worst.m = h_worst.m;
+                    worst.factor_mn = h_worst.factor_mn;
+                }
+            }
             points.push(worst);
         }
     }

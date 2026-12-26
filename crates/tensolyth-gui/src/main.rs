@@ -1,6 +1,7 @@
 //! TensoLyth — Native Rust Desktop Geotechnical FEA Workbench (`eframe` / `egui`).
 
 mod assign;
+mod branding;
 mod cad_tools;
 mod canvas_edit;
 mod capacity_window;
@@ -220,6 +221,7 @@ struct TensoLythApp {
     assign: AssignState,
     history: History,
     project: ProjectFile,
+    splash: branding::SplashScreen,
     /// The drawing as of the last frame, for noticing edits.
     seen_drawing: Drawing,
     mesh_outdated: bool,
@@ -274,6 +276,7 @@ impl Default for TensoLythApp {
             assign: AssignState::default(),
             history,
             project: ProjectFile::default(),
+            splash: branding::SplashScreen::default(),
             seen_drawing: drawing.clone(),
             mesh_outdated: false,
             mesh_from_drawing: true,
@@ -380,6 +383,8 @@ impl TensoLythApp {
         self.model = document.model;
         self.mesh_outdated = document.mesh_outdated;
         self.mesh_from_drawing = document.mesh_from_drawing;
+        let stages = self.model.as_ref().map_or(0, |m| m.stages.len());
+        self.selected_stage = self.selected_stage.min(stages.saturating_sub(1));
         self.cad.drag = None;
         self.cad.selected = None;
         self.post_cache.clear_all();
@@ -417,6 +422,7 @@ impl TensoLythApp {
         if self.assign.picked.is_empty() || !self.ready_to_assign() {
             return;
         }
+        self.track_history();
         let Some(ref mut model) = self.model else { return };
         let picked = std::mem::take(&mut self.assign.picked);
         if let BoundaryCommand::Restrain(ux, uy) = command {
@@ -436,6 +442,7 @@ impl TensoLythApp {
             apply_to_boundary(&mut model.stages, &name, self.selected_stage, scope, command);
             self.drawing.prune_boundary_groups(model);
         }
+        self.track_history();
         // The mesh needs the new sets.
         self.remesh();
     }
@@ -464,6 +471,7 @@ impl TensoLythApp {
         if !self.ready_to_assign() {
             return;
         }
+        self.track_history();
         let Some(ref mut model) = self.model else { return };
         let Some(node) = nearest_node(&model.mesh, at) else { return };
         let [fx, fy] = self.cad.point_force;
@@ -472,6 +480,7 @@ impl TensoLythApp {
         if !self.drawing.load_points.contains(&at) {
             self.drawing.load_points.push(at);
         }
+        self.track_history();
         if self.remesh() {
             self.status_text = format!("Point load at ({:.2}, {:.2}).", at[0], at[1]);
         }
@@ -482,10 +491,10 @@ impl TensoLythApp {
         self.mode = WorkspaceMode::Cad;
         self.need_fit = true;
         self.status_text = format!("Inserted tunnel '{}' into CAD.", tunnel.name);
+        self.take_new_specs();
         if !self.cad.stages_tunnel() || !self.remesh() {
             return;
         }
-        self.take_new_specs();
         let Some(ref mut model) = self.model else { return };
         let first = model.stages.len();
         let released = self.cad.tunnel_released_percent / 100.0;
@@ -2228,190 +2237,198 @@ impl TensoLythApp {
                     });
                 }
                 ui.separator();
-                ui.add(
-                    egui::DragValue::new(&mut self.drawing.mesh_size)
-                        .prefix("Global Mesh h [m]: ")
-                        .speed(0.1)
-                        .range(0.05..=20.0),
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Elements:");
-                    for (shape, label) in [
-                        (ElementShape::T6, "T6"),
-                        (ElementShape::T3, "T3"),
-                        (ElementShape::Q8, "Q8"),
-                        (ElementShape::Q4, "Q4"),
-                    ] {
-                        ui.selectable_value(&mut self.drawing.element, shape, label);
-                    }
-                });
-                let mut graded = self.drawing.grading.is_some();
-                let near = "Finer near excavations, supports, and joints";
-                if ui.checkbox(&mut graded, near).changed() {
-                    self.drawing.grading = graded.then(MeshGrading::default);
-                }
-                if let Some(grading) = &mut self.drawing.grading {
+                ui.add_enabled_ui(!self.solving, |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.drawing.mesh_size)
+                            .prefix("Global Mesh h [m]: ")
+                            .speed(0.1)
+                            .range(0.05..=20.0),
+                    );
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut grading.h_near)
-                                .prefix("h near [m]: ")
-                                .speed(0.02)
-                                .range(0.05..=20.0),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut grading.growth)
-                                .prefix("Growth per m: ")
-                                .speed(0.01)
-                                .range(0.01..=2.0),
-                        );
+                        ui.label("Elements:");
+                        for (shape, label) in [
+                            (ElementShape::T6, "T6"),
+                            (ElementShape::T3, "T3"),
+                            (ElementShape::Q8, "Q8"),
+                            (ElementShape::Q4, "Q4"),
+                        ] {
+                            ui.selectable_value(&mut self.drawing.element, shape, label);
+                        }
                     });
-                }
-                let mut on_arcs = !self.drawing.straight_arcs;
-                ui.checkbox(&mut on_arcs, "Nodes on true arcs")
-                    .on_hover_text("Circles and vaults drawn with many points get curved edges");
-                self.drawing.straight_arcs = !on_arcs;
-                ui.add(
-                    egui::DragValue::new(&mut self.drawing.radial_layers)
-                        .prefix("Radial rings: ")
-                        .range(0..=40),
-                )
-                .on_hover_text("Largest number of rings of elements around round openings");
-                ui.horizontal(|ui| {
-                    if ui.button("NATM Tunnel...").clicked() {
-                        self.cad.show_tunnel_designer = true;
+                    let mut graded = self.drawing.grading.is_some();
+                    let near = "Finer near excavations, supports, and joints";
+                    if ui.checkbox(&mut graded, near).changed() {
+                        self.drawing.grading = graded.then(MeshGrading::default);
                     }
-                    if ui.button("Lining...").clicked() {
-                        self.cad.show_lining_designer = true;
+                    if let Some(grading) = &mut self.drawing.grading {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut grading.h_near)
+                                    .prefix("h near [m]: ")
+                                    .speed(0.02)
+                                    .range(0.05..=20.0),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut grading.growth)
+                                    .prefix("Growth per m: ")
+                                    .speed(0.01)
+                                    .range(0.01..=2.0),
+                            );
+                        });
                     }
-                    if ui.button("Joints...").on_hover_text("Joint network").clicked() {
-                        self.cad.network.open = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("+ Quick Slope").clicked() {
-                        let id = self.drawing.next_region_id();
-                        self.drawing.add_polygon(
-                            format!("slope_{id}"),
-                            id,
-                            vec![
-                                [0.0, 0.0],
-                                [40.0, 0.0],
-                                [40.0, 14.0],
-                                [26.0, 14.0],
-                                [10.0, 5.0],
-                                [0.0, 5.0],
-                            ],
-                            false,
-                        );
-                        self.need_fit = true;
-                    }
-                    if ui.button("Save CAD...").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
-                            .save_file()
-                        {
-                            self.save_cad(&path);
+                    let mut on_arcs = !self.drawing.straight_arcs;
+                    ui.checkbox(&mut on_arcs, "Nodes on true arcs").on_hover_text(
+                        "Circles and vaults drawn with many points get curved edges",
+                    );
+                    self.drawing.straight_arcs = !on_arcs;
+                    ui.add(
+                        egui::DragValue::new(&mut self.drawing.radial_layers)
+                            .prefix("Radial rings: ")
+                            .range(0..=40),
+                    )
+                    .on_hover_text("Largest number of rings of elements around round openings");
+                    ui.horizontal(|ui| {
+                        if ui.button("NATM Tunnel...").clicked() {
+                            self.cad.show_tunnel_designer = true;
                         }
-                    }
-                    if ui.button("Load CAD...").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
-                            .pick_file()
-                        {
-                            self.load_cad(&path);
+                        if ui.button("Lining...").clicked() {
+                            self.cad.show_lining_designer = true;
                         }
-                    }
-                });
-                ui.separator();
-                ui.strong("Model Explorer");
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let count = |d: &Drawing| {
-                        [d.regions.len(), d.lines.len(), d.bolts.len(), d.refinement_zones.len()]
-                    };
-                    let before = count(&self.drawing);
-                    let mut del_r = None;
-                    for (i, r) in self.drawing.regions.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut r.visible, "");
-                            ui.label(format!(
-                                "{} (R{}, {})",
-                                r.name,
-                                r.id,
-                                if r.hole { "void" } else { "solid" }
-                            ));
-                            if ui.small_button("x").clicked() {
-                                del_r = Some(i);
+                        if ui.button("Joints...").on_hover_text("Joint network").clicked() {
+                            self.cad.network.open = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("+ Quick Slope").clicked() {
+                            let id = self.drawing.next_region_id();
+                            self.drawing.add_polygon(
+                                format!("slope_{id}"),
+                                id,
+                                vec![
+                                    [0.0, 0.0],
+                                    [40.0, 0.0],
+                                    [40.0, 14.0],
+                                    [26.0, 14.0],
+                                    [10.0, 5.0],
+                                    [0.0, 5.0],
+                                ],
+                                false,
+                            );
+                            self.need_fit = true;
+                        }
+                        if ui.button("Save CAD...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
+                                .save_file()
+                            {
+                                self.save_cad(&path);
                             }
-                        });
-                    }
-                    if let Some(i) = del_r {
-                        self.drawing.regions.remove(i);
-                    }
-                    let mut del_l = None;
-                    for (i, l) in self.drawing.lines.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut l.visible, "");
-                            ui.label(format!("{} ({:?})", l.name, l.kind));
-                            if ui.small_button("x").clicked() {
-                                del_l = Some(i);
+                        }
+                        if ui.button("Load CAD...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("TensoLyth CAD", &["tlcad.json", "json"])
+                                .pick_file()
+                            {
+                                self.load_cad(&path);
                             }
-                        });
-                    }
-                    if let Some(i) = del_l {
-                        self.drawing.lines.remove(i);
-                    }
-                    let mut del_n = None;
-                    for (i, n) in self.drawing.networks.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut n.visible, "");
-                            ui.label(format!("{} (joint network)", n.name));
-                            if ui.small_button("Edit").clicked() {
-                                self.cad.network.open = true;
-                                self.cad.network.network = n.clone();
-                            }
-                            if ui.small_button("x").clicked() {
-                                del_n = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = del_n {
-                        self.drawing.networks.remove(i);
-                    }
-                    let mut del_b = None;
-                    for (i, b) in self.drawing.bolts.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut b.visible, "");
-                            ui.label(match &b.group {
-                                Some(group) => format!("Bolt {} ({group})", b.name),
-                                None => format!("Bolt {}", b.name),
+                        }
+                    });
+                    ui.separator();
+                    ui.strong("Model Explorer");
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let count = |d: &Drawing| {
+                            [
+                                d.regions.len(),
+                                d.lines.len(),
+                                d.bolts.len(),
+                                d.refinement_zones.len(),
+                            ]
+                        };
+                        let before = count(&self.drawing);
+                        let mut del_r = None;
+                        for (i, r) in self.drawing.regions.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut r.visible, "");
+                                ui.label(format!(
+                                    "{} (R{}, {})",
+                                    r.name,
+                                    r.id,
+                                    if r.hole { "void" } else { "solid" }
+                                ));
+                                if ui.small_button("x").clicked() {
+                                    del_r = Some(i);
+                                }
                             });
-                            if ui.small_button("x").clicked() {
-                                del_b = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = del_b {
-                        self.drawing.bolts.remove(i);
-                    }
-                    let mut del_z = None;
-                    for (i, z) in self.drawing.refinement_zones.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!(
-                                "Refine {} (R={:.1}, h={:.2})",
-                                z.name, z.radius, z.h_local
-                            ));
-                            if ui.small_button("x").clicked() {
-                                del_z = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = del_z {
-                        self.drawing.refinement_zones.remove(i);
-                    }
-                    // The selection goes by index.
-                    if count(&self.drawing) != before {
-                        self.cad.selected = None;
-                    }
+                        }
+                        if let Some(i) = del_r {
+                            self.drawing.regions.remove(i);
+                        }
+                        let mut del_l = None;
+                        for (i, l) in self.drawing.lines.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut l.visible, "");
+                                ui.label(format!("{} ({:?})", l.name, l.kind));
+                                if ui.small_button("x").clicked() {
+                                    del_l = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_l {
+                            self.drawing.lines.remove(i);
+                        }
+                        let mut del_n = None;
+                        for (i, n) in self.drawing.networks.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut n.visible, "");
+                                ui.label(format!("{} (joint network)", n.name));
+                                if ui.small_button("Edit").clicked() {
+                                    self.cad.network.open = true;
+                                    self.cad.network.network = n.clone();
+                                }
+                                if ui.small_button("x").clicked() {
+                                    del_n = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_n {
+                            self.drawing.networks.remove(i);
+                        }
+                        let mut del_b = None;
+                        for (i, b) in self.drawing.bolts.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut b.visible, "");
+                                ui.label(match &b.group {
+                                    Some(group) => format!("Bolt {} ({group})", b.name),
+                                    None => format!("Bolt {}", b.name),
+                                });
+                                if ui.small_button("x").clicked() {
+                                    del_b = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_b {
+                            self.drawing.bolts.remove(i);
+                        }
+                        let mut del_z = None;
+                        for (i, z) in self.drawing.refinement_zones.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "Refine {} (R={:.1}, h={:.2})",
+                                    z.name, z.radius, z.h_local
+                                ));
+                                if ui.small_button("x").clicked() {
+                                    del_z = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_z {
+                            self.drawing.refinement_zones.remove(i);
+                        }
+                        // The selection goes by index.
+                        if count(&self.drawing) != before {
+                            self.cad.selected = None;
+                        }
+                    });
                 });
             } else {
                 if let Some(ref m) = self.model {
@@ -2669,7 +2686,8 @@ impl TensoLythApp {
             (None, Some(r)) => r.stages.iter().enumerate().take(shown_stage + 1).collect(),
             _ => Vec::new(),
         };
-        self.capacity.show(ctx, self.model.as_mut(), &up_to_shown, self.solving);
+        let capacity_invalidated =
+            self.capacity.show(ctx, self.model.as_mut(), &up_to_shown, self.solving);
         // The value on the canvas at the queried node in every stage.
         let queried = self.results_win.queried_node.filter(|_| self.results_win.show_interpret);
         let (source, factor) = self.results_win.stress_sign.source(self.selected_field);
@@ -2695,6 +2713,9 @@ impl TensoLythApp {
             cached_spr,
             Some((&label, &history)),
         );
+        if capacity_invalidated {
+            self.invalidate_results();
+        }
         show_mesh_quality_window(
             ctx,
             &mut self.results_win,
@@ -2764,17 +2785,27 @@ impl TensoLythApp {
                     }
                 });
         }
+        self.splash.show(ctx);
     }
 }
 
 fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TensoLyth — 2D Geotechnical FEA")
-            .with_inner_size([1340.0, 840.0]),
-        ..Default::default()
-    };
-    eframe::run_native("TensoLyth", options, Box::new(|_cc| Ok(Box::new(TensoLythApp::default()))))
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("TensoLyth — 2D Geotechnical FEA")
+        .with_inner_size([1340.0, 840.0]);
+    if let Some(icon) = branding::app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native(
+        "TensoLyth",
+        options,
+        Box::new(|_cc| {
+            let mut app = TensoLythApp::default();
+            app.splash = branding::SplashScreen::active();
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 #[cfg(test)]

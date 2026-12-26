@@ -90,6 +90,11 @@ fn cells(mesh: &Mesh, stage: &StageResult) -> (Cells, Vec<String>) {
         }
     }
     let contacts = extract_contact_results(mesh, stage);
+    let mut contact_map: std::collections::HashMap<(&str, usize), Vec<&ContactPointRow>> =
+        std::collections::HashMap::new();
+    for c in &contacts {
+        contact_map.entry((c.tag.as_str(), c.elem)).or_default().push(c);
+    }
     for (_, b) in mesh.structural_blocks() {
         let Some(tag) = b.tag.as_ref() else { continue };
         let known = stage.beams.contains_key(tag)
@@ -120,15 +125,15 @@ fn cells(mesh: &Mesh, stage: &StageResult) -> (Cells, Vec<String>) {
                     }
                 }
                 ElemType::Iface4 | ElemType::Iface6 => {
-                    let own = contacts.iter().filter(|c| c.tag == *tag && c.elem == e);
-                    let own: Vec<&ContactPointRow> = own.collect();
-                    let mean = |f: fn(&ContactPointRow) -> f64| {
-                        own.iter().map(|c| f(c)).sum::<f64>() / own.len() as f64
-                    };
-                    values[5] = mean(|c| c.pressure);
-                    values[6] = mean(|c| c.shear);
-                    values[7] = mean(|c| c.gap);
-                    values[8] = mean(|c| c.slip);
+                    if let Some(own) = contact_map.get(&(tag.as_str(), e)) {
+                        let mean = |f: fn(&ContactPointRow) -> f64| {
+                            own.iter().map(|c| f(c)).sum::<f64>() / own.len() as f64
+                        };
+                        values[5] = mean(|c| c.pressure);
+                        values[6] = mean(|c| c.shear);
+                        values[7] = mean(|c| c.gap);
+                        values[8] = mean(|c| c.slip);
+                    }
                 }
                 _ => {
                     let axial = stage.bars.get(tag).and_then(|f| f.get(e));

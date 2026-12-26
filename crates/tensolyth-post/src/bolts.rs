@@ -35,7 +35,7 @@ impl BoltSegment {
     /// Whether the grout slips along part of the segment.
     pub fn slips(&self) -> bool {
         let (Some(q), Some(limit)) = (self.bond, self.bond_limit) else { return false };
-        q.iter().zip(limit).any(|(q, limit)| q.abs() >= AT_LIMIT * limit)
+        q.iter().zip(limit).any(|(q, limit)| limit > 0.0 && q.abs() >= AT_LIMIT * limit)
     }
 }
 

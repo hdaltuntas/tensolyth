@@ -391,6 +391,7 @@ impl DxfImport {
             LayerKind::Water => {
                 if self.water.is_empty() && !closed {
                     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                    points.dedup_by(|b, a| (b[0] - a[0]).abs() <= 1e-9);
                     self.water = points;
                 } else {
                     self.notes.push("only one open line on layer WATER is used".into());

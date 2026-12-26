@@ -159,16 +159,66 @@ impl Model {
                     l.name
                 )));
             }
+            for (mname, mat) in &self.materials {
+                if matches!(
+                    mat.params,
+                    crate::materials::ConstitutiveParams::TransverselyIsotropic { angle, .. }
+                        if angle.abs() > 1e-9
+                ) {
+                    return Err(TensoLythError::Model(format!(
+                        "material '{mname}': dipping transversely isotropic layers (angle != 0) are not axisymmetric"
+                    )));
+                }
+                if mat
+                    .joint_sets
+                    .iter()
+                    .any(|j| j.angle.abs() > 1e-9 && (j.angle.abs() - 90.0).abs() > 1e-9)
+                {
+                    return Err(TensoLythError::Model(format!(
+                        "material '{mname}': dipping ubiquitous joint sets are not axisymmetric"
+                    )));
+                }
+            }
+            if let Some(f) = (self.initial.mode == InitialStressMode::Field)
+                .then(|| self.initial.field_stress())
+                .flatten()
+            {
+                if (f[0] - f[2]).abs() > 1e-9 * f[0].abs().max(f[2].abs()).max(1.0)
+                    || f[3].abs() > 1e-9
+                {
+                    return Err(TensoLythError::Model(
+                        "axisymmetric Field initial stress requires sxx == szz and txy == 0".into(),
+                    ));
+                }
+            }
+            if let Some((ni, c)) = self.mesh.coords.iter().enumerate().find(|(_, c)| c[0] < -1e-9) {
+                return Err(TensoLythError::Model(format!(
+                    "axisymmetric mesh node {ni} has negative radius x = {:.4}",
+                    c[0]
+                )));
+            }
         }
 
-        // Check every structural/interface block in the mesh has a corresponding property definition.
+        // Check every structural/interface block in the mesh has a unique tag and matching spec.
+        let mut seen_tags: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for (bi, b) in self.mesh.structural_blocks() {
+            if b.etype.is_continuum() {
+                return Err(TensoLythError::Model(format!(
+                    "continuum block {bi} ({:?}) is missing a region id",
+                    b.etype
+                )));
+            }
             let Some(ref tag) = b.tag else {
                 return Err(TensoLythError::Model(format!(
                     "structural block {bi} ({:?}) is missing a structure tag",
                     b.etype
                 )));
             };
+            if !seen_tags.insert(tag.as_str()) {
+                return Err(TensoLythError::Model(format!(
+                    "duplicate structural block tag '{tag}' (block {bi})"
+                )));
+            }
             match b.etype {
                 ElemType::Beam2 => {
                     if !self.liners.contains_key(tag) {

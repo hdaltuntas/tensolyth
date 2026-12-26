@@ -356,6 +356,11 @@ impl InitialStress {
                 return Err(TensoLythError::Model("initial K0 must be finite and >= 0".into()));
             }
         }
+        if let Some(y) = self.surface_y {
+            if !y.is_finite() {
+                return Err(TensoLythError::Model("initial surface_y must be finite".into()));
+            }
+        }
         self.water.validate()
     }
 }

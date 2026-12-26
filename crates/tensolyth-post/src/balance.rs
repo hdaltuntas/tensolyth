@@ -59,59 +59,74 @@ pub fn gravity_equilibrium_budget(
             ry += r[1];
         }
     }
-
-    let kv = model.stages.get(stage_index).map(|s| s.seismic_kv).unwrap_or(0.0);
-    let geoms = build_geoms_for_post(&model.mesh, model.analysis, model.settings.gauss_order);
-
-    let mut total_w = 0.0;
-    for (bi, b) in model.mesh.continuum_blocks() {
-        let Some(reg) = b.region else { continue };
-        if !stage.active_regions.contains(&reg) {
-            continue;
-        }
-        let mname = model
-            .stages
-            .get(stage_index)
-            .and_then(|s| s.material_override.get(&reg))
-            .unwrap_or(&model.region_material[&reg]);
-        let mat = &model.materials[mname];
-        if let Some(ref geom) = geoms[bi] {
-            let pore_b = stage.pore.get(bi);
-            for idx in 0..(geom.ne * geom.ngp) {
-                let p = pore_b.and_then(|pb| pb.get(idx)).copied().unwrap_or(0.0);
-                let gamma =
-                    if p > 0.0 && mat.gamma_sat > 0.0 { mat.gamma_sat } else { mat.gamma_unsat };
-                total_w += geom.wdet[idx] * gamma * (1.0 - kv);
-            }
+    for f in stage.springs.values() {
+        if f[0].is_finite() && f[1].is_finite() {
+            rx += f[0];
+            ry += f[1];
         }
     }
 
-    // Active BEAM2 liner self-weight contribution.
-    for (_, b) in model.mesh.structural_blocks() {
-        if b.etype != ElemType::Beam2 {
-            continue;
+    let use_gravity = match model.initial.mode {
+        tensolyth_model::InitialStressMode::None => false,
+        tensolyth_model::InitialStressMode::Field => model.initial.gravity,
+        _ => true,
+    };
+    let kv = model.stages.get(stage_index).map(|s| s.seismic_kv).unwrap_or(0.0);
+    let mut total_w = 0.0;
+    if use_gravity {
+        let geoms = build_geoms_for_post(&model.mesh, model.analysis, model.settings.gauss_order);
+        for (bi, b) in model.mesh.continuum_blocks() {
+            let Some(reg) = b.region else { continue };
+            if !stage.active_regions.contains(&reg) {
+                continue;
+            }
+            let mname = model
+                .stages
+                .get(stage_index)
+                .and_then(|s| s.material_override.get(&reg))
+                .unwrap_or(&model.region_material[&reg]);
+            let mat = &model.materials[mname];
+            if let Some(ref geom) = geoms[bi] {
+                let pore_b = stage.pore.get(bi);
+                for idx in 0..(geom.ne * geom.ngp) {
+                    let p = pore_b.and_then(|pb| pb.get(idx)).copied().unwrap_or(0.0);
+                    let gamma = if p > 0.0 && mat.gamma_sat > 0.0 {
+                        mat.gamma_sat
+                    } else {
+                        mat.gamma_unsat
+                    };
+                    total_w += geom.wdet[idx] * gamma * (1.0 - kv);
+                }
+            }
         }
-        let Some(ref tag) = b.tag else { continue };
-        if !stage.active_structures.contains(tag) {
-            continue;
-        }
-        let Some(spec) = model.liners.get(tag) else {
-            continue;
-        };
-        if spec.unit_weight == 0.0 || spec.a == 0.0 {
-            continue;
-        }
-        for e in 0..b.ne() {
-            let el = b.elem(e);
-            let p0 = model.mesh.coords[el[0]];
-            let p1 = model.mesh.coords[el[1]];
-            let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
-            let r_fac = if model.analysis == Analysis::Axisymmetric {
-                (0.5 * (p0[0] + p1[0])).max(0.0)
-            } else {
-                1.0
+
+        // Active BEAM2 liner self-weight contribution.
+        for (_, b) in model.mesh.structural_blocks() {
+            if b.etype != ElemType::Beam2 {
+                continue;
+            }
+            let Some(ref tag) = b.tag else { continue };
+            if !stage.active_structures.contains(tag) {
+                continue;
+            }
+            let Some(spec) = model.liners.get(tag) else {
+                continue;
             };
-            total_w += spec.unit_weight * spec.a * l * r_fac * (1.0 - kv);
+            if spec.unit_weight == 0.0 || spec.a == 0.0 {
+                continue;
+            }
+            for e in 0..b.ne() {
+                let el = b.elem(e);
+                let p0 = model.mesh.coords[el[0]];
+                let p1 = model.mesh.coords[el[1]];
+                let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+                let r_fac = if model.analysis == Analysis::Axisymmetric {
+                    (0.5 * (p0[0] + p1[0])).max(0.0)
+                } else {
+                    1.0
+                };
+                total_w += spec.unit_weight * spec.a * l * r_fac * (1.0 - kv);
+            }
         }
     }
 

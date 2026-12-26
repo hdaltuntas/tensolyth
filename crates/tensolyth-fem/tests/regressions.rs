@@ -407,3 +407,72 @@ fn small_loads_are_solved_as_closely_as_large_ones() {
     let (large, small) = (strength(1.0), strength(1e-4));
     assert!((small / large - 1.0).abs() < 1e-6, "{small} {large}");
 }
+
+#[test]
+fn audit_fixes_drained_override_barton_liner_suction_and_validation() {
+    use tensolyth_model::{LinerSection, Suction};
+
+    // 1. Switching from UndrainedA to Drained via material_override clears excess_pore.
+    let mesh = rectangle(4.0, 4.0, 2, 2, ElemType::Q4).unwrap();
+    let undrained =
+        MaterialSpec::elastic("clay_u", 1e4, 0.3, 18.0).with_drainage(Drainage::UndrainedA, None);
+    let drained = MaterialSpec::elastic("clay_d", 1e4, 0.3, 18.0);
+    let mut s1 = Stage::new("load_undrained");
+    s1.loads.push(StageLoad::Edge(EdgeLoad {
+        edge_set: "top".into(),
+        qn: 100.0,
+        ..EdgeLoad::default()
+    }));
+    let mut s2 = s1.clone();
+    s2.name = "switch_drained".into();
+    s2.material_override.insert(1, "clay_d".into());
+    let mut m = model(mesh, undrained, vec![s1, s2]);
+    m.materials.insert("clay_d".into(), drained);
+    let res = run_model(&m).unwrap();
+    assert!(res.stages[0].excess_pore[0].iter().any(|&pe| pe.abs() > 1.0));
+    assert!(
+        res.stages[1].excess_pore[0].iter().all(|&pe| pe == 0.0),
+        "stale excess pore remained after drained material_override"
+    );
+
+    // 2. LinerSpec::at_shotcrete_capacity never produces NaN/negative area at tiny percent.
+    let mut sc = liner("sc", 0.25);
+    sc.set_curing(true);
+    let tiny = sc.at_shotcrete_capacity(1e-15).unwrap();
+    assert!(tiny.a > 0.0 && tiny.i > 0.0 && tiny.unit_weight.is_finite());
+
+    // 3. BartonBandis dilation tangent stays <= reduced friction tangent under SRF.
+    let mut joint = InterfaceSpec::barton_bandis("j", 1e6, 1e5, 10.0, 50e3, 30.0);
+    joint.reduction = 4.0;
+    let (tau, _) = joint.barton_strength(100.0);
+    let (tan_psi, _) = joint.barton_dilation(100.0);
+    assert!(
+        tan_psi > 0.0 && tan_psi <= tau / 100.0 + 1e-12,
+        "tan_psi={tan_psi} > tau/n={}",
+        tau / 100.0
+    );
+
+    // 4. Unsaturated K0Field keeps total horizontal stress non-tensile at shallow depths.
+    let mesh_k0 = rectangle(4.0, 10.0, 2, 5, ElemType::Q4).unwrap();
+    let mut sand = MaterialSpec::mohr_coulomb("sand", 3e4, 0.3, 0.0, 30.0, 0.0, 18.0);
+    sand.suction = Suction::Saturation { limit: 100.0 };
+    let mut m_k0 = model(mesh_k0, sand, vec![Stage::new("init")]);
+    m_k0.initial.mode = InitialStressMode::K0Field;
+    m_k0.initial.water = WaterCondition::piezo(vec![[0.0, 0.0], [4.0, 0.0]]).unwrap();
+    m_k0.stages[0].water = m_k0.initial.water.clone();
+    let res_k0 = run_model(&m_k0).unwrap();
+    let tot_k0 = tensolyth_post::spr_total_stress(&m_k0.mesh, &res_k0.stages[0]);
+    for s in &tot_k0 {
+        assert!(s[0] <= 1e-1, "spurious horizontal total tension sxx_tot={}", s[0]);
+    }
+
+    // 5. Validation guards: empty LinerSection, non-finite surface_y, axisymmetric x < 0.
+    assert!(LinerSection { concrete: None, steel: None }.validate().is_err());
+    let mut bad_sy = m.clone();
+    bad_sy.initial.surface_y = Some(f64::NAN);
+    assert!(bad_sy.validate().is_err());
+    let mut bad_axi = m.clone();
+    bad_axi.analysis = Analysis::Axisymmetric;
+    bad_axi.mesh.coords[0][0] = -0.5;
+    assert!(bad_axi.validate().is_err());
+}

@@ -1,5 +1,7 @@
 # TensoLyth
 
+![TensoLyth](assets/splash.png)
+
 **TensoLyth** is a pure-Rust, MIT-licensed 2D plane-strain and axisymmetric geotechnical finite element analysis (FEA) suite featuring parallel sparse direct solvers (`faer` + `rayon`), staged construction, excavation & support interaction, saturated-unsaturated groundwater seepage, elasto-plasticity, Strength Reduction Factor (SRF) stability, parametric CAD/DXF modeling, and a native desktop workbench (`eframe` / `egui`).
 
 ## Workspace Architecture

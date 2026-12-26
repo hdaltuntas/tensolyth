@@ -253,7 +253,23 @@ impl Mesh {
                         }
                     }
                 }
-                _ => {}
+                ElemType::Beam2
+                | ElemType::Bar2
+                | ElemType::Bond4
+                | ElemType::Tendon3
+                | ElemType::Iface4
+                | ElemType::Iface6 => {
+                    for e in 0..b.ne() {
+                        let el = b.elem(e);
+                        let (p0, p1) = (self.coords[el[0]], self.coords[el[1]]);
+                        if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) <= 1e-12 {
+                            return Err(TensoLythError::Mesh(format!(
+                                "block {bi} ({:?}) element {e} has zero length",
+                                b.etype
+                            )));
+                        }
+                    }
+                }
             }
             if b.etype.is_continuum() {
                 let ranges = self.jacobian_ranges(b);

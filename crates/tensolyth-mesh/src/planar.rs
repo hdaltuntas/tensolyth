@@ -300,7 +300,7 @@ fn extract_faces(nodes: &[[f64; 2]], edges: &[(usize, usize)], tol: f64) -> Vec<
         let area = polygon_signed_area(&pts);
         if area > tol * tol {
             outer.push((ids, pts, area));
-        } else {
+        } else if area < -tol * tol {
             inner.push((ids, pts, area));
         }
     }
