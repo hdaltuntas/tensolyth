@@ -26,6 +26,8 @@ pub fn export_nodes_csv(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result
         "von_mises",
         "eps_p",
         "pore",
+        "rx",
+        "ry",
     ])
     .map_err(|e| TensoLythError::Io(format!("CSV header: {e}")))?;
 
@@ -51,6 +53,8 @@ pub fn export_nodes_csv(path: &Path, mesh: &Mesh, stage: &StageResult) -> Result
             format!("{:.4}", vm[i]),
             format!("{:.6e}", ep[i]),
             format!("{:.4}", pore[i]),
+            format!("{:.6e}", stage.reactions[i][0]),
+            format!("{:.6e}", stage.reactions[i][1]),
         ])
         .map_err(|e| TensoLythError::Io(format!("CSV row: {e}")))?;
     }

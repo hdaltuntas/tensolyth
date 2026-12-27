@@ -750,14 +750,17 @@ impl MaterialSpec {
                     *st /= f;
                 }
             }
-            ConstitutiveParams::DruckerPrager { c, phi, psi, .. } => {
+            // What hardening adds is strength too.
+            ConstitutiveParams::DruckerPrager { c, phi, psi, h, .. } => {
                 *c /= f;
+                *h /= f;
                 let phi_f = (phi.to_radians().tan() / f).atan().to_degrees();
                 *phi = phi_f;
                 *psi = psi.min(phi_f);
             }
-            ConstitutiveParams::VonMises { sy, .. } => {
+            ConstitutiveParams::VonMises { sy, h, .. } => {
                 *sy /= f;
+                *h /= f;
             }
             ConstitutiveParams::HoekBrown { sigci, mi, psi, .. } => {
                 // Scale BOTH sigci and mi (=> mb) by 1/F so (s1' - s3') = sigci*(mb*s3'/sigci + s)^a
@@ -1403,14 +1406,15 @@ impl LinerSpec {
 
     /// Sides of the region of axial forces and moments that the section can take. `cured` is the
     /// share of the final stiffness that shotcrete has reached; its strengths follow from the usual
-    /// relations E ~ sqrt(fc) and ft ~ sqrt(fc). Empty if the liner stays elastic.
+    /// relations E ~ sqrt(fc) and ft ~ sqrt(fc). A given moment falls with the compressive strength,
+    /// the faster of the two. Empty if the liner stays elastic.
     pub fn yield_sides(&self, cured: f64) -> YieldSides {
         let corners: Vec<[f64; 2]> = match self.yields_at {
             None => return Vec::new(),
             Some(LinerStrength::Given { compression, tension, moment }) => {
                 let k = cured * cured;
                 vec![
-                    [tension * k, 0.0],
+                    [tension * cured, 0.0],
                     [0.0, moment * k],
                     [-compression * k, 0.0],
                     [0.0, -moment * k],
@@ -1789,7 +1793,7 @@ impl BondSlipSpec {
             || !(0.0..90.0).contains(&self.friction)
             || !self.perimeter.is_finite()
             || self.perimeter < 0.0
-            || self.strength + self.friction * self.perimeter <= 0.0
+            || self.strength_under(1.0) <= 0.0
         {
             return Err(TensoLythError::Model(format!(
                 "bond-slip '{}': invalid name, stiffness, or strength",

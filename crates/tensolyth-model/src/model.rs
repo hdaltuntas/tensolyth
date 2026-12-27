@@ -555,7 +555,7 @@ mod tests {
         let mut json = serde_json::to_value(square()).unwrap();
         let new = ["fixities", "released", "springs", "pore_rules", "core_support", "dynamics"];
         let stage = json["stages"][0].as_object_mut().unwrap();
-        new.iter().for_each(|k| drop(stage.remove(*k)));
+        new.iter().chain(&["dry_excavations"]).for_each(|k| drop(stage.remove(*k)));
         let initial = json["initial"].as_object_mut().unwrap();
         ["principal", "k0_z", "locked", "pore_rules"].iter().for_each(|k| drop(initial.remove(*k)));
         let back: Model = serde_json::from_value(json).unwrap();

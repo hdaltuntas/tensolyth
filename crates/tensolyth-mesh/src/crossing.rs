@@ -203,6 +203,9 @@ pub fn add_crossing_bolt(
 
     let start = 1.0 - bonded / length;
     let part: Vec<_> = path.iter().filter(|(t, ..)| t[1] > start + 1e-9).copied().collect();
+    if part.is_empty() {
+        return fail("its bonded part is too short for the mesh");
+    }
     let whole = start < 1e-9;
     let mean = (1.0 - start) / part.len() as f64;
     let mut hosts: Vec<usize> = Vec::with_capacity(part.len() + 2);

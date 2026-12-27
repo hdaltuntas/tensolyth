@@ -4,17 +4,17 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 
 ---
 
-## 0. Mevcut Durum (26 Aralık 2026)
+## 0. Mevcut Durum (27 Aralık 2026)
 
 - **Tamamlanan:** P0, P1, P2 ve P3'ün tamamı (P3.1–P3.5). Bu listede açık iş kalmadı.
-- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 321 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştırıyor; hepsinde geçiyor. Rust sürümü `rust-toolchain.toml` ile sabit; yükseltince clippy'yi yeniden çalıştırın, yeni sürümler yeni uyarılar getirir.
+- **Doğrulama:** `cargo check` ve `cargo clippy` uyarısız, 341 testin tamamı geçiyor. `tensolyth-cli benchmark` 12 modeli referans değerlerle karşılaştırıyor; hepsi tolerans içinde. CI (`.github/workflows/ci.yml`) biçim, clippy, test ve benchmark adımlarını Windows, Ubuntu ve macOS üzerinde çalıştırıyor; hepsinde geçiyor. Rust sürümü `rust-toolchain.toml` ile sabit; yükseltince clippy'yi yeniden çalıştırın, yeni sürümler yeni uyarılar getirir.
 - **Eski proje:** Python sürümü (`slipsurface.fe2d`) kaldırıldı, yerini bu Rust çalışma alanı aldı.
 
 ### Bilinen sınırlar
 - `Delete` çizgilerden tek köşe silebilir, bölgelerden silemez: kenar adları sıra numarasına bağlı olduğundan mesnet ve yükler başka kenara kayardı. Bölge seçiliyken `Delete` bölgeyi siler.
 - DXF nesne adlarını taşımaz (bulon grupları ve arayüz halkaları hariç) ve blokları (`INSERT`) okumaz. Koordinatlar metre sayılır; dosyanın birimi farklıysa günlükte uyarı çıkar.
 - Enjeksiyonlu bulon veya ankraj kökü bir eklemi ya da arayüzlü duvarı kesiyorsa ağ üretimi nedenini söyleyip duruyor.
-- Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor.
+- Dolu çukurdaki suyun açıkta kalan duvar yüzüne basıncı yalnızca piyezometrik çizgide uygulanıyor, sızma analizinde uygulanmıyor. Su tablasının altındaki kazılar varsayılan olarak su dolu sayılır; pompayla kurutulan kazıda aşamanın `dry_excavations` seçeneğini açın ve su tablasını çukur tabanının altına indirin, yoksa taban kabarır.
 - SRF arama bölgesi dikdörtgendir ve elemanları merkezlerine göre ayırır. Ayarları projeye SRF sonucuyla birlikte kaydedilir; sonuç yoksa kaydedilmez.
 - Dayanım faktörü, toplam gerilme ve birim deformasyon konturları eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir (arayüz bunu söyler).
 - Bulon aderansı ve arayüzün plastik kayması eski projelerin sonuçlarında yoktur; yeniden çözmek gerekir.
@@ -25,10 +25,12 @@ Bu belge, **Rocscience RS2** (Modeler + Compute + Interpret) eşdeğeri saf Rust
 - Akış okları ve debi yalnızca sızma koşullarıyla çözülen aşamalarda vardır.
 - Süreli aşamalarda yükler süre boyunca eşit artar; ani yük için önüne süresiz bir aşama koyun. Arayüzlerin kendi aşırı boşluk suyu basıncı yoktur, normal gerilmelerinin içindedir.
 - Zamana bağlı sızmada su yükleri deformasyondan etkilenmez; deformasyon da aşama sonundaki su yüklerini görür. Drenajlı malzemelerle kullanın: drenajsız malzemede aşırı basınç gecikmeyi zaten içerdiğinden gecikme iki kez sayılır; orada kararlı sızma seçin.
+- Sürüklenip eğimli hale gelen yan kenar `left`/`right` kümesinden çıkar ve mesnetsiz kalır; mesnedi tuvalden yeniden atayın. `bottom` ve `top` eğimli de olabilir.
+- Kademeli ağ sıklaştırma 12 geçişten sonra durur; çok dik geçişlerde ağ istenenden biraz kaba kalabilir.
 - `T3` ağları drenajsız aşamalarda `mixed_undrained` açılmadan olması gerekenin çok altında oturma verir. Ayar kapalı gelir.
 - Dayanım kaybında (`residual`) iç uzunluk ölçeği yoktur: göçme bandı bir eleman genişliğindedir, sonuç ağ boyutuna bağlıdır. Ağı değiştirip karşılaştırın.
 - Soft Soil sünmesi yalnızca süreli aşamalarda ilerler. `mu*` açıkken ilk yükleme de zaman ister; süresiz aşamada oturma eksik kalır.
-- `Hardening Soil` ve `Soft Soil` drenajlı veya drenajsız A ile çalışır. Yerçekimi yüklemesinde `OCR` etkisizdir; aşırı konsolide zeminde K0 alanı kullanın. Bu modellerde SRF belirgin biçimde yavaştır.
+- `Hardening Soil` ve `Soft Soil` drenajlı veya drenajsız A ile çalışır. Bu iki modelde ve `MCC`'de yerçekimi yüklemesinde `OCR` etkisizdir; aşırı konsolide zeminde K0 alanı kullanın. `Hardening Soil` ve `Soft Soil` ile SRF belirgin biçimde yavaştır.
 - Yayılı eklem takımları (`joint_sets`) gerilmeye bağlı rijitlikli modellerle (`MCC`, `Hardening Soil`, `Soft Soil`) kullanılamaz.
 - Eklem ağlarının çevresinde ağ kendiliğinden sıklaşmaz. Aralığı eleman boyutundan küçük ağlar çözümü çok yavaşlatır.
 - DXF'e yazılan eklem ağı çizgi listesi olarak döner; aralık, açı gibi üretim ayarları taşınmaz.
@@ -57,13 +59,20 @@ Bu özellikleri kullanan eski projeler yeniden ağlanıp çözülmeli:
 - Dilatasyonlu ya da açılıp kapanan arayüzler ve eklemler; sökülüp aynı adla geri gelen destekler.
 - Yumuşayan (`h < 0`) Von Mises ve Drucker-Prager; `f_first` değeri 1 olmayan veya boşluk suyu kuralı kullanan `phi_b` emmeli SRF çözümleri.
 - İki taraflı arayüzlü ve ucu model tabanına oturan duvarlar: ağ yeniden üretilince duvar ucu da mesnetlenir.
+- NATM tünel kaplamaları: bazı parça sayılarında taç veya taban kenarı kaplamasız kalıyordu. Tüneli yeniden çizin.
+- Arayüzlü duvara dayanan veya onu kesen kaplama, kazık ve geogridler: önce duvar çizildiyse destek duvara değil zemine bağlanıyordu.
+- Köşesi sürüklenmiş çok parçalı kenarlardan seçilen mesnet ve yükler: parça kenar boyunca kayıyordu. Kaymış seçimler kendiliğinden düzelmez, yeniden seçin.
+- Bulon başı veya uç ankrajı zeminin dışında olan çizimler: en yakın düğüme bağlanıyordu, artık ağ üretimi durur.
+- Pekleşen (`h > 0`) Drucker-Prager'da koni tepesindeki noktalar ile pekleşen veya yumuşayan Von Mises ve Drucker-Prager'da SRF: `h` de `F` ile bölünür.
+- Kürlenen kaplamada elle girilen çekme dayanımı (`Given`): kürlenmenin karesiyle değil kendisiyle orantılıdır.
+- `kh` veya `kv` olan aşamadan sonra çekirdek desteği (`core_support`) kullanan aşamalar.
 - Çizim değiştirilip yeniden ağlanmadan kaydedilmiş eski `.tlproj` dosyaları: ağın eski olduğu dosyada yazmıyordu, açınca ağ günceldi sanılıyordu. Yeni dosyalar bunu saklıyor.
 
 ---
 
 ## 1. Mimari Yapı (`L0`–`L6` Katmanlı DAG)
 
-Çalışma alanı birbirine çevrimsiz yönlü çizge (DAG) olarak bağlı **10 Rust crate**'inden oluşur. **Alt katmanlar hiçbir zaman üst katmanlara (`gui`, `cli`, `io`, `cad`) bağımlı olamaz.**
+Çalışma alanı birbirine çevrimsiz yönlü çizge (DAG) olarak bağlı **10 Rust crate**'inden oluşur. **Alt katmanlar hiçbir zaman üst katmanlara (`gui`, `cli`, `io`, `cad`) bağımlı olamaz.** Kural `[dependencies]` içindir; testler `[dev-dependencies]` ile üst katmanları (örn. `tensolyth-examples`) kullanabilir.
 
 | Katman | Crate | Sorumluluk Alanı |
 |---|---|---|
@@ -90,7 +99,7 @@ Her özellik veya hata düzeltmesinden sonra aşağıdaki kontroller **sıfır u
 # 1. Tüm hedeflerde hızlı tip ve uyarı kontrolü
 cargo check --workspace --all-targets
 
-# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç ~5 dk sürer)
+# 2. Doğrulama ve regresyon test paketi (release modunda derleme hariç makineye göre 5-12 dk sürer)
 cargo test --workspace --release
 # CI aynı testleri Ubuntu'da taşma ve debug_assert denetimleriyle de çalıştırır:
 # cargo test --workspace --profile checked
@@ -129,6 +138,7 @@ cargo run --release --bin tensolyth
    - Bir eklem ağının bütün eklemleri tek arayüz adını paylaşır ve bölge ayırmaz. Çizim yalnızca üretim ayarlarını saklar; aynı `seed` her makinede aynı ağı vermelidir.
    - Malzeme durumunun ilk değeri `q[0]` her modelde eşdeğer plastik birim deformasyondur. Kalıcı dayanımı ani olan kayada kırılan nokta aynı yük adımında iyileşmez (`Broken`); yoksa Newton iki durum arasında gidip gelir.
    - `NaN` taşıyabilen sonuç alanları JSON'dan `nan_json` ile okunmalıdır; `serde_json` `NaN`'ı `null` yazar ve geri okumaz.
+   - Kirişler çizginin ağdaki asıl düğümlerinde kalır, arayüzler zemine kopya düğüm verir (`remesh`, `hold_interface`). Böylece kesişen destekler çizim sırasından bağımsız olarak düğüm paylaşır.
    - Destek kuvvetleri geçmişe bağlıdır. Deplasman sıfırlama ve kesit rijitliği değişimi (kürlenme) mevcut kuvvetleri değiştirmemelidir (`restart_displacements`, `beam_locked`). Sökülen desteğin geçmişi silinir (`drop_removed_structures`); aynı adla geri gelen destek yenidir.
 4. **Eksenel Simetri (`Analysis::Axisymmetric`):** `x = r >= 0` radyal eksen, `y = z` düşey eksendir; tüm sürekli ortam, kiriş, bulon ve denge bütçesi integralleri **radyan başına (`1 rad`)** $r$ ağırlığıyla hesaplanır. Kaplama bir dönel kabuktur: çevresel kuvvet ve moment `ring_stiffness_and_forces` ile eklenir.
    - Süreli aşamada (`Stage::time`) aşırı boşluk suyu basıncı köşe düğümlerinde bilinmeyendir (`coupled.rs`) ve serbestlik dereceleri deplasmanlardan sonra gelir. Gauss noktalarındaki `excess_pore` bu alandan yazılır; iki yol aynı anda çalışmamalıdır.

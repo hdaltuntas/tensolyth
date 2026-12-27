@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use tensolyth_core::TensoLythError;
 use tensolyth_fem::{
-    run_model_with_callbacks, strength_reduction, SolveResult, SrfOptions, StageResult,
+    run_model_with_callbacks, strength_reduction, SolveResult, SrfOptions, SrfResult, StageResult,
 };
 use tensolyth_io::{
     export_beams_csv, export_bolts_csv, export_contour_dxf, export_html_report, export_nodes_csv,
@@ -237,6 +237,41 @@ fn load_any(path: &Path) -> tensolyth_core::Result<tensolyth_model::Model> {
     load_any_bundle(path).map(|(m, _)| m)
 }
 
+/// Write the report and the project of a strength reduction.
+fn write_srf(
+    model: Model,
+    mut bundle: ProjectBundle,
+    srf: SrfResult,
+    html: Option<&Path>,
+    save: Option<&Path>,
+) -> tensolyth_core::Result<()> {
+    if html.is_none() && save.is_none() {
+        return Ok(());
+    }
+    // Only these need the stages at full strength. Below a factor of 1 they have no equilibrium,
+    // and the strength reduction is all there is to write.
+    let result = match run_model_with_callbacks(&model, None, |_| {}) {
+        Ok(result) => Some(result),
+        Err(e) => {
+            eprintln!("  Written without the stages at full strength: {e}");
+            None
+        }
+    };
+    if let Some(p) = html {
+        let none = SolveResult { stages: Vec::new() };
+        export_html_report(p, &model, result.as_ref().unwrap_or(&none), Some(&srf))?;
+        println!("  Exported HTML Report -> {}", p.display());
+    }
+    if let Some(p) = save {
+        bundle.model = Some(model);
+        bundle.result = result;
+        bundle.srf_result = Some(srf);
+        save_project_bundle(p, &bundle)?;
+        println!("  Saved project -> {}", p.display());
+    }
+    Ok(())
+}
+
 fn main() {
     let cli = Cli::parse();
     let res = match cli.command {
@@ -275,7 +310,7 @@ fn main() {
         })(),
         Commands::Srf { input, f_first, growth, tol, f_min, f_max, exclude, save, html, files } => {
             (|| -> tensolyth_core::Result<()> {
-                let (model, mut bundle) = load_any_bundle(&input)?;
+                let (model, bundle) = load_any_bundle(&input)?;
                 if let Some(name) = exclude.iter().find(|n| !model.materials.contains_key(*n)) {
                     return Err(tensolyth_core::TensoLythError::Model(format!(
                         "--exclude: there is no material '{name}'"
@@ -301,23 +336,7 @@ fn main() {
                 if let Some(critical) = &srf.critical {
                     files.write(&model, critical, Some(0))?;
                 }
-                // Only a report or a project needs the stages at full strength.
-                let result = match (&html, &save) {
-                    (None, None) => return Ok(()),
-                    _ => run_model_with_callbacks(&model, None, |_| {})?,
-                };
-                if let Some(p) = html {
-                    export_html_report(&p, &model, &result, Some(&srf))?;
-                    println!("  Exported HTML Report -> {}", p.display());
-                }
-                if let Some(p) = save {
-                    bundle.model = Some(model);
-                    bundle.result = Some(result);
-                    bundle.srf_result = Some(srf);
-                    save_project_bundle(&p, &bundle)?;
-                    println!("  Saved project -> {}", p.display());
-                }
-                Ok(())
+                write_srf(model, bundle, srf, html.as_deref(), save.as_deref())
             })()
         }
         Commands::Check { input } => (|| -> tensolyth_core::Result<()> {
@@ -389,6 +408,28 @@ mod tests {
         assert_eq!(tol, SrfOptions::default().tol);
         assert!(Cli::try_parse_from(["x", "run"]).is_err());
         assert!(Cli::try_parse_from(["x", "example", "a", "--field", "nothing"]).is_err());
+    }
+
+    #[test]
+    fn a_slope_that_does_not_stand_still_gets_its_files() {
+        let mut model = tensolyth_examples::plaxis_bishop_slope().unwrap();
+        for soil in model.materials.values_mut() {
+            *soil = soil.with_strength_factor(2.0);
+        }
+        let opts = SrfOptions { tol: 0.1, ..SrfOptions::default() };
+        let srf = strength_reduction(&model, &opts, None).unwrap();
+        assert!(srf.factor < 1.0);
+        let file = |ending: &str| {
+            std::env::temp_dir().join(format!("cli_srf_{}.{ending}", std::process::id()))
+        };
+        let (html, save) = (file("html"), file("tlproj"));
+        let factor = srf.factor;
+        write_srf(model, ProjectBundle::default(), srf, Some(&html), Some(&save)).unwrap();
+        let text = std::fs::read_to_string(&html).unwrap();
+        let back = tensolyth_io::load_project_bundle(&save).unwrap();
+        [html, save].iter().for_each(|p| std::fs::remove_file(p).unwrap());
+        assert!(text.contains("Strength reduction") && text.contains("Shear band"));
+        assert!(back.result.is_none() && back.srf_result.unwrap().factor == factor);
     }
 
     #[test]

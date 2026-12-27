@@ -36,8 +36,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_mesh::{
-    add_bars_along, add_beams, circle, insert_interface, insert_joined_interface, insert_joints,
-    unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
+    add_bars_along, add_beams, circle, hold_interface, insert_interface, insert_joined_interface,
+    insert_joints, unstructured_mesh_sized, Domain, InterfaceSide, RefinementZone,
 };
 use tensolyth_model::{ConcreteSection, LinerSection, LinerSpec, Mesh, SteelSection};
 
@@ -338,6 +338,7 @@ impl Drawing {
         self.validate_bolts()?;
         let mut dom = self.domain();
         let faces = self.number_faces(&dom, previous)?;
+        self.check_bolt_ends(&faces)?;
         for f in &faces {
             dom.add_seed(f.face.seed, f.region);
         }
@@ -352,45 +353,67 @@ impl Drawing {
         sides::add_side_sets(self, &dom, &mut mesh);
         boundary::add_group_sets(self, &dom, &mut mesh);
 
+        // Supports lie on the nodes the lines were meshed with, so that they hold on to each other
+        // where they meet, whichever was drawn first. Interfaces give the ground beside them nodes
+        // of its own, and the interfaces of later lines have to join that ground.
+        let is_support = |l: &&CadLine| {
+            matches!(l.kind, CadLineKind::Liner | CadLineKind::Pile | CadLineKind::Geogrid)
+                && mesh.edge_sets.contains_key(&l.name)
+        };
+        let supports: Vec<&CadLine> = self.lines.iter().filter(is_support).collect();
+        let ground_set = |name: &str| format!("__ground_{name}");
+        let mut meshed: BTreeMap<&str, (Vec<Vec<usize>>, Vec<usize>)> = BTreeMap::new();
+        for line in &supports {
+            let edges = mesh.edge_sets[&line.name].clone();
+            let nodes = mesh.node_sets.get(&line.name).cloned().unwrap_or_default();
+            mesh.edge_sets.insert(ground_set(&line.name), edges.clone());
+            meshed.insert(&line.name, (edges, nodes));
+        }
+
         let mut rings: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for line in &self.lines {
-            let is_support =
-                matches!(line.kind, CadLineKind::Liner | CadLineKind::Pile | CadLineKind::Geogrid);
-            if is_support && mesh.edge_sets.contains_key(&line.name) {
-                mesh = match line.kind {
-                    CadLineKind::Geogrid => add_bars_along(&mesh, &line.name, &line.name)?,
-                    _ => add_beams(&mesh, &line.name, &line.name)?,
-                };
-                if let Some(ring) = &line.ring {
-                    rings.entry(ring).or_default().push(&line.name);
-                }
-                if line.add_interfaces {
-                    mesh = insert_interface(
-                        &mesh,
-                        &line.name,
-                        &format!("{}_ifL", line.name),
-                        InterfaceSide::Left,
-                    )?;
-                    if line.ring.is_none() {
-                        mesh = insert_interface(
-                            &mesh,
-                            &line.name,
-                            &format!("{}_ifR", line.name),
-                            InterfaceSide::Right,
-                        )?;
-                    }
-                }
+        for line in supports {
+            let (edges, nodes) = &meshed[line.name.as_str()];
+            mesh.edge_sets.insert(line.name.clone(), edges.clone());
+            mesh.node_sets.insert(line.name.clone(), nodes.clone());
+            mesh = match line.kind {
+                CadLineKind::Geogrid => add_bars_along(&mesh, &line.name, &line.name)?,
+                _ => add_beams(&mesh, &line.name, &line.name)?,
+            };
+            if let Some(ring) = &line.ring {
+                rings.entry(ring).or_default().push(&line.name);
+            }
+            if !line.add_interfaces {
+                continue;
+            }
+            let along = ground_set(&line.name);
+            let mut sides = vec![("ifL", InterfaceSide::Left)];
+            if line.ring.is_none() {
+                sides.push(("ifR", InterfaceSide::Right));
+            }
+            for (suffix, side) in sides {
+                let tag = format!("{}_{suffix}", line.name);
+                mesh = insert_interface(&mesh, &along, &tag, side)?;
+                let ground = mesh.edge_sets[&along].clone();
+                hold_interface(&mut mesh, &tag, &ground, edges);
             }
         }
 
         for lines in rings.values() {
-            let tags: Vec<String> = lines.iter().map(|l| format!("{l}_ifR")).collect();
+            let parts: Vec<(String, String)> =
+                lines.iter().map(|l| (ground_set(l), format!("{l}_ifR"))).collect();
             let parts: Vec<(&str, &str)> =
-                lines.iter().zip(&tags).map(|(&line, tag)| (line, tag.as_str())).collect();
+                parts.iter().map(|(set, tag)| (set.as_str(), tag.as_str())).collect();
             mesh = insert_joined_interface(&mesh, &parts, InterfaceSide::Right)?;
+            for (line, (set, tag)) in lines.iter().zip(&parts) {
+                let ground = mesh.edge_sets[*set].clone();
+                hold_interface(&mut mesh, tag, &ground, &meshed[line].0);
+            }
         }
 
         let drawn = self.lines.iter().filter(|l| l.kind == CadLineKind::Joint).map(|l| &l.name);
+        if let Some(name) = drawn.clone().find(|n| !mesh.edge_sets.contains_key(*n)) {
+            return Err(TensoLythError::Cad(format!("joint '{name}' lies outside the ground")));
+        }
         let networks = self.networks.iter().map(|n| &n.name);
         // A small area may have no joints.
         let networks = networks.filter(|n| mesh.edge_sets.contains_key(*n));
@@ -665,6 +688,78 @@ pub fn auto_classify_polygon_edges(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    /// Nodes of the elements with a tag.
+    fn nodes_of(mesh: &Mesh, tag: &str) -> HashSet<usize> {
+        let own = mesh.blocks.iter().filter(|b| b.tag.as_deref() == Some(tag));
+        own.flat_map(|b| b.conn.iter().copied()).collect()
+    }
+
+    #[test]
+    fn a_joint_outside_the_ground_is_named() {
+        let mut d = Drawing::new(2.0);
+        d.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 12.0);
+        d.add_line("fault", vec![[30.0, 0.0], [30.0, 5.0]], CadLineKind::Joint);
+        let error = d.to_mesh(ElemType::T3).unwrap_err().to_string();
+        assert!(error.contains("'fault' lies outside the ground"), "{error}");
+    }
+
+    #[test]
+    fn supports_hold_on_to_each_other_in_any_drawing_order() {
+        type Line = (&'static str, [[f64; 2]; 2], CadLineKind);
+        let wall: Line = ("wall", [[8.0, 12.0], [8.0, 3.0]], CadLineKind::Pile);
+        let others: [Line; 5] = [
+            ("strut", [[8.0, 9.0], [14.0, 9.0]], CadLineKind::Liner),
+            ("slab", [[4.0, 9.0], [14.0, 9.0]], CadLineKind::Liner),
+            ("grid", [[8.0, 9.0], [14.0, 9.0]], CadLineKind::Geogrid),
+            ("pile", [[8.0, 9.0], [14.0, 7.0]], CadLineKind::Pile),
+            ("cross", [[4.0, 9.0], [14.0, 9.0]], CadLineKind::Pile),
+        ];
+        for (other, etype) in
+            others.into_iter().flat_map(|o| [(o, ElemType::T3), (o, ElemType::T6)])
+        {
+            for lines in [[wall, other], [other, wall]] {
+                let mut d = Drawing::new(1.0);
+                d.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 12.0);
+                for (name, ends, kind) in lines {
+                    d.add_line(name, ends.to_vec(), kind);
+                }
+                let mesh = d.to_mesh(etype).unwrap();
+                mesh.validate().unwrap();
+                let (own, ends) = (nodes_of(&mesh, "wall"), nodes_of(&mesh, other.0));
+                let shared: Vec<&usize> = own.intersection(&ends).collect();
+                assert_eq!(shared.len(), 1, "{} on the wall", other.0);
+                assert!((mesh.coords[*shared[0]][1] - 9.0).abs() < 1e-9);
+
+                // Every interface lies between a structure and an edge of the ground.
+                let mut ground: HashSet<(usize, usize)> = HashSet::new();
+                for (_, b) in mesh.continuum_blocks() {
+                    for el in b.conn.chunks(b.nen()) {
+                        let sides = [(el[0], el[1]), (el[1], el[2]), (el[2], el[0])];
+                        ground.extend(sides.map(|(a, b)| (a.min(b), a.max(b))));
+                    }
+                }
+                let held: HashSet<usize> = own.union(&ends).copied().collect();
+                let mut elements = 0;
+                for (_, b) in mesh.structural_blocks().filter(|(_, b)| b.is_interface()) {
+                    let half = b.nen() / 2;
+                    for el in b.conn.chunks(b.nen()) {
+                        assert!(el[..half].iter().all(|n| held.contains(n)));
+                        let (p, q) = (el[half], el[half + 1]);
+                        assert!(ground.contains(&(p.min(q), p.max(q))), "{} {etype:?}", other.0);
+                        elements += 1;
+                    }
+                    let face = format!("{}:face2", b.tag.as_deref().unwrap());
+                    let nodes: HashSet<usize> =
+                        b.conn.chunks(b.nen()).flat_map(|el| el[half..].to_vec()).collect();
+                    assert_eq!(nodes, mesh.node_sets[&face].iter().copied().collect());
+                }
+                assert!(mesh.edge_sets.keys().all(|k| !k.starts_with("__")));
+                assert!(elements >= 18);
+            }
+        }
+    }
 
     #[test]
     fn ribs_off_the_middle_stiffen_the_lining() {

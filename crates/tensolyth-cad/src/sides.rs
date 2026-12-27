@@ -48,7 +48,8 @@ fn x_range<'a>(vertices: impl IntoIterator<Item = &'a [f64; 2]>) -> (f64, f64) {
 /// Collect the mesh edges on the outside of the model into the side sets.
 ///
 /// `left` and `right` are the lateral limits of the model, where rollers belong. The free side of
-/// a fill that is narrower than the ground below it is in neither.
+/// a fill that is narrower than the ground below it is in neither, nor is an edge that was dragged
+/// off the limit and slopes now. `bottom` and `top` may slope.
 pub(crate) fn add_side_sets(drawing: &Drawing, domain: &Domain, mesh: &mut Mesh) {
     let solids = || drawing.regions.iter().filter(|r| !r.hole);
     let (model_lo, model_hi) = x_range(solids().flat_map(|r| &r.vertices));
@@ -69,6 +70,14 @@ pub(crate) fn add_side_sets(drawing: &Drawing, domain: &Domain, mesh: &mut Mesh)
                 let own = mesh.edge_sets.get(&own_edge_name(&region.name, k));
                 for edge in own.into_iter().flatten() {
                     let (a, b) = (mesh.coords[edge[0]], mesh.coords[edge[1]]);
+                    let limit = match side {
+                        "left" => model_lo,
+                        "right" => model_hi,
+                        _ => f64::NAN,
+                    };
+                    if [a, b].iter().any(|p| (p[0] - limit).abs() > tol) {
+                        continue;
+                    }
                     let step = 1e-3 * (a[0] - b[0]).hypot(a[1] - b[1]);
                     let beyond = [
                         0.5 * (a[0] + b[0]) + step * outward[0],
@@ -145,6 +154,22 @@ mod tests {
         let mut d = ground();
         d.add_rectangle("fill", 2, 0.0, 10.0, 20.0, 3.0);
         assert_sides(&mesh(&d), [20.0, 20.0, 13.0, 13.0]);
+    }
+
+    #[test]
+    fn a_side_dragged_into_a_slope_is_free() {
+        let mut d = ground();
+        d.regions[0].vertices[2] = [14.0, 10.0];
+        let m = mesh(&d);
+        assert!(!m.edge_sets.contains_key("right"));
+        assert!((length(&m, "left") - 10.0).abs() < 1e-9);
+        assert!((length(&m, "top") - 14.0).abs() < 1e-9);
+        // A surface that slopes stays the top.
+        let mut d = ground();
+        d.regions[0].vertices[2] = [20.0, 14.0];
+        let m = mesh(&d);
+        assert!((length(&m, "top") - 20.0_f64.hypot(4.0)).abs() < 1e-9);
+        assert!((length(&m, "right") - 14.0).abs() < 1e-9);
     }
 
     #[test]

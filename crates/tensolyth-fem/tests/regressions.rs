@@ -1,7 +1,7 @@
 //! Cases that once went wrong without a warning.
 
 use std::collections::{BTreeMap, BTreeSet};
-use tensolyth_core::{Analysis, Drainage, ElemType};
+use tensolyth_core::{Analysis, Drainage, ElemType, PlasticFlag};
 use tensolyth_fem::materials::{ConstitutiveModel, DruckerPrager};
 use tensolyth_fem::{run_model, strength_reduction, SolveResult, SrfOptions};
 use tensolyth_mesh::{add_bar, add_beams, insert_interface, rectangle, InterfaceSide};
@@ -213,6 +213,91 @@ fn liners_that_yield_need_plane_strain() {
     let given = LinerStrength::Given { compression: 1e3, tension: 1e2, moment: 50.0 };
     let lining = LinerSpec { yields_at: Some(given), ..liner("lining", 0.3) };
     assert!(shaft(lining, vec![Stage::new("one")]).validate().is_err());
+}
+
+#[test]
+fn hardening_moves_the_tip_of_the_cone() {
+    let cone = DruckerPrager::new(1e4, 0.3, 0.2, 0.2, 20.0, 800.0).unwrap();
+    let deps = [0.03, 0.012, 0.01, 0.015];
+    let tip = |deps: &[f64; 4]| cone.integrate(&[0.0; 4], deps, &[0.01]).unwrap();
+    let out = tip(&deps);
+    assert_eq!(out.flag, PlasticFlag::Apex);
+    // The stress lies on the yield surface of the strength at the end of the step.
+    let strength = 20.0 + 800.0 * out.q[0];
+    assert!(strength > 30.0);
+    let i1: f64 = out.sig[..3].iter().sum();
+    assert!((0.2 * i1 - strength).abs() < 1e-9 * strength, "{i1} {strength}");
+    let h = 1e-8;
+    for c in 0..4 {
+        let [up, down] = [h, -h].map(|by| {
+            let mut d = deps;
+            d[c] += by;
+            tip(&d).sig
+        });
+        for r in 0..4 {
+            let slope = (up[r] - down[r]) / (2.0 * h);
+            assert!((slope - out.dep[r][c]).abs() < 1e-2, "{r}{c}: {slope} {}", out.dep[r][c]);
+        }
+    }
+}
+
+#[test]
+fn reduced_strength_includes_hardening() {
+    let cone = MaterialSpec::drucker_prager(
+        "cone",
+        2e4,
+        0.3,
+        10.0,
+        0.0,
+        0.0,
+        tensolyth_model::DpMatch::PlaneStrain,
+        18.0,
+    );
+    let mut cone = cone;
+    if let tensolyth_model::ConstitutiveParams::DruckerPrager { h, .. } = &mut cone.params {
+        *h = 400.0;
+    }
+    let steel = MaterialSpec::von_mises("steel", 2e4, 0.3, 60.0, 500.0, 18.0);
+    for spec in [cone, steel] {
+        // Shear far beyond yield, where most of the strength comes from hardening.
+        let shear = |spec: &MaterialSpec| {
+            let law = tensolyth_fem::materials::build_material(spec, 0.0).unwrap();
+            let strength =
+                |ep: f64| law.integrate(&[0.0; 4], &[0.0, 0.0, 0.0, 0.5], &[ep]).unwrap();
+            let q = strength(0.1).q[0];
+            (strength(0.1).sig[3], q)
+        };
+        let (full, q) = shear(&spec);
+        let (reduced, q_reduced) = shear(&spec.with_strength_factor(2.0));
+        assert!(q_reduced > q);
+        let of = |tau: f64, q: f64, by: f64| tau / (by * (tau_at(&spec, q)));
+        assert!((of(full, q, 1.0) - 1.0).abs() < 1e-9);
+        assert!((of(reduced, q_reduced, 0.5) - 1.0).abs() < 1e-9);
+    }
+}
+
+/// Shear strength after the equivalent plastic strain `q` for the materials without friction above.
+fn tau_at(spec: &MaterialSpec, q: f64) -> f64 {
+    match spec.params {
+        tensolyth_model::ConstitutiveParams::DruckerPrager { c, h, .. } => c + h * q,
+        tensolyth_model::ConstitutiveParams::VonMises { sy, h, .. } => {
+            (sy + h * q) / 3.0_f64.sqrt()
+        }
+        _ => f64::NAN,
+    }
+}
+
+#[test]
+fn young_shotcrete_keeps_more_tension_than_compression() {
+    let given = LinerStrength::Given { compression: 1e3, tension: 1e2, moment: 50.0 };
+    let lining = LinerSpec { yields_at: Some(given), ..liner("lining", 0.3) };
+    let sides = lining.yield_sides(0.5);
+    // Largest axial force along each direction without moment.
+    let most = |sign: f64| {
+        let limits = sides.iter().filter(|s| s[0] * sign > 1e-12).map(|s| s[2] / (s[0] * sign));
+        limits.fold(f64::INFINITY, f64::min)
+    };
+    assert!((most(1.0) - 50.0).abs() < 1e-9 && (most(-1.0) - 250.0).abs() < 1e-9);
 }
 
 #[test]

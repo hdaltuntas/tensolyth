@@ -101,6 +101,30 @@ fn point_at(edge: &Segments, fraction: f64) -> [f64; 2] {
     [f64::NAN; 2]
 }
 
+/// Fraction of an edge's length after an edit for a fraction before it. A place keeps its share of the
+/// straight piece it is on. If a vertex was taken out, it goes to the closest place instead.
+fn refit(old: &Segments, new: &Segments, fraction: f64) -> f64 {
+    if fraction <= 0.0 || fraction >= 1.0 {
+        return fraction;
+    }
+    if old.len() != new.len() {
+        return fraction_at(new, point_at(old, fraction));
+    }
+    let total: f64 = new.iter().map(length).sum();
+    let mut left = fraction * old.iter().map(length).sum::<f64>();
+    let mut before = 0.0;
+    for (was, is) in old.iter().zip(new) {
+        let len = length(was);
+        if left <= len {
+            let share = if len > 0.0 { left / len } else { 0.0 };
+            return (before + share * length(is)) / total;
+        }
+        left -= len;
+        before += length(is);
+    }
+    1.0
+}
+
 /// Mesh edges lying on a span.
 fn span_edges(edges: &BTreeMap<String, Segments>, mesh: &Mesh, span: &EdgeSpan) -> Vec<Vec<usize>> {
     let (Some(line), Some(set)) = (edges.get(&span.edge), mesh.edge_sets.get(&span.edge)) else {
@@ -202,6 +226,27 @@ impl Drawing {
         let name = self.unused_name(&format!("{prefix}_{}", self.boundary_groups.len() + 1));
         self.boundary_groups.push(BoundaryGroup { name: name.clone(), spans });
         name
+    }
+
+    /// Keep picked pieces where they were between the vertices of their edges after an edit of
+    /// `before`. They are stored as shares of the whole length, which changes with every piece.
+    pub(crate) fn refit_boundary_groups(&mut self, before: &Drawing) {
+        if self.boundary_groups.is_empty() {
+            return;
+        }
+        let [old, new] = [before, &*self].map(|d| named_edges(&d.domain()));
+        for span in self.boundary_groups.iter_mut().flat_map(|g| &mut g.spans) {
+            let (Some(old), Some(new)) = (old.get(&span.edge), new.get(&span.edge)) else {
+                continue;
+            };
+            if old == new || (old.len() == 1 && new.len() == 1) {
+                continue;
+            }
+            let [from, to] = [span.from, span.to].map(|f| refit(old, new, f));
+            if from < to || span.is_point() {
+                (span.from, span.to) = (from, to);
+            }
+        }
     }
 
     /// Drop groups `model` no longer refers to.
@@ -322,7 +367,7 @@ fn referenced_sets(model: &Model) -> HashSet<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{transfer_model, CadLineKind};
+    use crate::{transfer_model, CadHandle, CadLineKind, CadObject};
     use tensolyth_core::ElemType;
     use tensolyth_model::EdgeLoad;
 
@@ -386,6 +431,35 @@ mod tests {
         let m = remesh(&d, &m);
         assert_eq!(set_range(&m, &name, 0), (8.0, 20.0));
         assert_eq!(set_range(&m, &name, 1), (12.0, 12.0));
+    }
+
+    #[test]
+    fn pieces_of_a_bent_line_stay_between_its_vertices() {
+        let mut d = Drawing::new(1.0);
+        d.add_rectangle("soil", 1, 0.0, 0.0, 40.0, 40.0);
+        let bent = vec![[5.0, 5.0], [15.0, 5.0], [15.0, 15.0]];
+        d.add_line("bent", bent, CadLineKind::Split);
+        let level = segment(&d, [10.0, 5.0]).span;
+        let corner = segment(&d, [15.0, 10.0]);
+        let corner = corner.end_span(usize::from(corner.ends[1][1] == 5.0));
+        d.add_boundary_group("load", vec![level]);
+        d.add_boundary_group("fixed", vec![corner]);
+        let end = CadHandle { object: CadObject::Line(0), point: 2 };
+        let d = d.move_handle(end, [15.0, 35.0]).unwrap().drawing;
+        let mesh = d.to_mesh(ElemType::T3).unwrap();
+        let on = |set: &str| mesh.node_sets[set].iter().map(|&n| mesh.coords[n]);
+        assert!(on("load_1").all(|p| (p[1] - 5.0).abs() < 1e-9));
+        assert_eq!(on("load_1").count(), mesh.edge_sets["load_1"].len() + 1);
+        assert!(on("load_1").any(|p| p == [5.0, 5.0]) && on("load_1").any(|p| p == [15.0, 5.0]));
+        assert_eq!(on("fixed_2").collect::<Vec<_>>(), [[15.0, 5.0]]);
+
+        // Taking the end away leaves the level piece as it is.
+        let mut d = d;
+        d.lines[0].vertices.push([20.0, 35.0]);
+        d.boundary_groups[0].spans[0] = segment(&d, [10.0, 5.0]).span;
+        assert!(d.remove_line_vertex(0, 3));
+        let span = &d.boundary_groups[0].spans[0];
+        assert!(span.from.abs() < 1e-12 && (span.to - 0.25).abs() < 1e-12);
     }
 
     #[test]

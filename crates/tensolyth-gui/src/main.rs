@@ -37,7 +37,7 @@ use editors::{
 };
 use eframe::egui;
 use egui_plot::{Line, Plot, PlotPoints};
-use history::{Document, History};
+use history::{share_results, Document, History};
 use network_window::show_network_window;
 use project_file::{Leave, ProjectFile};
 use result_layers::{
@@ -81,7 +81,7 @@ use tensolyth_io::{
 };
 use tensolyth_mesh::{mesh_quality, MeshQuality};
 use tensolyth_model::{
-    Fixity, InitialStress, MaterialSpec, Mesh, Model, PointLoad, SolverSettings, Stage,
+    Fixity, InitialStress, LinerSpec, MaterialSpec, Mesh, Model, PointLoad, SolverSettings, Stage,
     WaterCondition,
 };
 use tensolyth_post::{
@@ -259,7 +259,7 @@ struct TensoLythApp {
     post_cache: PostCache,
     show_consolidation_win: bool,
     consol_input: ConsolidationInput,
-    consol_res: Option<ConsolidationResult>,
+    consol_res: Option<Result<ConsolidationResult, String>>,
 }
 
 impl Default for TensoLythApp {
@@ -378,6 +378,14 @@ impl TensoLythApp {
 
     fn restore(&mut self, document: Option<Document>) {
         let Some(document) = document else { return };
+        // Edits that leave the results alone do so when they are taken back, too.
+        let same_ground = self.mesh_outdated == document.mesh_outdated
+            && self.mesh_from_drawing == document.mesh_from_drawing
+            && (!self.mesh_from_drawing || self.drawing.same_geometry(&document.drawing));
+        let keeps_results = match (&self.model, &document.model) {
+            (Some(now), Some(then)) => same_ground && share_results(now, then),
+            _ => false,
+        };
         self.seen_drawing = document.drawing.clone();
         self.drawing = document.drawing;
         self.model = document.model;
@@ -387,8 +395,13 @@ impl TensoLythApp {
         self.selected_stage = self.selected_stage.min(stages.saturating_sub(1));
         self.cad.drag = None;
         self.cad.selected = None;
-        self.post_cache.clear_all();
-        self.invalidate_results();
+        if keeps_results {
+            self.post_cache.cad_geometry = None;
+            self.sync_stage_names();
+        } else {
+            self.post_cache.clear_all();
+            self.invalidate_results();
+        }
     }
 
     /// Prepare for assigning to regions or boundaries of what the canvas shows.
@@ -948,8 +961,25 @@ impl TensoLythApp {
         }
     }
 
+    /// Take over a section from the lining designer.
+    fn add_liner(&mut self, spec: LinerSpec) {
+        let Some(ref mut m) = self.model else {
+            self.status_text = "Generate a mesh before adding a liner to the model.".into();
+            return;
+        };
+        let name = spec.name.clone();
+        self.status_text = match m.liners.insert(name.clone(), spec) {
+            Some(_) => format!("Replaced the section of liner '{name}'. Undo brings it back."),
+            None => format!("Added liner '{name}' to the model."),
+        };
+        self.invalidate_results();
+    }
+
     /// Drop cached fields when switching between the critical state and the solved stages.
     fn sync_result_cache(&mut self) {
+        // The critical state stands for the last stage. Whoever leaves that one is done with it.
+        let last = self.model.as_ref().is_some_and(|m| self.selected_stage + 1 == m.stages.len());
+        self.srf.show_critical &= last;
         let critical = self.srf_result.as_ref().and_then(|s| s.critical.as_ref());
         let shown = self.shown_results().0;
         let shows_critical = shown.zip(critical).is_some_and(|(a, b)| std::ptr::eq(a, b));
@@ -2137,7 +2167,9 @@ impl TensoLythApp {
                 if ui.add_enabled(can_redo, egui::Button::new("Redo")).clicked() {
                     self.redo();
                 }
-                if !self.cad.draft_pts.is_empty() && ui.button("Finish").clicked() {
+                let finish = egui::Button::new("Finish");
+                if !self.cad.draft_pts.is_empty() && ui.add_enabled(!self.solving, finish).clicked()
+                {
                     self.finish_draft();
                 }
             });
@@ -2594,11 +2626,7 @@ impl TensoLythApp {
             }
             show_network_window(ctx, &mut self.cad, &mut self.drawing);
             if let Some(spec) = show_lining_designer_window(ctx, &mut self.cad) {
-                if let Some(ref mut m) = self.model {
-                    m.liners.insert(spec.name.clone(), spec);
-                    self.invalidate_results();
-                    self.status_text = "Added composite lining to model.".into();
-                }
+                self.add_liner(spec);
             }
             if let Some(ref mut m) = self.model {
                 let mut changed = false;
@@ -2766,9 +2794,13 @@ impl TensoLythApp {
                     if ui.button("Compute Settlement Curve").clicked() {
                         let times: Vec<f64> =
                             (0..=40).map(|k| 10.0_f64.powf(2.0 + (k as f64) * 0.15)).collect();
-                        self.consol_res = run_consolidation(&self.consol_input, &times).ok();
+                        let curve = run_consolidation(&self.consol_input, &times);
+                        self.consol_res = Some(curve.map_err(|e| e.to_string()));
                     }
-                    if let Some(ref cr) = self.consol_res {
+                    if let Some(Err(e)) = &self.consol_res {
+                        ui.colored_label(egui::Color32::LIGHT_RED, e);
+                    }
+                    if let Some(Ok(cr)) = &self.consol_res {
                         ui.label(format!(
                             "S_ult = {:.4} m, t50 = {:.1} s, t90 = {:.1} s",
                             cr.ultimate_settlement, cr.t50, cr.t90

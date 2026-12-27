@@ -2,7 +2,7 @@
 
 ## 1. Built-In Verification & Regression Suite
 
-The verification tests live in `crates/tensolyth-fem/tests`, next to unit tests in every crate, and execute in about five minutes under `--release`:
+The verification tests live in `crates/tensolyth-fem/tests`, next to unit tests in every crate, and execute in five to twelve minutes, depending on the machine, under `--release`:
 
 | Category | Verification Case | Reference / Target |
 |---|---|---|

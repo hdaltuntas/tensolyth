@@ -252,6 +252,10 @@ fn tectonic_stresses_stay_as_given() {
 
 /// Largest displacement of each stage around a circular opening in elastic rock.
 fn openings(edit: impl Fn(&mut Vec<Stage>)) -> Vec<f64> {
+    openings_with(false, edit)
+}
+
+fn openings_with(gravity: bool, edit: impl Fn(&mut Vec<Stage>)) -> Vec<f64> {
     let mut domain = Domain::new();
     domain.add_polygon(
         vec![[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]],
@@ -272,6 +276,7 @@ fn openings(edit: impl Fn(&mut Vec<Stage>)) -> Vec<f64> {
     m.initial = InitialStress {
         mode: InitialStressMode::Field,
         field: Some([-500.0, -800.0, -600.0, 0.0]),
+        gravity,
         ..Default::default()
     };
     let result = run_model(&m).unwrap();
@@ -301,4 +306,18 @@ fn core_support_and_softening_release_the_ground_in_part() {
     });
     assert!(softened[0] > 0.2 * full && softened[0] < 0.7 * full);
     close(softened[1], full, 1e-6);
+}
+
+#[test]
+fn a_core_that_still_holds_passes_on_its_seismic_forces() {
+    let held = openings_with(true, |stages| {
+        for stage in stages.iter_mut() {
+            (stage.seismic_kh, stage.seismic_kv) = (0.3, 0.2);
+        }
+        stages[0].reset_displacements = true;
+        stages[1].reset_displacements = true;
+        stages[1].core_support.insert(2, 100.0);
+    });
+    assert!(held[0] > 1e-6);
+    assert!(held[1] < 1e-9 * held[0].max(1.0), "excavation moves the rock: {held:?}");
 }

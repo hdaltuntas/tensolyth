@@ -528,10 +528,12 @@ fn test_p1_prandtl_footing_and_p3_kirsch_and_seepage_face() {
     let res = run_model(&model).unwrap();
     let r_foot: f64 =
         model.mesh.node_sets["footing"].iter().map(|&nid| -res.stages[0].reactions[nid][1]).sum();
-    // Half-footing width = 1.0 m, so average bearing pressure q_avg = r_foot / 1.0.
+    // Half-footing width = 1.0 m, so average bearing pressure q_avg = r_foot / 1.0. A mesh that moves
+    // with the footing carries more than the exact load, here 11 %.
+    let exact = (2.0 + std::f64::consts::PI) * 10.0;
     assert!(
-        r_foot > 45.0 && r_foot < 65.0,
-        "Prandtl bearing pressure out of bounds: {r_foot:.2} kPa (exact 51.42 kPa)"
+        r_foot > exact && r_foot < 1.14 * exact,
+        "Prandtl bearing pressure out of bounds: {r_foot:.2} kPa (exact {exact:.2} kPa)"
     );
 
     // 2. P3 Kirsch elastic circular hole under hydrostatic p0 = 1000 kPa:
@@ -582,7 +584,7 @@ fn test_p1_prandtl_footing_and_p3_kirsch_and_seepage_face() {
         })
         .fold(0.0_f64, f64::min);
     assert!(
-        min_hoop < -1750.0 && min_hoop > -2250.0,
+        (min_hoop + 2000.0).abs() < 70.0,
         "Kirsch hoop stress at wall out of bounds: {min_hoop:.1} kPa (exact -2000 kPa)"
     );
 

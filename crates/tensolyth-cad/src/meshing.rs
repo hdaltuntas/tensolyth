@@ -76,7 +76,11 @@ impl Drawing {
     /// `p` if it is in the ground, moved onto a boundary that is so close that the elements between
     /// them would be tiny. `None` outside the ground.
     pub fn ground_point(&self, p: [f64; 2]) -> Option<[f64; 2]> {
-        let faces = self.region_faces(None).ok()?;
+        self.point_in(&self.region_faces(None).ok()?, p)
+    }
+
+    /// `ground_point` for known faces of the ground.
+    pub(crate) fn point_in(&self, faces: &[RegionFace], p: [f64; 2]) -> Option<[f64; 2]> {
         let near = 0.05 * self.mesh_size;
         let off = |q: [f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
         let closest = |points: Vec<[f64; 2]>| {

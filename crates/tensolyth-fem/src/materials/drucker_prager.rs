@@ -158,7 +158,7 @@ impl ConstitutiveModel for DruckerPrager {
         // Check if return reaches the apex (rho - G * dgamma <= 0).
         if self.alpha > 1e-14 && rho - self.g * dgamma <= 0.0 {
             let left = k_curr + self.h_bar * rho / (self.g * s3);
-            let p_apex = left.clamp(0.0, k_curr) / (3.0 * self.alpha);
+            let p_apex = left.max(0.0) / (3.0 * self.alpha);
             let sig = [p_apex, p_apex, p_apex, 0.0];
             // Plastic strain increment: dep_p = D^{-1} * (sig_tr - sig).
             let ds =
@@ -171,10 +171,16 @@ impl ConstitutiveModel for DruckerPrager {
                 ds[3] / self.g,
             ];
             let dq = equivalent_plastic_strain_inc(&dep_p);
+            // The tip only moves with the shear strain that hardens the ground.
+            let mut dep = [[0.0; 4]; 4];
+            if self.h_bar > 0.0 && rho > 1e-30 {
+                let slope = self.h_bar / (3.0 * self.alpha * s3);
+                dep[..3].fill(s_dev.map(|s| slope * s / rho));
+            }
             return Ok(MaterialOutput {
                 sig,
                 q: vec![ep_bar_old + dq],
-                dep: [[0.0; 4]; 4],
+                dep,
                 flag: PlasticFlag::Apex,
             });
         }

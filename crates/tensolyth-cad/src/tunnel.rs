@@ -189,11 +189,13 @@ impl TunnelSection {
             outline = cut_at_level(&outline, level, tol);
         }
         let n = outline.len();
-        let parts = names.iter().zip(limits.windows(2)).map(|(&name, w)| {
+        let last = names.len() - 1;
+        let parts = names.iter().zip(limits.windows(2)).enumerate().map(|(k, (&name, w))| {
             let (hi, lo) = (w[0], w[1]);
+            // Level edges at the crown and the floor belong to the first and the last part.
             let borders = |i: usize| {
                 let mid = 0.5 * (outline[i % n][1] + outline[(i + 1) % n][1]);
-                lo < mid && mid < hi
+                (k == last || lo < mid) && (k == 0 || mid < hi)
             };
             let start = (0..n).find(|&i| borders(i) && !borders(i + n - 1));
             let mut perimeter: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -291,6 +293,41 @@ mod tests {
         assert!(tunnel.radial_bolts(3.0, 1.5, 0.0).unwrap().len() > 5);
         for (length, spacing) in [(3.0, 0.0), (3.0, -1.0), (3.0, f64::NAN), (0.0, 1.5)] {
             assert!(tunnel.radial_bolts(length, spacing, 0.0).is_err());
+        }
+    }
+
+    #[test]
+    fn parts_leave_no_gap_whatever_the_segments() {
+        let length = |line: &[[f64; 2]]| -> f64 {
+            line.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
+        };
+        let shapes =
+            [(TunnelShape::Natm, 1.2), (TunnelShape::Natm, 0.0), (TunnelShape::Circle, 1.2)];
+        for (shape, invert_depth) in shapes {
+            for (parts, segments) in (1..=3).flat_map(|p| (12..=120).map(move |s| (p, s))) {
+                let section = TunnelSection {
+                    shape,
+                    invert_depth,
+                    parts,
+                    segments,
+                    heading_level: 0.5,
+                    invert_level: -1.0,
+                    ..TunnelSection::default()
+                };
+                let mut outline = section.outline().unwrap();
+                outline.push(outline[0]);
+                let pieces = section.excavation_parts().unwrap();
+                let covered: f64 =
+                    pieces.iter().flat_map(|p| &p.perimeter).map(|l| length(l)).sum();
+                let whole = length(&outline);
+                assert!(
+                    (covered - whole).abs() < 1e-9 * whole,
+                    "{shape:?}, {parts} parts, {segments} segments: {covered} of {whole} m"
+                );
+                let runs: Vec<usize> = pieces.iter().map(|p| p.perimeter.len()).collect();
+                let expected: &[usize] = [&[1][..], &[1, 1], &[1, 2, 1]][usize::from(parts) - 1];
+                assert_eq!(runs, expected);
+            }
         }
     }
 }

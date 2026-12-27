@@ -830,6 +830,15 @@ pub fn show_stage_manager(
                         }
                     }
                 });
+                if !matches!(st.water, WaterCondition::None) {
+                    modified |= ui
+                        .checkbox(&mut st.dry_excavations, "Excavations are pumped dry")
+                        .on_hover_text(
+                            "Water does not press on the faces of excavated ground. Lower the \
+                             water table below the floor of a pit as well.",
+                        )
+                        .changed();
+                }
                 ui.horizontal(|ui| {
                     ui.label("Piezo Poly (x,y; ...):");
                     ui.add(
@@ -892,10 +901,17 @@ pub fn show_stage_manager(
                     ui.add(egui::DragValue::new(&mut ed.new_flux_q).prefix("q: ").speed(1e-6));
                     if ui.button("+ Flux").clicked() && edge_sets.contains(&ed.new_flux_edge) {
                         let fbc = FluxBC { edge_set: ed.new_flux_edge.clone(), q: ed.new_flux_q };
-                        if let WaterCondition::Seepage { flux_bcs, .. } = &mut st.water {
-                            flux_bcs.push(fbc);
-                            modified = true;
+                        match &mut st.water {
+                            WaterCondition::Seepage { flux_bcs, .. } => flux_bcs.push(fbc),
+                            _ => {
+                                st.water = WaterCondition::Seepage {
+                                    head_bcs: Vec::new(),
+                                    flux_bcs: vec![fbc],
+                                    seepage_faces: Vec::new(),
+                                };
+                            }
                         }
+                        modified = true;
                     }
                     egui::ComboBox::from_id_salt("seep_face_ns")
                         .selected_text(&ed.new_sf_set)
@@ -1337,8 +1353,9 @@ pub fn show_structure_editor(
                 .on_hover_text("Create default property specs for any CAD piles, bolt patterns, or interfaces in the mesh")
                 .clicked()
             {
+                let before = model.clone();
                 tensolyth_cad::populate_missing_structure_specs(model);
-                modified = true;
+                modified |= *model != before;
             }
             ui.separator();
             ui.strong(format!("Liners ({})", model.liners.len()));

@@ -56,6 +56,7 @@ cargo run --release --bin tensolyth-cli -- srf slope.tlproj --f-first 1.0 --grow
 cargo run --release --bin tensolyth-cli -- srf slope.tlproj --f-max 5 --exclude rock
 # Write the critical state, on the verge of failure
 cargo run --release --bin tensolyth-cli -- srf slope.tlproj --vtu critical.vtu --svg band.svg --field gamma-max --html report.html --save solved.tlproj
+# If the model does not stand at full strength (SRF < 1), both files hold the strength reduction alone
 
 # List or run any of the 12 built-in geotechnical validation examples
 cargo run --release --bin tensolyth-cli -- example --list

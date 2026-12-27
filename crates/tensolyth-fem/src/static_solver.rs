@@ -197,6 +197,8 @@ pub(crate) struct SolverState {
     pub softened: BTreeMap<i32, f64>,
     /// Pore pressures of the last stage.
     pub last_pore: Vec<Vec<f64>>,
+    /// `kh` and `kv` of the stage before.
+    pub last_seismic: [f64; 2],
     /// Initial tractions projected onto each interface tag upon activation.
     pub iface_init_tractions: BTreeMap<String, Vec<[f64; 2]>>,
     /// Committed plastic relative displacements `[gn_p, gs_p]` per interface integration point.
@@ -363,6 +365,7 @@ where
         core_forces: BTreeMap::new(),
         softened: BTreeMap::new(),
         last_pore: Vec::new(),
+        last_seismic: [0.0; 2],
         iface_init_tractions: BTreeMap::new(),
         iface_plastic: BTreeMap::new(),
         iface_exposed: BTreeMap::new(),
@@ -579,6 +582,7 @@ where
         )?;
         results.push(res);
         state.last_pore = gp_pore;
+        state.last_seismic = [stage.seismic_kh, stage.seismic_kv];
     }
 
     Ok((results, state, seep_out))
@@ -593,8 +597,8 @@ fn rules_by_region<'a, 'b>(
     active.iter().filter_map(|&r| Some((r, rules.get(name_of(r))?))).collect()
 }
 
-/// Nodal forces that a region exerts on the ground around it: its weight less what its stresses
-/// hold up.
+/// Nodal forces that a region exerts on the ground around it: its weight and seismic forces less
+/// what its stresses hold up.
 fn forces_of_region(
     model: &Model,
     geoms: &[Option<BlockGeometry>],
@@ -604,6 +608,7 @@ fn forces_of_region(
 ) -> Vec<[f64; 2]> {
     let mesh = &model.mesh;
     let mut out = vec![[0.0; 2]; mesh.nn()];
+    let [kh, kv] = state.last_seismic;
     let spec = state.prev_region_mat.get(&region).map(|name| &model.materials[name]);
     for (bi, b) in mesh.continuum_blocks().filter(|(_, b)| b.region == Some(region)) {
         let (Some(geom), Some(spec)) = (&geoms[bi], spec) else { continue };
@@ -624,7 +629,8 @@ fn forces_of_region(
                     out[n][k] -= held * wdet;
                 }
                 if use_gravity {
-                    out[n][1] -= geom.n_gp[g][a] * weight * wdet;
+                    out[n][0] += geom.n_gp[g][a] * weight * kh * wdet;
+                    out[n][1] -= geom.n_gp[g][a] * weight * (1.0 - kv) * wdet;
                 }
             }
         }
@@ -1203,6 +1209,7 @@ where
             &active_structures,
             &supports,
             &stage.water,
+            stage.dry_excavations,
             seep_res,
             &interior_map,
             &mut f_target,

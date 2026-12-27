@@ -982,6 +982,17 @@ fn critical_srf_state_is_shown_and_kept_in_the_file() {
     other.app.selected_field = ScalarField::GammaMax;
     other.frame(vec![]);
     assert!(other.app.post_cache.critical && other.contour_meshes().len() == 2);
+    // Leaving the last stage by any way leaves the critical state.
+    let last = other.app.selected_stage;
+    if last > 0 {
+        other.app.selected_stage = 0;
+        other.frame(vec![]);
+        other.app.selected_stage = last;
+        other.frame(vec![]);
+        assert!(!other.app.post_cache.critical);
+        other.app.show_critical();
+        other.frame(vec![]);
+    }
 
     // Editing the model discards the state along with the other results.
     other.app.invalidate_results();
@@ -1154,6 +1165,49 @@ fn support_capacity_keeps_results_and_joins_the_undo() {
     assert!(w.app.result.is_some());
     w.ctrl(Key::Z);
     assert!(w.model().liners["shotcrete"].section.is_none());
+    assert!(w.app.result.is_some(), "the solver does not use the section");
+
+    // The name of a stage is of no concern to the results either, but its loads are.
+    w.app.model.as_mut().unwrap().stages[0].name = "start".into();
+    w.frame(vec![]);
+    w.ctrl(Key::Z);
+    let name = w.model().stages[0].name.clone();
+    assert!(name != "start" && w.app.result.as_ref().unwrap().stages[0].name == name);
+    w.app.model.as_mut().unwrap().stages[0].seismic_kh = 0.1;
+    w.frame(vec![]);
+    w.ctrl(Key::Z);
+    assert!(w.app.result.is_none());
+}
+
+#[test]
+fn sections_from_the_designer_need_a_model() {
+    let mut w = Window::open();
+    let spec = tensolyth_cad::LiningSystem::default().to_liner_spec().unwrap();
+    let name = spec.name.clone();
+    w.app.add_liner(spec.clone());
+    assert!(w.app.status_text.contains("Added") && w.model().liners.contains_key(&name));
+    w.app.add_liner(spec.clone());
+    assert!(w.app.status_text.contains("Replaced"));
+    w.app.model = None;
+    w.app.add_liner(spec);
+    assert!(w.app.status_text.contains("Generate a mesh"));
+}
+
+#[test]
+fn a_line_cannot_be_finished_while_solving() {
+    let mut w = Window::open();
+    w.app.cad.tool = CadTool::DrawPiezoLine;
+    w.app.cad.draft_pts = vec![[0.0, 8.0], [20.0, 8.0]];
+    w.app.solving = true;
+    w.frame(vec![]);
+    w.frame(vec![]);
+    w.press_text("Finish");
+    assert_eq!(w.app.cad.draft_pts.len(), 2);
+    assert_eq!(w.model().stages[0].water, WaterCondition::None);
+    w.app.solving = false;
+    w.frame(vec![]);
+    w.press_text("Finish");
+    assert!(w.app.cad.draft_pts.is_empty());
 }
 
 #[test]

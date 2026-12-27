@@ -8,14 +8,14 @@ use std::rc::Rc;
 use tensolyth_cad::Drawing;
 use tensolyth_core::Analysis;
 use tensolyth_model::{
-    BoltSpec, Displacement, Fixity, InitialStress, InterfaceSpec, LinerSpec, MaterialSpec, Mesh,
-    Model, SolverSettings, Stage,
+    BoltSpec, Displacement, Fixity, InitialStress, InterfaceSpec, LinerSpec, LinerStrength,
+    MaterialSpec, Mesh, Model, SolverSettings, Stage,
 };
 
 const MAX_STEPS: usize = 100;
 
 /// A model without its mesh, which snapshots share.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Setup {
     analysis: Analysis,
     materials: BTreeMap<String, MaterialSpec>,
@@ -77,6 +77,22 @@ impl Setup {
             interfaces: self.interfaces,
         }
     }
+}
+
+/// Whether results of one model also belong to the other: they only differ in the names of stages
+/// and in strengths that the solver does not use.
+pub fn share_results(a: &Model, b: &Model) -> bool {
+    let plain = |m: &Model| {
+        let mut setup = Setup::of(m);
+        setup.stages.iter_mut().for_each(|s| s.name.clear());
+        for liner in setup.liners.values_mut() {
+            if liner.yields_at != Some(LinerStrength::Section) {
+                liner.section = None;
+            }
+        }
+        setup
+    };
+    plain(a) == plain(b) && a.mesh == b.mesh
 }
 
 /// Everything undo brings back.

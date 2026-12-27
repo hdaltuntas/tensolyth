@@ -161,12 +161,22 @@ fn bishop([c, phi, gamma]: [f64; 3], kh: f64) -> f64 {
 }
 
 /// Charny proved Dupuit's discharge exact for a dam with vertical faces. Flow above the water table,
-/// which he left out, adds 6 % here and next to nothing in coarser soil.
+/// which he left out, adds 6 % here and next to nothing in coarser soil, which tells whether the
+/// rest is right.
 fn dupuit(model: &Model, result: &SolveResult) -> Result<Vec<Check>> {
-    let s = last(result)?;
-    let q = discharge(model, 0, s, [[10.1, 0.0], [10.1, 10.0]]).unwrap_or(f64::NAN);
+    let through = |model: &Model, s: &StageResult| {
+        discharge(model, 0, s, [[10.1, 0.0], [10.1, 10.0]]).unwrap_or(f64::NAN)
+    };
     let expected = 1e-5 * (9.0_f64.powi(2) - 3.0_f64.powi(2)) / (2.0 * 20.0);
-    Ok(vec![Check::new("discharge [m3/s/m]", q, expected, 0.1)])
+    let mut coarse = model.clone();
+    for soil in coarse.materials.values_mut() {
+        soil.vg = [4.0, 2.0, 1e-4];
+    }
+    let drained = run_model(&coarse)?;
+    Ok(vec![
+        Check::new("discharge [m3/s/m]", through(model, last(result)?), expected, 0.07),
+        Check::new("same, coarse soil", through(&coarse, last(&drained)?), expected, 0.02),
+    ])
 }
 
 fn trench(model: &Model, result: &SolveResult) -> Result<Vec<Check>> {

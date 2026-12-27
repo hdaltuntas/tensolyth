@@ -11,7 +11,7 @@
 //! - Synchronizes exterior/region boundary `node_sets` and `edge_sets` when boundary-intersecting
 //!   interface nodes are duplicated so roller/pin fixities and surface loads remain conforming.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tensolyth_core::{ElemType, Result, TensoLythError};
 use tensolyth_model::{ElementBlock, Mesh};
 
@@ -351,6 +351,37 @@ pub fn insert_interface(
         }
     }
 
+    // Faces of earlier interfaces that rest on this ground follow it. Those along a beam stay on it.
+    let beams: HashSet<(usize, usize)> = out
+        .blocks
+        .iter()
+        .filter(|b| b.etype == ElemType::Beam2)
+        .flat_map(|b| b.conn.chunks(2).map(|el| (el[0].min(el[1]), el[0].max(el[1]))))
+        .collect();
+    let follow = |edge: &mut [usize]| {
+        let end = if edge.len() == 3 { edge[2] } else { edge[1] };
+        let on_beam = beams.contains(&(edge[0].min(end), edge[0].max(end)));
+        let key = (edge[0].min(edge[1]), edge[0].max(edge[1]));
+        if let Some((u, _, new)) = remapped_non_split_edges.get(&key).filter(|_| !on_beam) {
+            let turned = edge[0] != *u;
+            edge.copy_from_slice(new);
+            if turned {
+                edge.swap(0, 1);
+            }
+        }
+    };
+    for b in out.blocks.iter_mut().filter(|b| b.is_interface()) {
+        let half = b.nen() / 2;
+        b.conn.chunks_mut(half).for_each(follow);
+    }
+    for (name, edges) in &mut out.edge_sets {
+        if name.ends_with(":face1") || name.ends_with(":face2") {
+            edges.iter_mut().for_each(|e| follow(e));
+            let nodes: BTreeSet<usize> = edges.iter().flatten().copied().collect();
+            out.node_sets.insert(name.clone(), nodes.into_iter().collect());
+        }
+    }
+
     // Build IFACE4 or IFACE6 connectivity:
     // IFACE4: [f1_0, f1_1, f2_0, f2_1]
     // IFACE6: [f1_0, f1_1, f1_m, f2_0, f2_1, f2_m]
@@ -519,6 +550,29 @@ pub fn insert_joined_interface(
         }
     }
     Ok(out)
+}
+
+/// Put the first faces of an interface on the edges `held`, those of the structure it lies along,
+/// if it was inserted along `ground`, the same edges on nodes of the ground.
+pub fn hold_interface(mesh: &mut Mesh, tag: &str, ground: &[Vec<usize>], held: &[Vec<usize>]) {
+    let of_ground = ground.iter().flatten().copied();
+    let mut onto: HashMap<usize, usize> = of_ground.zip(held.iter().flatten().copied()).collect();
+    onto.retain(|from, to| from != to);
+    if onto.is_empty() {
+        return;
+    }
+    let shift = |n: &mut usize| *n = onto.get(n).copied().unwrap_or(*n);
+    let own = |b: &&mut ElementBlock| b.is_interface() && b.tag.as_deref() == Some(tag);
+    for b in mesh.blocks.iter_mut().filter(own) {
+        let half = b.nen() / 2;
+        b.conn.chunks_mut(half).step_by(2).flatten().for_each(shift);
+    }
+    let face = format!("{tag}:face1");
+    if let Some(edges) = mesh.edge_sets.get_mut(&face) {
+        edges.iter_mut().flatten().for_each(shift);
+        let nodes: BTreeSet<usize> = edges.iter().flatten().copied().collect();
+        mesh.node_sets.insert(face, nodes.into_iter().collect());
+    }
 }
 
 /// Summary of node/edge sets for convenience.

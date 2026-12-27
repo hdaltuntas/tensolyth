@@ -70,16 +70,19 @@ impl ElemType {
         matches!(self, ElemType::T6 | ElemType::Q8)
     }
 
-    /// VTK cell type ID for VTU export.
+    /// VTK cell type ID for VTU export. The faces of an interface touch, so it is a line.
     pub const fn vtk_type(self) -> u8 {
         match self {
             ElemType::T3 => 5,
             ElemType::T6 => 22,
             ElemType::Q4 => 9,
             ElemType::Q8 => 23,
-            ElemType::Beam2 | ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3 => 3,
-            ElemType::Iface4 => 9,
-            ElemType::Iface6 => 23,
+            ElemType::Beam2
+            | ElemType::Bar2
+            | ElemType::Bond4
+            | ElemType::Tendon3
+            | ElemType::Iface4 => 3,
+            ElemType::Iface6 => 21,
         }
     }
 }

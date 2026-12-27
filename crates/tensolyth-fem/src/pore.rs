@@ -10,9 +10,9 @@
 use crate::assembly::{active_beam_edges, beam_along, DofMap};
 use crate::elements::{edge_shape_1d, gauss_1d, BlockGeometry};
 use crate::seepage::{effective_saturation, solve_seepage_staged, SeepageResult, SeepageStage};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tensolyth_core::{Analysis, Drainage, ElemType, Result, TensoLythError, GAMMA_W};
-use tensolyth_model::{Fixity, MaterialSpec, Mesh, Suction, WaterCondition};
+use tensolyth_model::{ElementBlock, Fixity, MaterialSpec, Mesh, Suction, WaterCondition};
 
 /// Evaluate steady pore water pressures at all continuum Gauss points (treating all interfaces as active).
 pub fn evaluate_water(
@@ -364,8 +364,28 @@ pub(crate) fn free_surface_nodes(
         .collect()
 }
 
+/// An edge by where its ends are, which nodes on both sides of an interface share.
+fn place_of(mesh: &Mesh, a: usize, b: usize) -> [[u64; 2]; 2] {
+    let mut ends = [a, b].map(|n| mesh.coords[n].map(f64::to_bits));
+    ends.sort_unstable();
+    ends
+}
+
+/// Edges of the ground that is not there in a stage.
+fn edges_of_excavated(mesh: &Mesh, active_regions: &BTreeSet<i32>) -> HashSet<[[u64; 2]; 2]> {
+    let gone = |b: &ElementBlock| b.region.is_some_and(|r| !active_regions.contains(&r));
+    let blocks = mesh.continuum_blocks().filter(|(_, b)| gone(b));
+    let elements = blocks.flat_map(|(_, b)| b.conn.chunks(b.nen()).map(move |el| (b.etype, el)));
+    let edges = elements.flat_map(|(etype, el)| {
+        let corners = if matches!(etype, ElemType::Q4 | ElemType::Q8) { 4 } else { 3 };
+        (0..corners).map(move |i| place_of(mesh, el[i], el[(i + 1) % corners]))
+    });
+    edges.collect()
+}
+
 /// Add hydrostatic water pressure load on active submerged unrestrained exterior/excavation edges
-/// for both `WaterCondition::PiezoLine` and `WaterCondition::Seepage`.
+/// for both `WaterCondition::PiezoLine` and `WaterCondition::Seepage`. With `dry_excavations`, faces
+/// next to excavated ground get none.
 #[allow(clippy::too_many_arguments)]
 pub fn add_submerged_boundary_pressure(
     mesh: &Mesh,
@@ -375,6 +395,7 @@ pub fn add_submerged_boundary_pressure(
     active_structures: &BTreeSet<String>,
     fixities: &[Fixity],
     water: &WaterCondition,
+    dry_excavations: bool,
     seep_res: Option<&SeepageResult>,
     _interior_map: &HashMap<(usize, usize), [f64; 2]>,
     f_ext: &mut [f64],
@@ -402,8 +423,13 @@ pub fn add_submerged_boundary_pressure(
 
     let exposed = collect_active_exposed_edges(mesh, dm, active_regions, active_structures);
     let gpts = gauss_1d(3);
+    let dry =
+        if dry_excavations { edges_of_excavated(mesh, active_regions) } else { HashSet::new() };
 
     for (edge, cent) in exposed {
+        if dry.contains(&place_of(mesh, edge[0], edge[1])) {
+            continue;
+        }
         if matches!(water, WaterCondition::Seepage { .. })
             && !edge.iter().all(|&nid| seep_head_nodes[nid])
         {

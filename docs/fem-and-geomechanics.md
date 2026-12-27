@@ -15,13 +15,14 @@ All active continuum constitutive models implement `ConstitutiveModel: Send + Sy
 
 1. **Linear Elastic (`elastic.rs`):** Isotropic Hookean elasticity (`E, nu`).
 2. **Mohr-Coulomb (`mohr_coulomb.rs`):** Exact multi-surface active-set return mapping in sorted principal stress space (`s1 >= s2 >= s3`), handling single shear/tension planes, two-surface shear-shear and shear-tension edges, and three-surface corners/apices, including those where the tension cutoff meets the shear planes (optional Rankine apex `c * cot(phi)` or explicit tension cutoff `sig_t`, stabilized by `apex_stiffness_ratio`).
-3. **Drucker-Prager & Von Mises (`drucker_prager.rs`):** Smooth conical / cylindrical return mapping with inscribed, circumscribed, or plane-strain Mohr-Coulomb matching (`DpMatch`), linear isotropic hardening `h`, and exact equivalent plastic strain `q[0] = sqrt(2/3 * e_p : e_p)`. With softening (`h < 0`), the strength ends at zero, also within a step.
+3. **Drucker-Prager & Von Mises (`drucker_prager.rs`):** Smooth conical / cylindrical return mapping with inscribed, circumscribed, or plane-strain Mohr-Coulomb matching (`DpMatch`), linear isotropic hardening `h`, and exact equivalent plastic strain `q[0] = sqrt(2/3 * e_p : e_p)`. With softening (`h < 0`), the strength ends at zero, also within a step. A strength reduction divides `h` as well.
 4. **Generalized Hoek-Brown 2002 (`hoek_brown.rs`):**
    - Computes `(mb, s, a)` from `(GSI, mi, D)` with optional Hoek-Diederichs blast-disturbance modulus reduction (`MaterialSpec::with_disturbance`).
    - Uses guarded 1D Newton-bisection on the smooth main surface, exact analytical 1D reduction on left (`s1 == s2`) and right (`s2 == s3`) triaxial edges, and an explicit tensile-apex flow-cone check so compressive rock states never jump to the tensile apex.
 5. **Modified Cam-Clay (`mcc.rs`):**
    - Borja & Lee (1990) implicit logarithmic pressure-dependent elasticity (`K(p) = ((1 + e0)/kappa) * (p + p_min)`) coupled with a local damped 3x3 Newton solver in `(p, pc, dlam)`.
    - Includes the exact Borja-Lee hypoelastic derivative `dg_tr / d(dv) = beta * g_tr` in both elastic and elasto-plastic consistent tangents and projects tensile shallow-crust states cleanly onto the zero-confinement origin (`PlasticFlag::Apex`).
+   - The preconsolidation pressure is `OCR` times that of the initial stress. As for laws 6-9, `OCR` has no effect with gravity loading.
 6. **Hardening Soil (`hardening_soil.rs`):**
    - Hyperbolic shear hardening from `E50`, an elliptic cap for compression from `Eoed` and `K0nc`, and unloading with `Eur`. All stiffnesses follow the smaller compression with the exponent `m`, starting from `p_ref`. Dilation follows Rowe, without contraction below the critical state angle.
    - `SmallStrain` adds the stiffness `G0` at small strains, falling with the shear strain since the last turn of the loading (`gamma_07`).
@@ -54,6 +55,7 @@ Laws 6-9 return to all of their yield surfaces together (`surfaces.rs`) and use 
 - **Suction (`MaterialSpec::suction`):** Ignored by default. `Saturation` counts the effective saturation times the suction as effective stress (Bishop), and `Angle` counts `tan(phi_b) / tan(phi)` of it. Both stop at a limit. A strength reduction lowers `phi_b` like `phi`, so the strength from suction is divided by the factor as well.
 - **Submerged Ponded Water Tractions (`pore.rs`):**
   - `add_submerged_boundary_pressure` dynamically detects active exposed continuum faces (`count == 1` among active regions, including newly excavated submerged pit/trench floors and walls) in both `PiezoLine` and `Seepage` (`HeadBC`) modes while skipping normal-restrained far-field truncation boundaries.
+  - By default an excavation below the water table is full of water. `Stage::dry_excavations` pumps it dry: faces whose ground was taken out carry no water pressure, while lakes on ground that was never excavated stay. The water table itself does not change, so lower it below the floor of an open pit as well, or the floor is lifted.
 
 ## 4. Structural & Interface Elements (`structural.rs`, `assembly.rs`)
 

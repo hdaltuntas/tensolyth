@@ -3,7 +3,7 @@
 //! Bolts with the same tag share one property set (`BoltSpec`) and are installed together. A tieback
 //! uses two: its tag for the free length and `{tag}_bond` for the grouted part.
 
-use crate::{default_true, Drawing};
+use crate::{default_true, Drawing, RegionFace};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tensolyth_core::{Result, TensoLythError};
@@ -175,6 +175,24 @@ impl Drawing {
         Ok(())
     }
 
+    /// The head of every bolt and the far end of an end-anchored one must lie in the ground, or they
+    /// would hold on to the nearest node, wherever that is. `check_bond` looks after grouted parts.
+    pub(crate) fn check_bolt_ends(&self, faces: &[RegionFace]) -> Result<()> {
+        for bolt in &self.bolts {
+            let anchored = bolt.kind == BoltKind::EndAnchored && !bolt.across;
+            let ends = [("head", bolt.head)].into_iter();
+            for (what, p) in ends.chain(anchored.then_some(("anchor", bolt.anchor))) {
+                if self.point_in(faces, p).is_none() {
+                    return Err(TensoLythError::Cad(format!(
+                        "the {what} of bolt '{}' at ({:.2}, {:.2}) is outside the ground",
+                        bolt.name, p[0], p[1]
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Add the bolt elements to a mesh of `add_bolts_to_domain`, after all interfaces.
     pub(crate) fn add_bolt_elements(&self, mut mesh: Mesh) -> Result<Mesh> {
         for (i, bolt) in self.bolts.iter().enumerate() {
@@ -315,6 +333,23 @@ mod tests {
         let through_wall = [([6.0, 9.0], [12.0, 9.0])];
         d.add_bolts("a", BoltKind::FullyBonded, 0.0, &through_wall).unwrap();
         assert!(d.to_mesh(ElemType::T6).is_err());
+    }
+
+    #[test]
+    fn ends_outside_the_ground_are_refused() {
+        let mesh_with = |kind: BoltKind, axis: ([f64; 2], [f64; 2])| {
+            let mut d = walled_pit();
+            d.add_circular_tunnel("void", 15.0, 6.0, 1.5, 24);
+            d.add_bolts("a", kind, 2.0, &[axis]).unwrap();
+            d.to_mesh(ElemType::T6)
+        };
+        let ends = BoltKind::EndAnchored;
+        assert!(mesh_with(ends, ([15.0, 7.5], [15.0, 10.0])).is_ok(), "from the crown up");
+        assert!(mesh_with(ends, ([8.0, 12.0], [10.0, 10.0])).is_ok(), "from the surface down");
+        assert!(mesh_with(ends, ([15.0, 6.0], [15.0, 10.0])).is_err(), "head in the void");
+        assert!(mesh_with(ends, ([10.0, 13.0], [10.0, 9.0])).is_err(), "head above the ground");
+        assert!(mesh_with(ends, ([10.0, 9.0], [22.0, 9.0])).is_err(), "anchor beside the ground");
+        assert!(mesh_with(BoltKind::Tieback, ([15.0, 6.0], [10.0, 9.0])).is_err());
     }
 
     #[test]

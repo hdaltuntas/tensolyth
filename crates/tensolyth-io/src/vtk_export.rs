@@ -110,11 +110,8 @@ fn cells(mesh: &Mesh, stage: &StageResult) -> (Cells, Vec<String>) {
         for (e, el) in b.conn.chunks(b.nen()).enumerate() {
             // Lines in the ground; slip nodes have no place of their own, and the two faces of an
             // interface touch.
-            let (nodes, vtk) = match b.etype {
-                ElemType::Iface6 => (&el[..3], 21),
-                _ => (&el[..2], 3),
-            };
-            cells.add(nodes, vtk, b.etype, -1, structure);
+            let nodes = if b.etype == ElemType::Iface6 { &el[..3] } else { &el[..2] };
+            cells.add(nodes, b.etype.vtk_type(), b.etype, -1, structure);
             let Some(values) = cells.values.last_mut() else { continue };
             match b.etype {
                 ElemType::Beam2 => {

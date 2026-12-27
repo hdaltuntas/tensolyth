@@ -24,6 +24,10 @@ pub struct Stage {
     pub loads: Vec<StageLoad>,
     #[serde(default)]
     pub water: WaterCondition,
+    /// Excavations are pumped dry: water does not press on faces whose ground was taken out, even
+    /// below the water table. Faces that never had ground in front of them stay under water.
+    #[serde(default)]
+    pub dry_excavations: bool,
     #[serde(default = "default_one")]
     pub load_split: f64,
     #[serde(default)]
@@ -115,6 +119,7 @@ impl Stage {
             material_override: BTreeMap::new(),
             loads: Vec::new(),
             water: WaterCondition::None,
+            dry_excavations: false,
             load_split: 1.0,
             reset_displacements: false,
             displacements: Vec::new(),

@@ -139,6 +139,104 @@ fn water_in_the_pit_presses_on_the_bare_wall() {
 }
 
 #[test]
+fn a_dry_pit_has_no_water_on_its_faces() {
+    let (mut model, pit) = wall_model(soil());
+    let table = WaterCondition::piezo(vec![[0.0, 9.5]]).unwrap();
+    let mut dry = excavated("dry", &model, pit);
+    dry.dry_excavations = true;
+    dry.water = table.clone();
+    // Ground without a water table of its own leaves only the pressure on the faces.
+    let ground = model.materials.keys().next().unwrap().clone();
+    dry.pore_rules.insert(ground, tensolyth_model::PoreRule::Dry);
+    model.stages[0].water = table.clone();
+    model.initial.water = table;
+    let mut flooded = Stage { name: "flooded".into(), dry_excavations: false, ..dry.clone() };
+    let mut horizontal = |stage: Stage| -> f64 {
+        model.stages.truncate(1);
+        model.stages.push(stage);
+        let res = run_model(&model).unwrap();
+        res.stages[1].reactions.iter().map(|r| r[0]).sum()
+    };
+    let pushed = horizontal(flooded.clone());
+    let expected = -0.5 * GAMMA_W * 2.5 * 2.5;
+    assert!((pushed - expected).abs() < 0.01 * expected.abs(), "{pushed}, expected {expected}");
+    let free = horizontal(dry);
+    assert!(free.abs() < 0.01 * expected.abs(), "{free} of {expected} is left");
+
+    // A lake on ground that was never excavated stays.
+    flooded.dry_excavations = true;
+    flooded.active_regions = None;
+    flooded.active_structures.clear();
+    flooded.water = WaterCondition::piezo(vec![[0.0, 12.0]]).unwrap();
+    model.stages.truncate(1);
+    let lake = |model: &Model| -> f64 {
+        let res = run_model(model).unwrap();
+        res.stages[1].reactions.iter().map(|r| r[1]).sum()
+    };
+    let mut without = flooded.clone();
+    without.water = WaterCondition::None;
+    model.stages.push(flooded);
+    let wet = lake(&model);
+    model.stages[1] = without;
+    let load = wet - lake(&model);
+    assert!((load - 20.0 * 2.0 * GAMMA_W).abs() < 1.0, "the lake weighs {load}");
+}
+
+#[test]
+fn a_strut_on_the_pit_side_holds_the_wall() {
+    let forces: Vec<(f64, f64)> = [true, false]
+        .into_iter()
+        .map(|wall_first| {
+            let mut drawing = Drawing::new(1.0);
+            drawing.add_rectangle("soil", 1, 0.0, 0.0, 20.0, 10.0);
+            let mut lines = [
+                ("wall", vec![[8.0, 10.0], [8.0, 2.0]], CadLineKind::Pile),
+                ("strut", vec![[0.0, 9.0], [8.0, 9.0]], CadLineKind::Liner),
+            ];
+            if !wall_first {
+                lines.reverse();
+            }
+            for (name, line, kind) in lines {
+                drawing.add_line(name, line, kind);
+            }
+            drawing.add_line("bench", vec![[0.0, 6.0], [8.0, 6.0]], CadLineKind::Split);
+            let mut base = tensolyth_examples::surcharge_elastic().unwrap();
+            let name = base.materials.keys().next().unwrap().clone();
+            base.materials.insert(name, soil());
+            base.initial = InitialStress::k0_field(None, None);
+            base.stages = vec![Stage::new("initial")];
+            let mesh = drawing.remesh(ElemType::T6, Some(&base.mesh)).unwrap();
+            let mut model = transfer_model(&base, mesh);
+            model.stages[0].active_structures.clear();
+            for liner in model.liners.values_mut() {
+                liner.unit_weight = 0.0;
+            }
+            // The far end of the strut stands at the side of the model.
+            let end = model.mesh.node_sets["strut"].clone();
+            let end = end.into_iter().find(|&n| model.mesh.coords[n][0] == 0.0).unwrap();
+            model.mesh.node_sets.insert("strut_end".into(), vec![end]);
+            let faces = drawing.region_faces(Some(&model.mesh)).unwrap();
+            let pit = |p: [f64; 2]| faces.iter().find(|f| f.face.contains(p)).unwrap().region;
+            let gone = [pit([4.0, 9.5]), pit([4.0, 7.0])];
+            let all: BTreeSet<i32> = model.mesh.regions().into_iter().collect();
+            let mut dig = installed("dig");
+            dig.active_structures.insert("strut".into());
+            dig.active_regions = Some(all.into_iter().filter(|r| !gone.contains(r)).collect());
+            dig.fixities.push(tensolyth_model::Fixity::new("strut_end", true, true));
+            model.stages.push(dig);
+            let res = run_model(&model).unwrap();
+            let strut = &res.stages[1].beams["strut"];
+            let axial = strut.iter().flatten().map(|f| f[0]).fold(0.0, f64::min);
+            (axial, movement(&res.stages[0], &res.stages[1]))
+        })
+        .collect();
+    let [first, second] = forces[..] else { panic!() };
+    assert!(first.0 < -5.0, "the strut carries {first:?}");
+    assert!((first.0 - second.0).abs() < 0.02 * first.0.abs(), "{first:?} {second:?}");
+    assert!((first.1 - second.1).abs() < 0.02 * first.1, "{first:?} {second:?}");
+}
+
+#[test]
 fn weightless_backfill_starts_without_contact_stress() {
     let (mut model, pit) = wall_model(soil());
     let mut fill = MaterialSpec::elastic("fill", 1e4, 0.3, 0.0);

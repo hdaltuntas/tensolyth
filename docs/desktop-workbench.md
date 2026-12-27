@@ -54,7 +54,7 @@ Pretension is the tendon force before the ground and the wall yield to it, so th
 
 - **Regions:** Pick a material, `Excavate`, or `Restore`, then click regions or drag a window around them. Materials apply to all stages, from this stage on, or to this stage only. Right-clicking a region offers the same without a tool.
 - **Edges and corners (CAD mode):** Click to pick, double-click to follow a chain up to the next junction or sharp turn, or drag a window. `Free`, `Fix X`, `Fix Y`, and `Fix XY` replace the restraint of exactly the picked pieces in every stage. Loads (`qn`, `qt`, and a factor) and seepage conditions are added to this stage or to this and later ones. A seepage condition replaces a piezometric line in those stages.
-- **Piezometric line:** Draw it with the drafting tool of that name, right-click to finish, and drag its vertices with `Select / Edit`. Later stages with the same line follow.
+- **Piezometric line:** Draw it with the drafting tool of that name, right-click to finish, and drag its vertices with `Select / Edit`. Later stages with the same line follow. `Excavations are pumped dry` in the Stage Manager keeps the water off the faces of excavated ground, which are otherwise under water below the line.
 
 Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager lists loads and seepage conditions for editing and deleting.
 
@@ -80,7 +80,7 @@ Assigning in CAD mode meshes the drawing first if it changed. The Stage Manager 
 - **Drafting Aids & Keyboard Shortcuts:**
   - `OSNAP`, `ORTHO` (horizontal/vertical lock), `SNAP` (grid increment snap), and `GRID` overlay toggles in the bottom status bar.
   - `OSNAP` reaches 12 px and marks what it found: square for an endpoint, triangle for a midpoint, cross for an intersection, right angle for a perpendicular from the last point, and hourglass for the nearest point on an edge. With `SNAP` on, points on an edge go to where it crosses the grid. The `...` button chooses the kinds.
-  - `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`): Undo and redo of drawing and model edits in one order (up to 100 steps). Meshing is not a step; undoing past it brings the earlier mesh back.
+  - `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`): Undo and redo of drawing and model edits in one order (up to 100 steps). Meshing is not a step; undoing past it brings the earlier mesh back. Results stay when only names of stages or strengths that the solver does not use change.
   - `Esc`: Drop the command being typed, then cancel drafting, dragging, or Query Line picking.
   - **Right-click**, `Enter`, or the `Finish` button: Finish the active polygon or polyline. Clicking its first point closes a polygon.
   - **Command Line** (bottom right in CAD mode): Just start typing. It takes `x,y`, `@dx,dy`, and `@L<angle_deg` for the next point, `u` to take back the last one, and `c` or `close` to close the shape.

@@ -158,8 +158,8 @@ fn check_element_lists(model: &Model, st: &StageResult) -> std::result::Result<(
 }
 
 /// Largest member of a project that is read [bytes]. A damaged or malicious file can expand to far
-/// more than its size.
-const LARGEST_MEMBER: u64 = 8 << 30;
+/// more than its size. Archives as they are written here cannot hold larger members either.
+const LARGEST_MEMBER: u64 = u32::MAX as u64;
 
 /// Save a `Model` to pretty JSON.
 pub fn save_model_json(path: &Path, model: &Model) -> Result<()> {
@@ -176,6 +176,14 @@ pub fn load_model_json(path: &Path) -> Result<Model> {
         .map_err(|e| TensoLythError::Io(format!("JSON parse failed: {e}")))?;
     model.validate()?;
     Ok(model)
+}
+
+/// JSON that can be read back. Numbers that are not finite end up as `null`, which would make a
+/// file that does not open.
+fn readable<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> serde_json::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec_pretty(value)?;
+    serde_json::from_slice::<T>(&bytes)?;
+    Ok(bytes)
 }
 
 /// Save a full `ProjectBundle` (`manifest.json`, optional `drawing.json`, `model.json`,
@@ -215,10 +223,10 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
         };
         add("manifest.json", serde_json::to_vec_pretty(&manifest))?;
         if let Some(drawing) = &bundle.drawing {
-            add("drawing.json", serde_json::to_vec_pretty(drawing))?;
+            add("drawing.json", readable(drawing))?;
         }
         if let Some(model) = &bundle.model {
-            add("model.json", serde_json::to_vec_pretty(model))?;
+            add("model.json", readable(model))?;
         }
         if let Some(result) = &bundle.result {
             add("results.json", serde_json::to_vec(&without_arrays(result)))?;
@@ -238,8 +246,9 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
             }
         }
 
-        zip.finish().map_err(|e| TensoLythError::Io(format!("zip finish: {e}")))?;
-        Ok(())
+        let file = zip.finish().map_err(|e| TensoLythError::Io(format!("zip finish: {e}")))?;
+        // The new file replaces the old one only once all of it is on the disk.
+        file.sync_all().map_err(|e| TensoLythError::Io(format!("write failed: {e}")))
     })();
 
     if let Err(e) = write_res {
@@ -410,6 +419,22 @@ mod tests {
             change(&mut bad.stages[last]);
             assert!(validate_solve_result(&model, &bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_project_that_would_not_open_is_not_written() {
+        let model = tensolyth_examples::layered_k0().unwrap();
+        let path = std::env::temp_dir().join(format!("tlproj_{}_nan.tlproj", std::process::id()));
+        let mut drawing: Drawing = serde_json::from_str(DRAWING).unwrap();
+        let mut bundle = ProjectBundle { model: Some(model), ..Default::default() };
+        bundle.drawing = Some(drawing.clone());
+        save_project_bundle(&path, &bundle).unwrap();
+        drawing.mesh_size = f64::NAN;
+        bundle.drawing = Some(drawing);
+        assert!(save_project_bundle(&path, &bundle).is_err());
+        // What was there before is still there.
+        assert_eq!(load_project_bundle(&path).unwrap().drawing.unwrap().mesh_size, 1.5);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

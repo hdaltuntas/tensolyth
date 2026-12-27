@@ -175,6 +175,9 @@ fn stage_notes(s: &Stage) -> Vec<String> {
     notes.extend(
         s.pore_rules.iter().map(|(m, rule)| format!("pore pressure in {m}: {}", pore_rule(rule))),
     );
+    if s.dry_excavations {
+        notes.push("excavations pumped dry".into());
+    }
     notes.extend(
         s.core_support.iter().map(|(r, v)| format!("core {r} still supports {} %", number(*v))),
     );
@@ -532,8 +535,13 @@ fn solution(out: &mut String, model: &Model, result: &SolveResult) {
                 ],
                 Err(_) => ["–"; 3].map(String::from),
             };
-            let points = s.plastic.iter().flatten().count().max(1);
-            let yielding = s.plastic.iter().flatten().filter(|f| **f != Default::default()).count();
+            // Excavated ground has points too, which never yield.
+            let ground = model.mesh.blocks.iter().zip(&s.plastic);
+            let present = ground
+                .filter(|(b, _)| b.region.is_some_and(|r| s.active_regions.contains(&r)))
+                .flat_map(|(_, flags)| flags);
+            let points = present.clone().count().max(1);
+            let yielding = present.filter(|f| **f != Default::default()).count();
             vec![
                 (i + 1).to_string(),
                 s.name.clone(),
@@ -635,7 +643,10 @@ fn supports(out: &mut String, model: &Model, result: &SolveResult) {
             };
             let safety = [("concrete", SectionPart::Concrete), ("steel", SectionPart::Steel)]
                 .into_iter()
-                .filter_map(|(name, part)| Some(format!("{name} {:.2}", factor(part)?)));
+                .filter_map(|(name, part)| match factor(part)? {
+                    least if least.is_finite() => Some(format!("{name} {least:.2}")),
+                    _ => Some(format!("{name} without load")),
+                });
             let hinges = s.beam_plastic.get(tag).map(|p| p.iter().flatten().map(|r| r.abs()));
             let hinge = match hinges.map(|h| h.fold(0.0, f64::max)) {
                 Some(largest) if largest > 0.0 => number(1000.0 * largest),

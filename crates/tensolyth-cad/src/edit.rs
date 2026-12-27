@@ -216,6 +216,7 @@ impl Drawing {
         drawing.lines.iter_mut().flat_map(|l| &mut l.vertices).for_each(shift);
         drawing.bolts.iter_mut().for_each(|b| shift(&mut b.head));
         self.check_edit(&drawing)?;
+        drawing.refit_boundary_groups(self);
         Ok(HandleMove { drawing, load_points })
     }
 
@@ -317,17 +318,20 @@ impl Drawing {
 
     /// Take a vertex out of a line. Returns `false` if too little would be left of it.
     pub fn remove_line_vertex(&mut self, line: usize, vertex: usize) -> bool {
-        let v = &mut self.lines[line].vertices;
+        let v = &self.lines[line].vertices;
         let closed = v.len() > 3 && v.first() == v.last();
         if vertex >= v.len() || v.len() <= if closed { 4 } else { 2 } {
             return false;
         }
+        let before = self.clone();
+        let v = &mut self.lines[line].vertices;
         if closed && (vertex == 0 || vertex + 1 == v.len()) {
             v.pop();
             v[0] = v[v.len() - 1];
         } else {
             v.remove(vertex);
         }
+        self.refit_boundary_groups(&before);
         true
     }
 }

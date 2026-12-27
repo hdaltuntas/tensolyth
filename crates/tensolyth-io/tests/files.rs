@@ -3,6 +3,7 @@
 use base64::Engine;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use tensolyth_core::PlasticFlag;
 use tensolyth_fem::{run_model, strength_reduction, SolveResult, SrfOptions, StageResult};
 use tensolyth_io::*;
 use tensolyth_model::Model;
@@ -256,6 +257,20 @@ fn bolt_table_has_a_row_for_each_segment() {
 }
 
 #[test]
+fn node_table_has_the_reactions() {
+    let (model, result) = solved(tensolyth_examples::surcharge_elastic);
+    let dir = TempDir::new("nodes");
+    let path = dir.file("nodes.csv");
+    export_nodes_csv(&path, &model.mesh, &result.stages[0]).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.lines().next().unwrap().ends_with("pore,rx,ry"));
+    let last = |line: &str| line.rsplit(',').next().unwrap().parse::<f64>().unwrap();
+    let total: f64 = text.lines().skip(1).map(last).sum();
+    let expected: f64 = result.stages[0].reactions.iter().map(|r| r[1]).sum();
+    assert!(expected > 1.0 && (total - expected).abs() < 1e-4 * expected);
+}
+
+#[test]
 fn figures_show_the_stage() {
     let dir = TempDir::new("figures");
     let (model, result) = solved(tensolyth_examples::lined_tunnel);
@@ -308,6 +323,17 @@ fn report_covers_the_analysis() {
         !html.contains("Strength reduction") && !html.contains("NaN") && !html.contains(">inf")
     );
     assert_eq!(html.matches("<svg").count(), html.matches("</svg>").count());
+
+    // The share of yielding points counts the ground that is there.
+    let (dug, mut result) = solved(tensolyth_examples::rs2_intro_tunnel_trench);
+    let last = result.stages.last_mut().unwrap();
+    for (b, flags) in dug.mesh.blocks.iter().zip(&mut last.plastic) {
+        if b.region.is_some_and(|r| last.active_regions.contains(&r)) {
+            flags.fill(PlasticFlag::Shear);
+        }
+    }
+    assert!(dug.mesh.regions().len() > last.active_regions.len());
+    assert!(html_report(&dug, &result, None).contains("<td>100.0 %</td>"));
 
     let slope = tensolyth_examples::plaxis_bishop_slope().unwrap();
     let options = SrfOptions { tol: 0.2, f_max: 4.0, ..Default::default() };
