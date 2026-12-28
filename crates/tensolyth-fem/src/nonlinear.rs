@@ -324,8 +324,11 @@ where
             // residual much worse are taken.
             if failed && !settings.line_search {
                 let from = u_try.clone();
+                let limit = if iter == 0 { 2.0 * r_norm } else { 1.05 * r_norm };
                 let mut found = false;
-                for _ in 0..8 {
+                let mut best_alpha = alpha;
+                let mut best_r = f64::INFINITY;
+                for _ in 0..6 {
                     for (fi, &d) in free_dofs.iter().enumerate() {
                         u_try[d] = from[d] + alpha * ddu[fi];
                     }
@@ -333,11 +336,20 @@ where
                         let off = |&d: &usize| (f_ext_try[d] - ev.f_int[d]).powi(2);
                         free_dofs.iter().map(off).sum::<f64>().sqrt()
                     });
-                    if residual.is_ok_and(|r| r <= 1.05 * r_norm) {
-                        found = true;
-                        break;
+                    if let Ok(r) = residual {
+                        if r < best_r {
+                            best_r = r;
+                            best_alpha = alpha;
+                        }
+                        if r <= limit {
+                            found = true;
+                            break;
+                        }
                     }
                     alpha *= 0.5;
+                }
+                if !found && best_r.is_finite() {
+                    alpha = best_alpha;
                 }
                 u_try = from;
                 lost += usize::from(!found);
