@@ -322,10 +322,10 @@ where
             // Where little more than friction holds a piece of ground, full Newton steps overshoot
             // however small the load step is. After a failure, only steps that do not make the
             // residual much worse are taken.
-            if failed && !settings.line_search && iter > 0 {
+            if failed && !settings.line_search {
                 let from = u_try.clone();
                 let mut found = false;
-                for _ in 0..6 {
+                for _ in 0..8 {
                     for (fi, &d) in free_dofs.iter().enumerate() {
                         u_try[d] = from[d] + alpha * ddu[fi];
                     }
