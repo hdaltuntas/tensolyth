@@ -133,8 +133,13 @@ impl Drawing {
     }
 
     fn is_unused(&self, n: &str) -> bool {
+        let reserved = matches!(n, "bottom" | "top" | "left" | "right" | "all" | "boundary")
+            || n.starts_with("__")
+            || n.ends_with("_ifL")
+            || n.ends_with("_ifR");
         let is_bolt = |b: &CadBolt| b.name == n || b.tag() == n || bond_tag(b.tag()) == n;
-        !self.regions.iter().any(|r| r.name == n)
+        !reserved
+            && !self.regions.iter().any(|r| r.name == n)
             && !self.lines.iter().any(|l| l.name == n)
             && !self.bolts.iter().any(is_bolt)
             && !self.boundary_groups.iter().any(|g| g.name == n)
@@ -271,13 +276,15 @@ impl Drawing {
     /// Rename a region while keeping `material_assignments`, `disturbance_regions`,
     /// `edge_names`, and `boundary_groups` in sync.
     pub fn rename_region(&mut self, old: &str, new: &str) {
-        if old == new || new.trim().is_empty() || self.regions.iter().any(|r| r.name == new) {
+        if old == new || new.trim().is_empty() || !self.is_unused(new) {
             return;
         }
         let old_prefix = format!("{old}_edge_");
         let new_prefix = format!("{new}_edge_");
         let rename_edge = |name: &mut String| {
-            if let Some(rest) = name.strip_prefix(&old_prefix) {
+            if name == old {
+                *name = new.to_string();
+            } else if let Some(rest) = name.strip_prefix(&old_prefix) {
                 *name = format!("{new_prefix}{rest}");
             }
         };
@@ -469,7 +476,9 @@ impl Default for LiningSystem {
 impl LiningSystem {
     /// Strict validation of all lining parameters (Audit #8).
     pub fn validate(&self) -> Result<()> {
-        if self.thickness <= 0.0
+        if !self.thickness.is_finite()
+            || self.thickness <= 0.0
+            || !self.e_shotcrete.is_finite()
             || self.e_shotcrete <= 0.0
             || !(-1.0 < self.nu && self.nu < 0.5)
             || !self.unit_weight.is_finite()

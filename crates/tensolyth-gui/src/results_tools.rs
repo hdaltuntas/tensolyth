@@ -200,38 +200,53 @@ pub fn paint_beam_diagrams(
             let el = b.elem(e);
             let mut p0 = model.mesh.coords[el[0]];
             let mut p1 = model.mesh.coords[el[1]];
-            if stage.u[el[0]][0].is_finite() {
+            if stage.u[el[0]][0].is_finite() && stage.u[el[0]][1].is_finite() {
                 p0[0] += stage.u[el[0]][0] * deform_scale;
                 p0[1] += stage.u[el[0]][1] * deform_scale;
             }
-            if stage.u[el[1]][0].is_finite() {
+            if stage.u[el[1]][0].is_finite() && stage.u[el[1]][1].is_finite() {
                 p1[0] += stage.u[el[1]][0] * deform_scale;
                 p1[1] += stage.u[el[1]][1] * deform_scale;
             }
             let dx = p1[0] - p0[0];
             let dy = p1[1] - p0[1];
             let l = dx.hypot(dy);
-            if l < 1e-12 {
+            if !l.is_finite() || l < 1e-12 {
                 continue;
             }
             let nx = -dy / l;
             let ny = dx / l;
             let v0 = f[0][comp] * scale;
             let v1 = f[1][comp] * scale;
+            if !v0.is_finite() || !v1.is_finite() {
+                continue;
+            }
             let q0 = [p0[0] + nx * v0, p0[1] + ny * v0];
             let q1 = [p1[0] + nx * v1, p1[1] + ny * v1];
-
-            let poly = vec![
-                world_to_screen(p0),
-                world_to_screen(p1),
-                world_to_screen(q1),
-                world_to_screen(q0),
-            ];
-            painter.add(egui::Shape::convex_polygon(
-                poly,
-                fill_col,
-                egui::Stroke::new(1.2_f32, stroke_col),
-            ));
+            let stroke = egui::Stroke::new(1.2_f32, stroke_col);
+            if v0 * v1 < 0.0 {
+                let t = v0 / (v0 - v1);
+                let zero = [p0[0] + t * dx, p0[1] + t * dy];
+                let z = world_to_screen(zero);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![world_to_screen(p0), z, world_to_screen(q0)],
+                    fill_col,
+                    stroke,
+                ));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![z, world_to_screen(p1), world_to_screen(q1)],
+                    fill_col,
+                    stroke,
+                ));
+            } else {
+                let poly = vec![
+                    world_to_screen(p0),
+                    world_to_screen(p1),
+                    world_to_screen(q1),
+                    world_to_screen(q0),
+                ];
+                painter.add(egui::Shape::convex_polygon(poly, fill_col, stroke));
+            }
         }
     }
 }
@@ -296,9 +311,12 @@ pub fn paint_principal_arrows(
             let pr = principal_stresses(&mean);
             let ang = pr.angle_s1;
             let draw_pair = |val: f64, theta: f64| {
+                if !val.is_finite() || val.abs() <= 1e-12 * max_s {
+                    return;
+                }
                 let len = (14.0 * (val.abs() / max_s)).max(3.0) as f32;
                 let dir = egui::vec2(theta.cos() as f32, -(theta.sin() as f32)) * len;
-                let col = if val >= 0.0 {
+                let col = if val > 0.0 {
                     Color32::from_rgb(255, 90, 90) // tension = red
                 } else {
                     Color32::from_rgb(90, 210, 255) // compression = cyan
@@ -474,8 +492,12 @@ pub fn show_structures_window(
                     ui.colored_label(Color32::LIGHT_RED, text);
                 }
             }
+            let per =
+                if m.analysis == tensolyth_core::Analysis::Axisymmetric { "rad" } else { "m" };
             for (name, [fx, fy]) in &st.springs {
-                ui.label(format!("Spring '{name}' on the model: Fx = {fx:.1}, Fy = {fy:.1} kN/m"));
+                ui.label(format!(
+                    "Spring '{name}' on the model: Fx = {fx:.1}, Fy = {fy:.1} kN/{per}"
+                ));
             }
             show_bolt_chart(ui, &mut rw.layers, &bolt_profiles(m, st));
         });
@@ -724,6 +746,7 @@ pub fn show_interpret_window(
             if r.stages.is_empty() {
                 return;
             }
+            let stage_before = *selected_stage;
             ui.horizontal(|ui| {
                 if ui.button(if rw.interpret_playing { "Pause" } else { "Play Stages" }).clicked() {
                     rw.interpret_playing = !rw.interpret_playing;
@@ -735,7 +758,7 @@ pub fn show_interpret_window(
                     *selected_stage += 1;
                 }
             });
-            if rw.interpret_playing {
+            if rw.interpret_playing && r.stages.len() > 1 {
                 rw.interpret_timer += ui.input(|i| i.unstable_dt as f64);
                 if rw.interpret_timer >= 0.8 {
                     rw.interpret_timer = 0.0;
@@ -754,7 +777,7 @@ pub fn show_interpret_window(
                         let c = m.mesh.coords[nid];
                         let u = st.u[nid];
                         let fallback_sigs;
-                        let sigs = match cached_spr {
+                        let sigs = match cached_spr.filter(|_| *selected_stage == stage_before) {
                             Some(cs) if cs.len() == m.mesh.nn() => cs,
                             _ => {
                                 fallback_sigs = spr_stress(&m.mesh, st);
@@ -1010,8 +1033,10 @@ pub fn show_balance_audit_window(
                     }
                 };
                 if let Ok(b) = b_res {
+                    let per =
+                        if m.analysis == tensolyth_core::Analysis::Axisymmetric { "rad" } else { "m" };
                     ui.monospace(format!(
-                        "S{} '{}': R=({:+.2}, {:+.2}) kN/m | W={:.2} | dFy={:.3e} ({:.2e} rel){}",
+                        "S{} '{}': R=({:+.2}, {:+.2}) kN/{per} | W={:.2} | dFy={:.3e} ({:.2e} rel){}",
                         si + 1,
                         st.name,
                         b.reaction_sum[0],

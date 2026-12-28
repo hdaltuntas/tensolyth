@@ -73,15 +73,25 @@ pub(crate) fn assemble_springs(
         let mut total = [0.0; 2];
         match &spring.place {
             SpringPlace::Nodes(set) => {
+                let mut seen = std::collections::HashSet::new();
                 for &n in mesh.node_sets.get(set).into_iter().flatten() {
                     // Tied nodes share their unknowns, and one spring holds them.
-                    let Some(by) = moved(n).filter(|_| dm.owner_mask[n]) else { continue };
+                    let Some(by) = moved(n) else { continue };
+                    if !seen.insert(dm.u_dof[n][0]) {
+                        continue;
+                    }
+                    let r_fac = if analysis == Analysis::Axisymmetric {
+                        mesh.coords[n][0].max(0.0)
+                    } else {
+                        1.0
+                    };
                     for i in 0..2 {
                         let d = dm.u_dof[n][i];
-                        f_int[d] += spring.stiffness[i] * by[i];
-                        total[i] -= spring.stiffness[i] * by[i];
+                        let k_eff = spring.stiffness[i] * r_fac;
+                        f_int[d] += k_eff * by[i];
+                        total[i] -= k_eff * by[i];
                         if let Some(k) = k.as_deref_mut() {
-                            k.add(d, d, spring.stiffness[i]);
+                            k.add(d, d, k_eff);
                         }
                     }
                 }

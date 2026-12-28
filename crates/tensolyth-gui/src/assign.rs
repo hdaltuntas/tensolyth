@@ -30,6 +30,7 @@ impl Scope {
     }
 
     fn stages(self, selected: usize, count: usize) -> Range<usize> {
+        let selected = selected.min(count);
         match self {
             Self::ThisStage => selected..(selected + 1).min(count),
             Self::Onward => selected..count,
@@ -113,6 +114,7 @@ impl AssignState {
         self.tool = None;
         self.picked.clear();
         self.window_from = None;
+        self.menu_region = None;
     }
 
     /// What the active brush does to a region.
@@ -350,8 +352,10 @@ pub fn apply_to_regions(
                 for &r in regions {
                     if restore {
                         active.insert(r);
+                        stage.core_support.remove(&r);
                     } else {
                         active.remove(&r);
+                        stage.core_softening.remove(&r);
                     }
                 }
                 stage.active_regions = (active != all).then_some(active);
@@ -436,6 +440,9 @@ pub fn set_piezo_line(
     let range = scope.stages(selected, stages.len());
     for stage in &mut stages[range] {
         stage.water = water.clone();
+        if let Some(time) = &mut stage.time {
+            time.transient_seepage = false;
+        }
     }
     Ok(())
 }

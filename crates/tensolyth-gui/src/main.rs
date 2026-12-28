@@ -387,6 +387,12 @@ impl TensoLythApp {
         self.selected_stage = self.selected_stage.min(stages.saturating_sub(1));
         self.cad.drag = None;
         self.cad.selected = None;
+        self.assign.menu_region = None;
+        if let Some(crate::assign::AssignTool::Material(ref name)) = self.assign.tool {
+            if !self.model.as_ref().is_some_and(|m| m.materials.contains_key(name)) {
+                self.assign.stop();
+            }
+        }
         self.post_cache.clear_all();
         self.invalidate_results();
     }
@@ -423,6 +429,8 @@ impl TensoLythApp {
             return;
         }
         self.track_history();
+        let saved_drawing = self.drawing.clone();
+        let saved_model = self.model.clone();
         let Some(ref mut model) = self.model else { return };
         let picked = std::mem::take(&mut self.assign.picked);
         if let BoundaryCommand::Restrain(ux, uy) = command {
@@ -442,9 +450,14 @@ impl TensoLythApp {
             apply_to_boundary(&mut model.stages, &name, self.selected_stage, scope, command);
             self.drawing.prune_boundary_groups(model);
         }
+        // The mesh needs the new sets; roll back if remeshing fails.
+        if !self.remesh() {
+            self.drawing = saved_drawing;
+            self.seen_drawing = self.drawing.clone();
+            self.model = saved_model;
+            return;
+        }
         self.track_history();
-        // The mesh needs the new sets.
-        self.remesh();
     }
 
     /// Give the model the properties of newly drawn supports.
@@ -472,6 +485,8 @@ impl TensoLythApp {
             return;
         }
         self.track_history();
+        let saved_drawing = self.drawing.clone();
+        let saved_model = self.model.clone();
         let Some(ref mut model) = self.model else { return };
         let Some(node) = nearest_node(&model.mesh, at) else { return };
         let [fx, fy] = self.cad.point_force;
@@ -480,9 +495,13 @@ impl TensoLythApp {
         if !self.drawing.load_points.contains(&at) {
             self.drawing.load_points.push(at);
         }
-        self.track_history();
         if self.remesh() {
+            self.track_history();
             self.status_text = format!("Point load at ({:.2}, {:.2}).", at[0], at[1]);
+        } else {
+            self.drawing = saved_drawing;
+            self.seen_drawing = self.drawing.clone();
+            self.model = saved_model;
         }
     }
 
@@ -525,9 +544,11 @@ impl TensoLythApp {
         let mut notes = import.notes;
         if !import.water.is_empty() {
             let set = match self.model {
-                Some(ref mut m) => set_piezo_line(&mut m.stages, import.water, 0, Scope::Onward)
-                    .map_err(|e| e.to_string()),
-                None => Err("there is no model for it yet".into()),
+                Some(ref mut m) if self.mesh_from_drawing => {
+                    set_piezo_line(&mut m.stages, import.water, 0, Scope::Onward)
+                        .map_err(|e| e.to_string())
+                }
+                _ => Err("there is no model for this drawing yet".into()),
             };
             match set {
                 Ok(()) => self.invalidate_results(),
@@ -790,13 +811,19 @@ impl TensoLythApp {
         let ctx_prog = ctx.clone();
 
         std::thread::spawn(move || {
+            struct Wake(egui::Context);
+            impl Drop for Wake {
+                fn drop(&mut self) {
+                    self.0.request_repaint();
+                }
+            }
+            let _wake = Wake(ctx_done);
             let tx_p = tx.clone();
             let res = run_model_with_callbacks(&model, Some(&cancel), move |p| {
                 let _ = tx_p.send(WorkerMsg::Progress(p));
                 ctx_prog.request_repaint();
             });
             let _ = tx.send(WorkerMsg::Done(res));
-            ctx_done.request_repaint();
         });
     }
 
@@ -825,14 +852,20 @@ impl TensoLythApp {
         let ctx_done = ctx.clone();
 
         std::thread::spawn(move || {
-            let tx_p = tx.clone();
+            struct Wake(egui::Context);
+            impl Drop for Wake {
+                fn drop(&mut self) {
+                    self.0.request_repaint();
+                }
+            }
             let ctx_prog = ctx_done.clone();
+            let _wake = Wake(ctx_done);
+            let tx_p = tx.clone();
             let res = strength_reduction_with_progress(&model, &options, Some(&cancel), move |p| {
                 let _ = tx_p.send(WorkerMsg::Srf(p));
                 ctx_prog.request_repaint();
             });
             let _ = tx.send(WorkerMsg::SrfDone(res));
-            ctx_done.request_repaint();
         });
     }
 
@@ -2137,7 +2170,9 @@ impl TensoLythApp {
                 if ui.add_enabled(can_redo, egui::Button::new("Redo")).clicked() {
                     self.redo();
                 }
-                if !self.cad.draft_pts.is_empty() && ui.button("Finish").clicked() {
+                if !self.cad.draft_pts.is_empty()
+                    && ui.add_enabled(!self.solving, egui::Button::new("Finish")).clicked()
+                {
                     self.finish_draft();
                 }
             });
@@ -2605,8 +2640,12 @@ impl TensoLythApp {
                 changed |= show_material_editor(ctx, &mut self.editors, m);
                 changed |= show_stage_manager(ctx, &mut self.editors, m, &mut self.selected_stage);
                 changed |= show_boundary_editor(ctx, &mut self.editors, m);
-                changed |= show_structure_editor(ctx, &mut self.editors, m);
+                let struct_changed = show_structure_editor(ctx, &mut self.editors, m);
+                changed |= struct_changed;
                 changed |= show_project_properties(ctx, &mut self.editors, m);
+                if struct_changed {
+                    self.post_cache.quality = None;
+                }
                 if changed {
                     self.invalidate_results();
                 }

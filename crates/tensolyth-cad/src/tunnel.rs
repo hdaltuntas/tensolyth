@@ -61,7 +61,9 @@ impl Default for TunnelSection {
 
 impl TunnelSection {
     pub fn validate(&self) -> Result<()> {
-        if !self.radius.is_finite()
+        if !self.center[0].is_finite()
+            || !self.center[1].is_finite()
+            || !self.radius.is_finite()
             || self.radius <= 0.0
             || !(1..=3).contains(&self.parts)
             || !(12..=400).contains(&self.segments)
@@ -71,7 +73,10 @@ impl TunnelSection {
             ));
         }
         if self.shape == TunnelShape::Natm {
-            if self.wall_radius < self.radius
+            if !self.wall_radius.is_finite()
+                || !self.wall_height.is_finite()
+                || !self.invert_depth.is_finite()
+                || self.wall_radius < self.radius
                 || !(0.0 <= self.wall_height && self.wall_height < self.wall_radius)
                 || self.invert_depth < 0.0
             {
@@ -82,7 +87,7 @@ impl TunnelSection {
             let xb = (self.radius - self.wall_radius)
                 + (self.wall_radius * self.wall_radius - self.wall_height * self.wall_height)
                     .sqrt();
-            if xb <= 1e-9 {
+            if !(xb > 1e-9) || self.invert_depth > xb {
                 return Err(TensoLythError::Cad("TunnelSection: side walls meet or cross".into()));
             }
         }

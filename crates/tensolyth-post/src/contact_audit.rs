@@ -313,25 +313,30 @@ pub fn beam_force_profile(mesh: &Mesh, stage: &StageResult, tag: &str) -> Option
     let forces = stage.beams.get(tag)?;
     let block =
         mesh.blocks.iter().find(|b| b.etype == ElemType::Beam2 && b.tag.as_deref() == Some(tag))?;
+    let ends: Vec<[usize; 2]> =
+        (0..forces.len().min(block.ne())).map(|e| [block.elem(e)[0], block.elem(e)[1]]).collect();
     let mut s_acc = 0.0;
-    let mut s = Vec::with_capacity(block.ne() * 2);
-    let mut axial_n = Vec::with_capacity(block.ne() * 2);
-    let mut shear_v = Vec::with_capacity(block.ne() * 2);
-    let mut moment_m = Vec::with_capacity(block.ne() * 2);
-    for (e, f) in forces.iter().enumerate() {
-        let el = block.elem(e);
-        let p0 = mesh.coords[el[0]];
-        let p1 = mesh.coords[el[1]];
-        let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
-        s.push(s_acc);
-        axial_n.push(f[0][0]);
-        shear_v.push(f[0][1]);
-        moment_m.push(f[0][2]);
-        s_acc += l;
-        s.push(s_acc);
-        axial_n.push(f[1][0]);
-        shear_v.push(f[1][1]);
-        moment_m.push(f[1][2]);
+    let mut s = Vec::with_capacity(ends.len() * 2);
+    let mut axial_n = Vec::with_capacity(ends.len() * 2);
+    let mut shear_v = Vec::with_capacity(ends.len() * 2);
+    let mut moment_m = Vec::with_capacity(ends.len() * 2);
+    for chain in chains(&ends) {
+        for e in chain {
+            let f = forces[e];
+            let el = block.elem(e);
+            let p0 = mesh.coords[el[0]];
+            let p1 = mesh.coords[el[1]];
+            let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+            s.push(s_acc);
+            axial_n.push(f[0][0]);
+            shear_v.push(f[0][1]);
+            moment_m.push(f[0][2]);
+            s_acc += l;
+            s.push(s_acc);
+            axial_n.push(f[1][0]);
+            shear_v.push(f[1][1]);
+            moment_m.push(f[1][2]);
+        }
     }
     Some(BeamForceProfile { tag: tag.to_string(), s, axial_n, shear_v, moment_m })
 }

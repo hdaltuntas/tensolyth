@@ -255,8 +255,8 @@ where
             final_rel = rel_force;
             on_progress(lam_try, step_iters, rel_force);
 
-            // Check force convergence before solving if already converged (after at least 1 step or zero load).
-            if nf == 0 || (rel_force < settings.tol_force && (iter > 0 || rel_force < 1e-12)) {
+            // Check force convergence before solving if already converged (after at least 1 step or exact zero residual).
+            if nf == 0 || (rel_force < settings.tol_force && (iter > 0 || rel_force <= 1e-30)) {
                 converged = true;
                 break;
             }

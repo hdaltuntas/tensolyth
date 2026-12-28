@@ -90,6 +90,27 @@ pub fn build_edge_interior_map(
             }
         }
     }
+    // Propagate interior centroids across interface faces so edges on structural walls
+    // flanked by interfaces still resolve an unambiguous inward normal.
+    for (_, b) in mesh.structural_blocks() {
+        if !b.is_interface() {
+            continue;
+        }
+        let half = b.nen() / 2;
+        for el in b.conn.chunks(b.nen()) {
+            let k1 = if el[0] < el[1] { (el[0], el[1]) } else { (el[1], el[0]) };
+            let k2 = if el[half] < el[half + 1] {
+                (el[half], el[half + 1])
+            } else {
+                (el[half + 1], el[half])
+            };
+            if let Some(&c) = map.get(&k1) {
+                map.entry(k2).or_insert(c);
+            } else if let Some(&c) = map.get(&k2) {
+                map.entry(k1).or_insert(c);
+            }
+        }
+    }
     map
 }
 

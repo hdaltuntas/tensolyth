@@ -298,6 +298,7 @@ fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> 
         // polynomials across ALL adjacent elements sharing that mid-side node!
         let mut mid_sum: HashMap<usize, [f64; 4]> = HashMap::new();
         let mut mid_cnt: HashMap<usize, usize> = HashMap::new();
+        let mut mid_seen: BTreeSet<usize> = BTreeSet::new();
         for &bi in &reg_blocks {
             let b = &mesh.blocks[bi];
             if !b.etype.is_quadratic() {
@@ -312,6 +313,7 @@ fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> 
                 let el = b.elem(e);
                 for &(c0_i, c1_i, mid_i) in edge_defs {
                     let mid = el[mid_i];
+                    mid_seen.insert(mid);
                     let pm = mesh.coords[mid];
                     for &cn in &[el[c0_i], el[c1_i]] {
                         if let Some(&(origin, coeffs)) = corner_poly.get(&cn) {
@@ -328,9 +330,13 @@ fn recover_stress(mesh: &Mesh, stage: &StageResult, stress: &[Vec<Stress4>]) -> 
                 }
             }
         }
-        for (mid, sum_v) in mid_sum {
-            let c = mid_cnt[&mid] as f64;
-            reg_nodal.insert(mid, [sum_v[0] / c, sum_v[1] / c, sum_v[2] / c, sum_v[3] / c]);
+        for mid in mid_seen {
+            if let Some(sum_v) = mid_sum.get(&mid) {
+                let c = mid_cnt[&mid] as f64;
+                reg_nodal.insert(mid, [sum_v[0] / c, sum_v[1] / c, sum_v[2] / c, sum_v[3] / c]);
+            } else {
+                reg_nodal.insert(mid, fallback[mid]);
+            }
         }
 
         // Accumulate region-recovered stresses into global nodal array.

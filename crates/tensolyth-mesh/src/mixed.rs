@@ -15,7 +15,13 @@ pub fn rectangle_mixed(
     ny: usize,
     quadratic: bool,
 ) -> Result<Mesh> {
-    if lx <= 0.0 || ly <= 0.0 || nx_quad == 0 || nx_tri == 0 || ny == 0 {
+    if !lx.is_finite()
+        || !ly.is_finite()
+        || !(lx > 0.0 && ly > 0.0)
+        || nx_quad == 0
+        || nx_tri == 0
+        || ny == 0
+    {
         return Err(TensoLythError::Mesh(
             "rectangle_mixed requires positive dimensions and >= 1 divisions".into(),
         ));

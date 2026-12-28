@@ -283,7 +283,20 @@ impl Drawing {
                 )));
             }
         }
-        let collapsed = |v: &[[f64; 2]]| v.windows(2).any(|w| dist(w[0], w[1]) <= tol);
+        let collapsed = |v: &[[f64; 2]]| {
+            let n = v.len();
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    if i == 0 && j + 1 == n && n >= 4 {
+                        continue; // Closing vertex of a closed polyline loop.
+                    }
+                    if dist(v[i], v[j]) <= tol {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
         for (old, new) in self.lines.iter().zip(&edited.lines) {
             if collapsed(&new.vertices) && !collapsed(&old.vertices) {
                 return Err(TensoLythError::Cad(format!(
@@ -308,7 +321,11 @@ impl Drawing {
 
     pub fn remove_object(&mut self, object: CadObject) {
         match object {
-            CadObject::Region(i) => drop(self.regions.remove(i)),
+            CadObject::Region(i) => {
+                let removed = self.regions.remove(i);
+                self.material_assignments.remove(&removed.name);
+                self.disturbance_regions.retain(|n| n != &removed.name);
+            }
             CadObject::Line(i) => drop(self.lines.remove(i)),
             CadObject::Bolt(i) => drop(self.bolts.remove(i)),
             CadObject::Zone(i) => drop(self.refinement_zones.remove(i)),

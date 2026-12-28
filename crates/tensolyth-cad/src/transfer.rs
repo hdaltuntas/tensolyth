@@ -421,6 +421,36 @@ pub fn transfer_model_with_notes(old_model: &Model, mut new_mesh: Mesh) -> (Mode
             time.transient_seepage &= matches!(st.water, WaterCondition::Seepage { .. });
         }
     }
+    let mut prev_water = !matches!(initial.water, WaterCondition::None);
+    for st in &mut stages {
+        if let Some(time) = &mut st.time {
+            if time.transient_seepage && !prev_water {
+                time.transient_seepage = false;
+            }
+        }
+        prev_water = !matches!(st.water, WaterCondition::None);
+    }
+
+    let mut beam_tags = BTreeSet::new();
+    let mut bolt_tags = BTreeSet::new();
+    let mut iface_tags = BTreeSet::new();
+    for (_, b) in new_mesh.structural_blocks() {
+        if let Some(t) = b.tag.as_deref() {
+            if b.etype == ElemType::Beam2 {
+                beam_tags.insert(t);
+            } else if b.is_interface() {
+                iface_tags.insert(t);
+            } else {
+                bolt_tags.insert(t);
+            }
+        }
+    }
+    let mut liners = old_model.liners.clone();
+    liners.retain(|k, _| !iface_tags.contains(k.as_str()) && !bolt_tags.contains(k.as_str()));
+    let mut bolts = old_model.bolts.clone();
+    bolts.retain(|k, _| !beam_tags.contains(k.as_str()) && !iface_tags.contains(k.as_str()));
+    let mut interfaces = old_model.interfaces.clone();
+    interfaces.retain(|k, _| !beam_tags.contains(k.as_str()) && !bolt_tags.contains(k.as_str()));
 
     let mut model = Model {
         analysis: old_model.analysis,
@@ -432,9 +462,9 @@ pub fn transfer_model_with_notes(old_model: &Model, mut new_mesh: Mesh) -> (Mode
         stages,
         initial,
         settings: old_model.settings.clone(),
-        liners: old_model.liners.clone(),
-        bolts: old_model.bolts.clone(),
-        interfaces: old_model.interfaces.clone(),
+        liners,
+        bolts,
+        interfaces,
     };
     let old_tags: BTreeSet<&String> =
         old_model.mesh.structural_blocks().filter_map(|(_, b)| b.tag.as_ref()).collect();

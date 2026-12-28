@@ -193,9 +193,14 @@ impl ContourSettings {
             let mut refit = false;
             if let Some((lo, hi)) = self.custom.get_mut(&(field, sign)) {
                 ui.horizontal(|ui| {
-                    let speed = ((*hi - *lo).abs() * 0.005).max(1e-9);
-                    ui.add(egui::DragValue::new(lo).speed(speed).prefix("min: "));
-                    ui.add(egui::DragValue::new(hi).speed(speed).prefix("max: "));
+                    let span = (*hi - *lo).abs();
+                    let speed = if span.is_finite() { (span * 0.005).max(1e-9) } else { 1.0 };
+                    ui.add(
+                        egui::DragValue::new(lo).speed(speed).range(-1e12..=1e12).prefix("min: "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(hi).speed(speed).range(-1e12..=1e12).prefix("max: "),
+                    );
                     refit = ui.button("Fit").on_hover_text("Range over all stages").clicked();
                 });
             }

@@ -186,9 +186,19 @@ impl History {
     /// Take over a newly generated mesh and what it changed in the setup. Meshing is not a step of
     /// its own; the edits before it must have been tracked.
     pub fn meshed(&mut self, drawing: &Drawing, model: &Model) {
-        self.current = Self::new(drawing, Some(model), false, true).current;
+        let mut next = Self::new(drawing, Some(model), false, true).current;
         self.latest += 1;
-        self.current.revision = self.latest;
+        next.revision = self.latest;
+        if self.current.model.is_some() && !self.current.mesh_from_drawing {
+            let prev = std::mem::replace(&mut self.current, next);
+            self.undo.push(prev);
+            if self.undo.len() > MAX_STEPS {
+                self.undo.remove(0);
+            }
+        } else {
+            self.current = next;
+        }
+        self.redo.clear();
     }
 
     /// Number of the current state. Undo and redo bring the number back with the state.

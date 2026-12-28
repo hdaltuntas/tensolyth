@@ -46,6 +46,9 @@ impl Texture {
     /// Colour at a place given from 0 to 1, premultiplied, with components from 0 to 1.
     fn at(&self, u: f32, v: f32) -> [f32; 4] {
         let [w, h] = self.image.size;
+        if w == 0 || h == 0 || self.image.pixels.len() < w.saturating_mul(h) {
+            return [0.0; 4];
+        }
         let texel = |x: i64, y: i64| {
             let (x, y) = (x.clamp(0, w as i64 - 1), y.clamp(0, h as i64 - 1));
             self.image.pixels[y as usize * w + x as usize].to_array().map(|c| f32::from(c) / 255.0)
@@ -78,8 +81,10 @@ pub fn render(size: Vec2, scale: f32, draw: impl FnMut(&egui::Context)) -> Pictu
         Texture::update(&mut textures, *id, delta);
     }
 
-    let [width, height] = [size.x, size.y].map(|v| (v * scale).round().max(1.0) as usize);
-    let mut picture = Picture { width, height, pixels: vec![[0; 3]; width * height] };
+    let [width, height] =
+        [size.x, size.y].map(|v| (v * scale).round().clamp(1.0, 16384.0) as usize);
+    let len = width.checked_mul(height).unwrap_or(1);
+    let mut picture = Picture { width, height, pixels: vec![[0; 3]; len] };
     for part in ctx.tessellate(output.shapes, output.pixels_per_point) {
         let Primitive::Mesh(mesh) = part.primitive else { continue };
         let Some(texture) = textures.get(&mesh.texture_id) else { continue };

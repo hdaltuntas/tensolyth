@@ -74,6 +74,17 @@ impl CadBolt {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        if !self.head[0].is_finite()
+            || !self.head[1].is_finite()
+            || !self.anchor[0].is_finite()
+            || !self.anchor[1].is_finite()
+            || !(self.length() > 1e-9)
+        {
+            return Err(TensoLythError::Cad(format!(
+                "bolt '{}': endpoints must be finite and distinct",
+                self.name
+            )));
+        }
         let bonded = self.bonded_length;
         if self.kind == BoltKind::Tieback && !(0.0 < bonded && bonded < self.length()) {
             return Err(TensoLythError::Cad(format!(

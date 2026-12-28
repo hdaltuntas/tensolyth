@@ -9,8 +9,8 @@ use super::surfaces::{
     shares, Returned, Strength, Surface, STRENGTHS, V3,
 };
 use super::{
-    equivalent_plastic_strain_principal, isotropic_elastic_d, isotropic_principal_d, mat4_vec,
-    ConstitutiveModel, MaterialOutput,
+    equivalent_plastic_strain_principal, isotropic_elastic_d, mat4_vec, ConstitutiveModel,
+    MaterialOutput,
 };
 use tensolyth_core::{PlasticFlag, Result, Strain4, Stress4, Tangent4, TensoLythError};
 use tensolyth_model::ConstitutiveParams;
@@ -137,27 +137,33 @@ impl SoftSoil {
     /// returns the strain. The rate is that at the end of the step.
     fn creep(&self, s: &mut V3, pc: &mut f64, e: f64, mu: f64, days: f64) -> V3 {
         let trial = *s;
-        let d = isotropic_principal_d(e, self.nu);
+        let p_tr = mean(&trial);
+        let dev_tr = trial.map(|v| v - p_tr);
+        let k_bulk = e / (3.0 * (1.0 - 2.0 * self.nu));
+        let g_shear = e / (2.0 * (1.0 + self.nu));
         let mut out = [0.0; 3];
         for _ in 0..5 {
+            let p_cur = mean(s);
+            let base = (p_cur + self.a).max(LEAST);
             let normal = self.cap_normal(s);
             let volume: f64 = normal.iter().sum();
             if volume <= 1e-3 {
                 break; // At the critical state clay only shears.
             }
-            let flow = normal.map(|v| v / volume);
-            let back = d.map(|r| r[0] * flow[0] + r[1] * flow[1] + r[2] * flow[2]);
-            let at = |x: f64| [0, 1, 2].map(|k| trial[k] - x * back[k]);
+            let c_dev = 6.0 * g_shear / (self.m2 * base * volume);
+            let at = |x: f64| {
+                let p_x = p_tr - k_bulk * x;
+                let scale = 1.0 / (1.0 + x * c_dev);
+                dev_tr.map(|d| p_x + d * scale)
+            };
             let crept = |x: f64| {
                 let load = (self.equivalent(&at(x)) + self.a) / (*pc + self.a);
                 let log = load.max(1e-300).ln() - x / self.beta;
                 days * mu / AGE * (self.beta / mu * log).min(300.0).exp()
             };
-            // The rate falls as the strain grows, so there is one strain that fits. The clay cannot
-            // creep more than it takes to relieve the mean stress or the deviator.
-            let most = (mean(&trial) + self.a).max(0.0) / mean(&back);
-            let turn = deviator(&trial) / deviator(&back).max(1e-300);
-            let (mut lo, mut hi) = (0.0, if turn > 0.0 { most.min(turn) } else { most });
+            // The rate falls monotonically as the volumetric creep strain grows.
+            let most = (p_tr + self.a).max(0.0) / k_bulk;
+            let (mut lo, mut hi) = (0.0, most);
             for _ in 0..60 {
                 let x = 0.5 * (lo + hi);
                 if crept(x) > x {
@@ -166,8 +172,13 @@ impl SoftSoil {
                     hi = x;
                 }
             }
-            *s = at(lo);
-            out = flow.map(|v| v * lo);
+            let s_new = at(lo);
+            let p_new = mean(&s_new);
+            *s = s_new;
+            for k in 0..3 {
+                let dev_new = s_new[k] - p_new;
+                out[k] = lo / 3.0 + (dev_tr[k] - dev_new) / (2.0 * g_shear);
+            }
         }
         let volume: f64 = out.iter().sum();
         *pc = (*pc + self.a) * (volume / self.beta).exp() - self.a;

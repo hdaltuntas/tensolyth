@@ -968,8 +968,10 @@ pub fn show_stage_manager(
                             .desired_width(48.0),
                     );
                     if ui.button("+ Disp").clicked() && node_sets.contains(&ed.new_disp_set) {
-                        let ux = ed.new_disp_ux.trim().parse::<f64>().ok();
-                        let uy = ed.new_disp_uy.trim().parse::<f64>().ok();
+                        let ux =
+                            ed.new_disp_ux.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+                        let uy =
+                            ed.new_disp_uy.trim().parse::<f64>().ok().filter(|v| v.is_finite());
                         if ux.is_some() || uy.is_some() {
                             st.displacements.push(Displacement {
                                 node_set: ed.new_disp_set.clone(),
@@ -980,6 +982,19 @@ pub fn show_stage_manager(
                         }
                     }
                 });
+                let mut remove_disp: Option<usize> = None;
+                for (di, d) in st.displacements.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("{}: ux={:?}, uy={:?}", d.node_set, d.ux, d.uy));
+                        if ui.small_button("x").clicked() {
+                            remove_disp = Some(di);
+                        }
+                    });
+                }
+                if let Some(di) = remove_disp {
+                    st.displacements.remove(di);
+                    modified = true;
+                }
 
                 // Stage edge loads.
                 ui.separator();
@@ -1596,6 +1611,11 @@ pub fn show_project_properties(
                     .range(0.01..=1.0),
             )
             .changed();
+        if model.settings.dlam_min > model.settings.dlam_max {
+            model.settings.dlam_min = model.settings.dlam_max;
+        }
+        model.settings.dlam0 =
+            model.settings.dlam0.clamp(model.settings.dlam_min, model.settings.dlam_max);
         modified |= ui
             .add(
                 egui::DragValue::new(&mut model.settings.apex_stiffness_ratio)

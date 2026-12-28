@@ -77,9 +77,12 @@ impl ElemType {
             ElemType::T6 => 22,
             ElemType::Q4 => 9,
             ElemType::Q8 => 23,
-            ElemType::Beam2 | ElemType::Bar2 | ElemType::Bond4 | ElemType::Tendon3 => 3,
-            ElemType::Iface4 => 9,
-            ElemType::Iface6 => 23,
+            ElemType::Beam2
+            | ElemType::Bar2
+            | ElemType::Bond4
+            | ElemType::Tendon3
+            | ElemType::Iface4 => 3,
+            ElemType::Iface6 => 21,
         }
     }
 }

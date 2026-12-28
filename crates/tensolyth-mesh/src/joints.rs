@@ -104,7 +104,7 @@ pub fn insert_joints(mesh: &Mesh, joints: &[(&str, &str)]) -> Result<Mesh> {
     let mut kept_sets: HashSet<&str> = HashSet::new();
     for (_, b) in mesh.structural_blocks().filter(|(_, b)| !b.is_interface()) {
         kept_sets.extend(b.tag.as_deref());
-        if b.etype == ElemType::Beam2 {
+        if matches!(b.etype, ElemType::Beam2 | ElemType::Bar2) {
             beams.extend(b.conn.chunks(2).map(key));
         }
     }

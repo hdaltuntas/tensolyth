@@ -109,8 +109,7 @@ impl<'a> Rules<'a> {
                         m.gamma_unsat
                     }
                 };
-                let weight =
-                    |region: Option<i32>| wet(region.map_or(material, |r| self.materials[&r]));
+                let weight = |region: Option<i32>| region.map_or(0.0, |r| wet(self.materials[&r]));
                 self.above.as_ref().map_or(0.0, |a| ru * a.stress_at(at, |s| weight(s.region)))
             }
             PoreRule::Grid { points } => pore_pressure(material, from_grid(points, at) / GAMMA_W),

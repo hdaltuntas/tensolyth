@@ -54,6 +54,11 @@ impl DistanceSize {
         }
         let mut segments = Vec::new();
         for &(pts, closed) in lines {
+            if pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+                return Err(TensoLythError::Mesh(
+                    "DistanceSize line coordinates must be finite".into(),
+                ));
+            }
             if pts.len() < 2 {
                 continue;
             }
@@ -63,6 +68,11 @@ impl DistanceSize {
             if closed && pts.len() >= 3 {
                 segments.push((pts[pts.len() - 1], pts[0]));
             }
+        }
+        if points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            return Err(TensoLythError::Mesh(
+                "DistanceSize point coordinates must be finite".into(),
+            ));
         }
         if segments.is_empty() && points.is_empty() {
             return Err(TensoLythError::Mesh(
@@ -116,6 +126,15 @@ pub struct RefinementZone {
 
 impl RefinementZone {
     pub fn size_at(&self, x: f64, y: f64, h_bg: f64) -> f64 {
+        if !self.center[0].is_finite()
+            || !self.center[1].is_finite()
+            || !self.radius.is_finite()
+            || !(self.radius >= 0.0)
+            || !self.h_local.is_finite()
+            || !(self.h_local > 0.0)
+        {
+            return h_bg;
+        }
         let d = (x - self.center[0]).hypot(y - self.center[1]);
         if d <= self.radius {
             self.h_local.min(h_bg)
@@ -143,7 +162,15 @@ impl SizeField for CompositeSize {
     fn min_size(&self) -> f64 {
         let mut m = self.base.min_size();
         for z in &self.zones {
-            m = m.min(z.h_local);
+            if z.h_local.is_finite()
+                && z.h_local > 0.0
+                && z.radius.is_finite()
+                && z.radius >= 0.0
+                && z.center[0].is_finite()
+                && z.center[1].is_finite()
+            {
+                m = m.min(z.h_local);
+            }
         }
         m
     }

@@ -138,9 +138,10 @@ fn build_intact(
                 apex_stiffness_ratio,
             )?))
         }
-        ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, match_mode, h } => {
-            Ok(Box::new(DruckerPrager::from_mc(e, nu, c, phi, psi, match_mode, h)?))
-        }
+        ConstitutiveParams::DruckerPrager { e, nu, c, phi, psi, match_mode, h } => Ok(Box::new(
+            DruckerPrager::from_mc(e, nu, c, phi, psi, match_mode, h)?
+                .with_apex_ratio(apex_stiffness_ratio),
+        )),
         ConstitutiveParams::VonMises { e, nu, sy, h } => {
             Ok(Box::new(DruckerPrager::von_mises(e, nu, sy, h)?))
         }

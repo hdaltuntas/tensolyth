@@ -164,7 +164,12 @@ impl Domain {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        let tol = (1e-6 * (hi[0] - lo[0]).hypot(hi[1] - lo[1])).max(1e-9);
+        let span = if lo[0].is_finite() && hi[0].is_finite() {
+            (hi[0] - lo[0]).hypot(hi[1] - lo[1])
+        } else {
+            0.0
+        };
+        let tol = (1e-6 * span).max(1e-9);
         PlanarArrangement::build(&segments, &embedded, &points, tol)
     }
 

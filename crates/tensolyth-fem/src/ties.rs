@@ -59,16 +59,16 @@ impl Holds {
             }
         }
         if support.roller == Some(Roller::Normal) {
-            let normals = surface_normals(mesh, active, nodes);
+            let normals = surface_normals(mesh, dm, active, nodes);
             if normals.is_empty() && nodes.iter().any(|&n| dm.u_dof[n][0] != usize::MAX) {
                 return Err(TensoLythError::Model(format!(
                     "support '{}': its nodes do not lie along a surface to slide on",
                     support.node_set
                 )));
             }
-            for (n, directions) in normals {
+            for (dofs, directions) in normals {
                 for d in directions {
-                    self.add(dm.u_dof[n], d, 0.0);
+                    self.add(dofs, d, 0.0);
                 }
             }
         }
@@ -79,9 +79,10 @@ impl Holds {
 /// Directions across the outer edges between the given nodes. A node in a corner has two.
 fn surface_normals(
     mesh: &Mesh,
+    dm: &DofMap,
     active: &BTreeSet<i32>,
     nodes: &[usize],
-) -> BTreeMap<usize, Vec<Vec2>> {
+) -> Vec<([usize; 2], Vec<Vec2>)> {
     let wanted: BTreeSet<usize> = nodes.iter().copied().collect();
     let mut edges: HashMap<(usize, usize), (usize, Vec<usize>)> = HashMap::new();
     for (_, b) in mesh.continuum_blocks() {
@@ -102,13 +103,17 @@ fn surface_normals(
         .filter(|(count, e)| *count == 1 && e.iter().all(|n| wanted.contains(n)));
     let mut outer: Vec<Vec<usize>> = outer.map(|(_, e)| e).collect();
     outer.sort_unstable();
-    // Sums weighted by length, one for each face that meets at the node.
-    let mut sums: BTreeMap<usize, Vec<Vec2>> = BTreeMap::new();
+    // Sums weighted by length, one for each face that meets at the shared DOF.
+    let mut sums: BTreeMap<usize, ([usize; 2], Vec<Vec2>)> = BTreeMap::new();
     for edge in outer {
         let (a, b) = (mesh.coords[edge[0]], mesh.coords[edge[1]]);
         let across = [b[1] - a[1], a[0] - b[0]];
         for n in edge {
-            let faces = sums.entry(n).or_default();
+            let dofs = dm.u_dof[n];
+            if dofs[0] == usize::MAX {
+                continue;
+            }
+            let faces = &mut sums.entry(dofs[0]).or_insert_with(|| (dofs, Vec::new())).1;
             let size = |v: Vec2| v[0].hypot(v[1]);
             let same = |s: &&mut Vec2| {
                 s[0] * across[0] + s[1] * across[1] > 0.866 * size(**s) * size(across)
@@ -120,7 +125,7 @@ fn surface_normals(
         }
     }
     let unit = |v: Vec2| v.map(|c| c / v[0].hypot(v[1]));
-    sums.into_iter().map(|(n, faces)| (n, faces.into_iter().map(unit).collect())).collect()
+    sums.into_values().map(|(dofs, faces)| (dofs, faces.into_iter().map(unit).collect())).collect()
 }
 
 #[derive(Default)]

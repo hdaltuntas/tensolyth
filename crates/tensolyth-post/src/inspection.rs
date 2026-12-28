@@ -145,11 +145,14 @@ pub(crate) fn local_coords(
         }
         ElemType::T6 => {
             let det0 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+            let scale = (p1[0] - p0[0])
+                .hypot(p1[1] - p0[1])
+                .max((p2[0] - p0[0]).hypot(p2[1] - p0[1]))
+                .max(1.0);
+            let rel_pt = [pt[0] - p0[0], pt[1] - p0[1]];
             let (mut xi, mut eta) = if det0.abs() > 1e-24 {
-                let x0 =
-                    ((pt[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (pt[1] - p0[1])) / det0;
-                let y0 =
-                    ((p1[0] - p0[0]) * (pt[1] - p0[1]) - (pt[0] - p0[0]) * (p1[1] - p0[1])) / det0;
+                let x0 = (rel_pt[0] * (p2[1] - p0[1]) - (p2[0] - p0[0]) * rel_pt[1]) / det0;
+                let y0 = ((p1[0] - p0[0]) * rel_pt[1] - rel_pt[0] * (p1[1] - p0[1])) / det0;
                 (x0.clamp(0.0, 1.0), y0.clamp(0.0, 1.0))
             } else {
                 (1.0 / 3.0, 1.0 / 3.0)
@@ -160,7 +163,7 @@ pub(crate) fn local_coords(
                 let (mut x, mut y) = (0.0, 0.0);
                 let (mut j00, mut j01, mut j10, mut j11) = (0.0, 0.0, 0.0, 0.0);
                 for a in 0..n.len() {
-                    let c = mesh.coords[el[a]];
+                    let c = [mesh.coords[el[a]][0] - p0[0], mesh.coords[el[a]][1] - p0[1]];
                     x += n[a] * c[0];
                     y += n[a] * c[1];
                     j00 += dxi[a] * c[0];
@@ -168,8 +171,8 @@ pub(crate) fn local_coords(
                     j10 += dxi[a] * c[1];
                     j11 += deta[a] * c[1];
                 }
-                let (rx, ry) = (pt[0] - x, pt[1] - y);
-                if rx.hypot(ry) <= 1e-10 {
+                let (rx, ry) = (rel_pt[0] - x, rel_pt[1] - y);
+                if rx.hypot(ry) <= 1e-10 * scale {
                     converged = true;
                     break;
                 }
@@ -195,6 +198,11 @@ pub(crate) fn local_coords(
         ElemType::Q4 | ElemType::Q8 => {
             // Invert isoparametric `(xi, eta) in [-1, 1]^2` via 2x2 Newton-Raphson so Q4 bilinear
             // and Q8 serendipity quadratic midside nodes `el[4..8]` are interpolated exactly.
+            let scale = (p1[0] - p0[0])
+                .hypot(p1[1] - p0[1])
+                .max((p2[0] - p0[0]).hypot(p2[1] - p0[1]))
+                .max(1.0);
+            let rel_pt = [pt[0] - p0[0], pt[1] - p0[1]];
             let mut xi = 0.0_f64;
             let mut eta = 0.0_f64;
             let mut converged = false;
@@ -207,7 +215,7 @@ pub(crate) fn local_coords(
                 let mut j10 = 0.0;
                 let mut j11 = 0.0;
                 for a in 0..n.len() {
-                    let c = mesh.coords[el[a]];
+                    let c = [mesh.coords[el[a]][0] - p0[0], mesh.coords[el[a]][1] - p0[1]];
                     x += n[a] * c[0];
                     y += n[a] * c[1];
                     j00 += dxi[a] * c[0];
@@ -215,9 +223,9 @@ pub(crate) fn local_coords(
                     j10 += dxi[a] * c[1];
                     j11 += deta[a] * c[1];
                 }
-                let rx = pt[0] - x;
-                let ry = pt[1] - y;
-                if rx.hypot(ry) <= 1e-10 {
+                let rx = rel_pt[0] - x;
+                let ry = rel_pt[1] - y;
+                if rx.hypot(ry) <= 1e-10 * scale {
                     converged = true;
                     break;
                 }
@@ -227,7 +235,7 @@ pub(crate) fn local_coords(
                 }
                 xi += (j11 * rx - j01 * ry) / det;
                 eta += (-j10 * rx + j00 * ry) / det;
-                if xi.abs() > 2.5 || eta.abs() > 2.5 {
+                if !xi.is_finite() || !eta.is_finite() || xi.abs() > 2.5 || eta.abs() > 2.5 {
                     return None;
                 }
             }
@@ -254,5 +262,21 @@ mod tests {
         assert_eq!(spread(&line[..2], 5).len(), 5);
         // A point clicked twice adds nothing.
         assert_eq!(spread(&[[0.0; 2], [0.0; 2], [1.0, 0.0]], 3).len(), 3);
+    }
+
+    #[test]
+    fn local_coords_handles_utm_quad() {
+        let x0 = 500_000.0;
+        let y0 = 4_500_000.0;
+        let mesh = Mesh::new(
+            vec![[x0, y0], [x0 + 2.0, y0], [x0 + 2.0, y0 + 2.0], [x0, y0 + 2.0]],
+            vec![tensolyth_model::ElementBlock::new(ElemType::Q4, vec![0, 1, 2, 3], Some(1), None)
+                .unwrap()],
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        );
+        let (xi, eta) =
+            local_coords(&mesh, ElemType::Q4, &[0, 1, 2, 3], [x0 + 1.5, y0 + 0.5]).unwrap();
+        assert!((xi - 0.5).abs() < 1e-9 && (eta + 0.5).abs() < 1e-9, "({xi}, {eta})");
     }
 }

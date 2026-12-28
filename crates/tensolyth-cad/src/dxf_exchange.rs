@@ -288,6 +288,9 @@ fn join_pieces(mut pieces: Vec<Vec<[f64; 2]>>, tol: f64) -> Vec<Vec<[f64; 2]>> {
 /// Import lines, polylines, arcs, circles, and splines. Coordinates are multiplied by `scale` and
 /// then taken as metres.
 pub fn import_dxf(path: &Path, scale: f64) -> Result<DxfImport> {
+    if !scale.is_finite() || !(scale > 0.0) {
+        return Err(TensoLythError::Cad("DXF scale must be finite and positive".into()));
+    }
     let file = dxf::Drawing::load_file(path)
         .map_err(|e| TensoLythError::Cad(format!("DXF load failed: {e}")))?;
     let mut out = DxfImport { drawing: Drawing::new(1.0), ..Default::default() };
@@ -306,6 +309,9 @@ pub fn import_dxf(path: &Path, scale: f64) -> Result<DxfImport> {
             continue;
         };
         shape.points.iter_mut().flatten().for_each(|v| *v *= scale);
+        if shape.points.iter().flatten().any(|v| !v.is_finite()) {
+            continue;
+        }
         let layer = &entity.common.layer;
         match layers.iter_mut().find(|(name, _)| name == layer) {
             Some((_, shapes)) => shapes.push(shape),

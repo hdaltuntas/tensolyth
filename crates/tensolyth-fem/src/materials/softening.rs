@@ -84,12 +84,30 @@ fn weakened(
             &ConstitutiveParams::MohrCoulomb { e, nu, c, phi, psi, sig_t, rankine_at_apex },
             ResidualStrength::MohrCoulomb { c: c_r, phi: phi_r, psi: psi_r, sig_t: t_r },
         ) => {
-            // Without a tension cutoff there is none to weaken.
-            let sig_t = sig_t.map(|t| mix(t, t_r.min(t)));
-            let phi = mix(phi, phi_r);
-            let psi = mix(psi, psi_r).min(phi);
-            let c = mix(c, c_r);
-            Ok(Box::new(MohrCoulomb::new(e, nu, c, phi, psi, sig_t, rankine_at_apex, apex)?))
+            let phi_now = mix(phi, phi_r);
+            let psi_now = mix(psi, psi_r).min(phi_now);
+            let c_now = mix(c, c_r);
+            let (sig_t_now, rankine_now) = if let Some(t) = sig_t {
+                (Some(mix(t, t_r.min(t))), false)
+            } else if rankine_at_apex {
+                let peak_t = if phi > 1e-9 { c / phi.to_radians().tan() } else { 0.0 };
+                let t_now = mix(peak_t, t_r.min(peak_t));
+                let apex_now =
+                    if phi_now > 1e-9 { c_now / phi_now.to_radians().tan() } else { t_now };
+                (Some(t_now.min(apex_now)), false)
+            } else {
+                (None, false)
+            };
+            Ok(Box::new(MohrCoulomb::new(
+                e,
+                nu,
+                c_now,
+                phi_now,
+                psi_now,
+                sig_t_now,
+                rankine_now,
+                apex,
+            )?))
         }
         (
             &ConstitutiveParams::HoekBrown { e, nu, sigci, gsi, mi, d, psi },

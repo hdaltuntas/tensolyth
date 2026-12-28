@@ -45,19 +45,24 @@ pub fn boundary_edges(mesh: &Mesh) -> Vec<Vec<usize>> {
 /// If `join_interfaces` is true, nodes belonging to paired interface faces are excluded from
 /// being classified as exterior boundaries (useful for region-aware SPR).
 pub fn boundary_nodes(mesh: &Mesh, join_interfaces: bool) -> BTreeSet<usize> {
-    let mut iface_nodes = BTreeSet::new();
+    let mut iface_edges = BTreeSet::new();
     if join_interfaces {
         for (_, b) in mesh.structural_blocks() {
             if b.is_interface() {
-                for &n in &b.conn {
-                    iface_nodes.insert(n);
+                let half = b.nen() / 2;
+                for el in b.conn.chunks(b.nen()) {
+                    for face in el.chunks(half) {
+                        let (a, c) = (face[0], face[1]);
+                        iface_edges.insert(if a < c { (a, c) } else { (c, a) });
+                    }
                 }
             }
         }
     }
     let mut out = BTreeSet::new();
     for edge in boundary_edges(mesh) {
-        if join_interfaces && edge.iter().all(|n| iface_nodes.contains(n)) {
+        let key = if edge[0] < edge[1] { (edge[0], edge[1]) } else { (edge[1], edge[0]) };
+        if join_interfaces && iface_edges.contains(&key) {
             continue;
         }
         for n in edge {

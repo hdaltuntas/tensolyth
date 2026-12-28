@@ -81,6 +81,9 @@ const FOOTER: f64 = 44.0;
 
 /// Length for a scale bar: 1, 2, or 5 times a power of ten, at most `limit`.
 pub fn round_length(limit: f64) -> f64 {
+    if !limit.is_finite() || !(limit > 0.0) {
+        return 1.0;
+    }
     let power = 10_f64.powf(limit.log10().floor());
     [5.0, 2.0, 1.0].map(|m| m * power).into_iter().find(|&l| l <= limit).unwrap_or(power)
 }
@@ -398,7 +401,8 @@ pub(crate) fn chart_svg(title: &str, x: &str, y: &str, series: &[Series]) -> Str
     const SIZE: [f64; 2] = [640.0, 230.0];
     const FROM: [f64; 2] = [74.0, 34.0];
     const TO: [f64; 2] = [624.0, 186.0];
-    let all = || series.iter().flat_map(|s| &s.points).filter(|p| p[1].is_finite());
+    let all =
+        || series.iter().flat_map(|s| &s.points).filter(|p| p[0].is_finite() && p[1].is_finite());
     let xs = widen(value_range(all().map(|p| p[0])).unwrap_or((0.0, 1.0)));
     let ys = widen(value_range(all().map(|p| p[1]).chain([0.0])).unwrap_or((0.0, 1.0)));
     let place = |p: [f64; 2]| {
@@ -439,7 +443,7 @@ pub(crate) fn chart_svg(title: &str, x: &str, y: &str, series: &[Series]) -> Str
         let mut d = String::new();
         let mut pen = "M";
         for &p in &s.points {
-            if !p[1].is_finite() {
+            if !p[0].is_finite() || !p[1].is_finite() {
                 pen = "M";
                 continue;
             }

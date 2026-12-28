@@ -80,12 +80,15 @@ impl Joint {
         if slip > tol && rate > 0.0 && fits(after(u)) && after(u)[1] * sign >= -tol {
             return Some((u, PlasticFlag::Shear));
         }
-        let u = [open / k[0][0], 0.0];
-        if open > tol && fits(after(u)) {
-            return Some((u, PlasticFlag::Tension));
+        let u_open = [open / k[0][0], 0.0];
+        let t_open = after(u_open);
+        if open > tol && fits(t_open) {
+            return Some((u_open, PlasticFlag::Tension));
         }
+        let corner_sign =
+            if open > tol && t_open[1].abs() > tol { t_open[1].signum() } else { sign };
         let left = (self.c - self.sig_t * self.tan_phi).max(0.0);
-        let u = solve_small(*k, [t[0] - self.sig_t, t[1] - sign * left])?;
+        let u = solve_small(*k, [t[0] - self.sig_t, t[1] - corner_sign * left])?;
         Some((u, PlasticFlag::Tension))
     }
 }
@@ -180,11 +183,18 @@ impl ConstitutiveModel for JointedRock {
 
     fn strength_factor(&self, sig: &Stress4, q: &[f64]) -> Option<f64> {
         let p = (sig[0] + sig[1] + sig[2]) / 3.0;
+        let ratio = |cap: f64, dem: f64, tol: f64| {
+            if dem <= tol && dem <= cap + tol {
+                super::MAX_STRENGTH_FACTOR
+            } else {
+                strength_ratio(cap, dem, tol)
+            }
+        };
         let of_joint = |j: &Joint| {
             let [sn, tau] = j.traction(sig);
             let tol = 1e-7 * (p.abs() + tau.abs()).max(j.c).max(1.0);
-            let slip = strength_ratio(j.c - p * j.tan_phi, tau.abs() + (sn - p) * j.tan_phi, tol);
-            slip.min(strength_ratio(j.sig_t - p, sn - p, tol))
+            let slip = ratio(j.c - p * j.tan_phi, tau.abs() + (sn - p) * j.tan_phi, tol);
+            slip.min(ratio(j.sig_t - p, sn - p, tol))
         };
         let rock = self.rock.strength_factor(sig, q.get(1..).unwrap_or(&[]));
         self.joints.iter().map(of_joint).chain(rock).min_by(f64::total_cmp)

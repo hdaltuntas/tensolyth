@@ -191,7 +191,31 @@ impl Model {
                     ));
                 }
             }
-            if let Some((ni, c)) = self.mesh.coords.iter().enumerate().find(|(_, c)| c[0] < -1e-9) {
+            if self.initial.mode == InitialStressMode::K0Field {
+                if let Some(k0_z) = self.initial.k0_z {
+                    let k0_x = self.initial.k0.unwrap_or(k0_z);
+                    if (k0_z - k0_x).abs() > 1e-9 * k0_x.abs().max(1.0) {
+                        return Err(TensoLythError::Model(
+                            "axisymmetric K0Field requires k0_z == k0".into(),
+                        ));
+                    }
+                }
+                if (self.initial.locked[0] - self.initial.locked[1]).abs()
+                    > 1e-9 * self.initial.locked[0].abs().max(self.initial.locked[1].abs()).max(1.0)
+                {
+                    return Err(TensoLythError::Model(
+                        "axisymmetric K0Field requires equal in-plane and hoop locked stress"
+                            .into(),
+                    ));
+                }
+            }
+            if let Some(s) = self.stages.iter().find(|s| s.seismic_kh.abs() > 1e-12) {
+                return Err(TensoLythError::Model(format!(
+                    "stage '{}': horizontal seismic_kh is not axisymmetric",
+                    s.name
+                )));
+            }
+            if let Some((ni, c)) = self.mesh.coords.iter().enumerate().find(|(_, c)| c[0] < 0.0) {
                 return Err(TensoLythError::Model(format!(
                     "axisymmetric mesh node {ni} has negative radius x = {:.4}",
                     c[0]

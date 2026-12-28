@@ -47,7 +47,14 @@ impl TensoLythApp {
 
     /// Mouse input of the select tool.
     pub fn edit_on_canvas(&mut self, rect: egui::Rect, response: &egui::Response) {
-        let Some(pos) = response.interact_pointer_pos().filter(|_| self.selecting()) else {
+        if !self.selecting() {
+            return;
+        }
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            self.drop_dragged();
+            return;
+        }
+        let Some(pos) = response.interact_pointer_pos() else {
             return;
         };
         let at = self.screen_to_world(rect, pos);
@@ -57,8 +64,6 @@ impl TensoLythApp {
             self.start_drag(self.screen_to_world(rect, pressed), tolerance);
         } else if response.dragged_by(egui::PointerButton::Primary) {
             self.drag_to(at);
-        } else if response.drag_stopped() {
-            self.drop_dragged();
         } else if response.clicked_by(egui::PointerButton::Primary) {
             self.select_at(at, tolerance);
         }

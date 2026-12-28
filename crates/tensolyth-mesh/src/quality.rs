@@ -55,11 +55,7 @@ pub fn mesh_quality(mesh: &Mesh) -> MeshQuality {
                 let by = corners[i + 1][1] - p0[1];
                 area += 0.5 * (ax * by - ay * bx);
             }
-            if area <= 0.0 || !(least > 0.0) {
-                invalid += 1;
-            }
-            min_area = min_area.min(area);
-
+            let mut concave = false;
             for i in 0..nc {
                 let prev = corners[(i + nc - 1) % nc];
                 let curr = corners[i];
@@ -71,11 +67,23 @@ pub fn mesh_quality(mesh: &Mesh) -> MeshQuality {
                 edges_len.push(l2);
                 if l1 > 0.0 && l2 > 0.0 {
                     let cos_a = ((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)).clamp(-1.0, 1.0);
-                    let deg = cos_a.acos().to_degrees();
+                    let mut deg = cos_a.acos().to_degrees();
+                    // For a CCW polygon, (next - curr) x (prev - curr) > 0 at a convex corner.
+                    let cross = v2[0] * v1[1] - v2[1] * v1[0];
+                    if cross <= 0.0 {
+                        concave = true;
+                        if cross < 0.0 {
+                            deg = 360.0 - deg;
+                        }
+                    }
                     min_angle = min_angle.min(deg);
                     max_angle = max_angle.max(deg);
                 }
             }
+            if area <= 0.0 || !(least > 0.0) || concave {
+                invalid += 1;
+            }
+            min_area = min_area.min(area);
             let lmin = edges_len.iter().copied().fold(f64::INFINITY, f64::min);
             let lmax = edges_len.iter().copied().fold(0.0_f64, f64::max);
             if lmin > 0.0 {

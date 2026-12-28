@@ -473,7 +473,13 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
 
     let parts = &shown.segments;
     // The part closest to yielding; the free length and the grout may have different limits.
-    let used = |s: &tensolyth_post::BoltSegment| s.axial.abs() / s.axial_limit;
+    let used = |s: &tensolyth_post::BoltSegment| {
+        if s.axial_limit > 0.0 {
+            s.axial.abs() / s.axial_limit
+        } else {
+            0.0
+        }
+    };
     let Some(most) = parts.iter().max_by(|a, b| used(a).total_cmp(&used(b))) else { return };
     let share = 100.0 * used(most);
     ui.label(format!(
@@ -510,9 +516,27 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
     let largest = bond().map(|(_, q)| q.abs()).fold(0.0, f64::max);
     let limits =
         || grouted.iter().filter_map(|p| Some(p.s.into_iter().zip(p.bond_limit?))).flatten();
-    let used = bond().zip(limits()).map(|((_, q), (_, l))| q.abs() / l).fold(0.0, f64::max);
+    let mut has_limit = false;
+    let mut used = 0.0_f64;
+    for p in &grouted {
+        if let (Some(b), Some(l)) = (p.bond, p.bond_limit) {
+            has_limit = true;
+            for (q, lim) in b.into_iter().zip(l) {
+                if lim > 0.0 {
+                    used = used.max(q.abs() / lim);
+                }
+            }
+        }
+    }
     let slips = if grouted.iter().any(|p| p.slips()) { ", slips" } else { "" };
-    ui.label(format!("Largest bond: {largest:.1} kN/m. Largest use: {:.0} %{slips}", 100.0 * used));
+    if has_limit {
+        ui.label(format!(
+            "Largest bond: {largest:.1} kN/m. Largest use: {:.0} %{slips}",
+            100.0 * used
+        ));
+    } else {
+        ui.label(format!("Largest bond: {largest:.1} kN/m.{slips}"));
+    }
     Plot::new("bolt_bond")
         .height(150.0)
         .x_axis_label("Distance from head [m]")
@@ -522,7 +546,7 @@ pub fn show_bolt_chart(ui: &mut egui::Ui, layers: &mut Layers, bolts: &[BoltProf
         .include_y(0.0)
         .show(ui, |plot| {
             plot.line(line(bond().map(|(s, q)| [s, q.abs()]), AQUA, "Grout bond [kN/m]"));
-            if used > 0.5 {
+            if has_limit && used > 0.5 {
                 let limit = line(limits().map(|(s, l)| [s, l]), YIELD, "Bond strength");
                 plot.line(limit.style(LineStyle::dashed_loose()));
             }

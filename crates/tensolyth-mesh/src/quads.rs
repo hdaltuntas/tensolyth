@@ -155,13 +155,43 @@ pub(crate) fn triangles_to_quads(
     }
 
     let nodes = middles.nodes;
+    // If an arc midpoint intrudes past a neighbouring quad center, straighten that edge back to its chord.
+    let mut bad_mids = Vec::new();
+    for b in &blocks {
+        for el in b.conn.chunks(4) {
+            let c = [coords[el[0]], coords[el[1]], coords[el[2]], coords[el[3]]];
+            let invalid = (0..4).any(|i| {
+                let p = c[(i + 3) % 4];
+                let q = c[i];
+                let r = c[(i + 1) % 4];
+                (r[0] - q[0]) * (p[1] - q[1]) - (r[1] - q[1]) * (p[0] - q[0]) <= 0.0
+            });
+            if invalid {
+                bad_mids.push(el[1]);
+                bad_mids.push(el[3]);
+            }
+        }
+    }
+    let mut straightened = BTreeSet::new();
+    if !bad_mids.is_empty() {
+        let bad: BTreeSet<usize> = bad_mids.into_iter().collect();
+        for (&(a, b), &m) in &nodes {
+            if bad.contains(&m) && arcs.contains_key(&(a, b)) {
+                coords[m] =
+                    [0.5 * (coords[a][0] + coords[b][0]), 0.5 * (coords[a][1] + coords[b][1])];
+                straightened.insert((a, b));
+            }
+        }
+    }
     fixed.resize(coords.len(), false);
     let mut halves = ArcEdges::new();
     for (&(a, b), &m) in &nodes {
         fixed[m] = fixed[a] && fixed[b];
-        if let Some(&center) = arcs.get(&(a, b)) {
-            halves.insert(key(a, m), center);
-            halves.insert(key(m, b), center);
+        if !straightened.contains(&(a, b)) {
+            if let Some(&center) = arcs.get(&(a, b)) {
+                halves.insert(key(a, m), center);
+                halves.insert(key(m, b), center);
+            }
         }
     }
     *arcs = halves;

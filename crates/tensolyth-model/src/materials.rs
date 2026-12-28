@@ -1057,13 +1057,28 @@ impl MaterialSpec {
                     }
                 }
             }
-            ConstitutiveParams::SoftSoil { lam_star, kappa_star, mu_star, .. } => {
+            ConstitutiveParams::SoftSoil {
+                lam_star,
+                kappa_star,
+                nu_ur,
+                phi,
+                k0_nc,
+                mu_star,
+                ..
+            } => {
                 self.check_soil()?;
                 if !(0.0 < kappa_star && kappa_star < lam_star && lam_star < 1.0) {
                     return self.invalid("needs 0 < kappa* < lambda* < 1");
                 }
                 if mu_star.is_some_and(|mu| !(0.0 < mu && mu < lam_star - kappa_star)) {
                     return self.invalid("needs 0 < mu* < lambda* - kappa*");
+                }
+                let k0 = k0_nc.unwrap_or(1.0 - phi.to_radians().sin());
+                let ratio = lam_star / kappa_star;
+                let below =
+                    (1.0 + 2.0 * k0) * (1.0 - 2.0 * nu_ur) * ratio - (1.0 - k0) * (1.0 + nu_ur);
+                if !(below > 0.0) {
+                    return self.invalid("Soft Soil: no cap gives this K0nc");
                 }
             }
         }
@@ -1456,22 +1471,26 @@ impl LinerSpec {
         let factor = percent / 100.0;
         let ea_steel = (self.e * self.a - self.shotcrete_ea).max(0.0);
         let ea = (ea_steel + factor * self.shotcrete_ea).max(factor * self.e * self.a * 1e-12);
-        let ei = if let Some(sec) = &self.section {
-            if let (Some(c), Some(s)) = (&sec.concrete, &sec.steel) {
-                let ea_c = c.e * factor * c.thickness;
-                let ei_c = c.e * factor * c.inertia();
-                let ea_s = s.e * s.area / s.spacing;
-                let ei_s = s.e * s.inertia / s.spacing;
-                let ea_t = ea_c + ea_s;
-                ei_c + ei_s
-                    + if ea_t > 0.0 { ea_c * ea_s / ea_t * s.offset * s.offset } else { 0.0 }
+        let ei = if self.shotcrete_ea > 0.0 || self.shotcrete_ei > 0.0 {
+            if let Some(sec) = &self.section {
+                if let (Some(c), Some(s)) = (&sec.concrete, &sec.steel) {
+                    let ea_c = c.e * factor * c.thickness;
+                    let ei_c = c.e * factor * c.inertia();
+                    let ea_s = s.e * s.area / s.spacing;
+                    let ei_s = s.e * s.inertia / s.spacing;
+                    let ea_t = ea_c + ea_s;
+                    ei_c + ei_s
+                        + if ea_t > 0.0 { ea_c * ea_s / ea_t * s.offset * s.offset } else { 0.0 }
+                } else {
+                    let ei_steel = (self.e * self.i - self.shotcrete_ei).max(0.0);
+                    (ei_steel + factor * self.shotcrete_ei).max(factor * self.e * self.i * 1e-12)
+                }
             } else {
                 let ei_steel = (self.e * self.i - self.shotcrete_ei).max(0.0);
                 (ei_steel + factor * self.shotcrete_ei).max(factor * self.e * self.i * 1e-12)
             }
         } else {
-            let ei_steel = (self.e * self.i - self.shotcrete_ei).max(0.0);
-            (ei_steel + factor * self.shotcrete_ei).max(factor * self.e * self.i * 1e-12)
+            self.e * self.i
         };
         let new_a = ea / self.e;
         let unit_weight = if self.unit_weight == 0.0 || new_a <= 0.0 {

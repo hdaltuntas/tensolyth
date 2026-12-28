@@ -292,6 +292,29 @@ impl Mesh {
         if hanging.len() != self.hanging.len() || !self.hanging.iter().all(sound) {
             return Err(TensoLythError::Mesh("hanging nodes with invalid hosts".into()));
         }
+        let scalar = self.scalar_slip_nodes();
+        if scalar.iter().any(|&s| s) {
+            for (bi, b) in self.blocks.iter().enumerate() {
+                let vector_nodes = match b.etype {
+                    ElemType::Bond4 | ElemType::Tendon3 => 2,
+                    _ => b.nen(),
+                };
+                for el in b.conn.chunks(b.nen()) {
+                    if let Some(&nid) = el[..vector_nodes].iter().find(|&&n| scalar[n]) {
+                        return Err(TensoLythError::Mesh(format!(
+                            "block {bi} shares scalar slip node {nid} with a vector DOF"
+                        )));
+                    }
+                }
+            }
+            for h in &self.hanging {
+                if scalar[h.node] || h.hosts.iter().any(|&(n, _)| scalar[n]) {
+                    return Err(TensoLythError::Mesh(
+                        "hanging node cannot share a scalar slip node".into(),
+                    ));
+                }
+            }
+        }
         for (name, nodes) in &self.node_sets {
             for &nid in nodes {
                 if nid >= nn {

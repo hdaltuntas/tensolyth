@@ -80,7 +80,7 @@ impl WaterNodes {
             let half = b.nen() / 2;
             for el in b.conn.chunks(b.nen()) {
                 let walled = el.chunks(half).any(|face| beam_along(&beams, face));
-                if active && (walled || filled) {
+                if walled || (active && filled) {
                     continue;
                 }
                 for k in 0..half {

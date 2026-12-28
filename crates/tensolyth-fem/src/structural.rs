@@ -185,7 +185,7 @@ fn ring_stiffness_and_forces(
     // Of the middle of the section, which may be off the line.
     let radius = |x: f64| p0[0] + x * (p1[0] - p0[0]) - s * o;
     let least = 1e-9 * l;
-    let middle = 0.5 * (p0[0] + p1[0]);
+    let middle = radius(0.5).max(0.0);
 
     let mut k = [[0.0; 6]; 6];
     for (at, weight) in gauss_1d(3) {
@@ -198,12 +198,13 @@ fn ring_stiffness_and_forces(
         let w = 0.5 * l * weight;
         // The stiffness along the element is that at the radius of its middle. Near the axis, it
         // matters where along the element it bends.
-        let shift = p0[0] + x * (p1[0] - p0[0]) - middle;
+        let shift = r - middle;
         for i in 0..6 {
             for j in 0..6 {
                 k[i][j] += w
                     * (membrane
-                        * (out[i] * out[j] / r
+                        * (shift * stretch[i] * stretch[j]
+                            + out[i] * out[j] / r
                             + spec.nu * (stretch[i] * out[j] + out[i] * stretch[j]))
                         + bending
                             * (shift * bend[i] * bend[j]
@@ -241,6 +242,17 @@ fn seg_radius_factor(analysis: Analysis, p0: [f64; 2], p1: [f64; 2]) -> f64 {
     }
 }
 
+#[inline]
+fn liner_radius_factor(analysis: Analysis, p0: [f64; 2], p1: [f64; 2], offset: f64) -> f64 {
+    if analysis == Analysis::Axisymmetric {
+        let l = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+        let s = if l > 1e-12 { (p1[1] - p0[1]) / l } else { 0.0 };
+        (0.5 * (p0[0] + p1[0]) - s * offset).max(0.0)
+    } else {
+        1.0
+    }
+}
+
 /// Assemble gravity + seismic self-weight of active `BEAM2` liners into `f_ext`.
 #[allow(clippy::too_many_arguments)]
 pub fn add_liner_body_forces(
@@ -265,7 +277,7 @@ pub fn add_liner_body_forces(
         if l <= 1e-12 {
             continue;
         }
-        let r_fac = seg_radius_factor(analysis, p0, p1);
+        let r_fac = liner_radius_factor(analysis, p0, p1, spec.offset);
         let half_mass = 0.5 * w_per_len * l * r_fac;
         let fx = half_mass * kh;
         let fy = -half_mass * (1.0 - kv);
@@ -322,7 +334,7 @@ pub fn assemble_beams(
         }
         let p0 = mesh.coords[n0];
         let p1 = mesh.coords[n1];
-        let r_fac = seg_radius_factor(analysis, p0, p1);
+        let r_fac = liner_radius_factor(analysis, p0, p1, spec.offset);
         let (kg, mut ef, mut fg) = beam2_stiffness_and_forces(p0, p1, spec, &ue)?;
         let ring = (analysis == Analysis::Axisymmetric)
             .then(|| ring_stiffness_and_forces(p0, p1, spec, &ue));

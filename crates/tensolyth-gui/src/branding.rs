@@ -108,6 +108,7 @@ impl SplashScreen {
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
+                ui.allocate_rect(screen, egui::Sense::click_and_drag());
                 let painter = ui.painter();
                 let bg_alpha = (235.0 * alpha) as u8;
                 painter.rect_filled(

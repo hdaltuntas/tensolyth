@@ -22,9 +22,16 @@ pub fn rectangle_at(
     etype: ElemType,
     region: i32,
 ) -> Result<Mesh> {
-    if lx <= 0.0 || ly <= 0.0 || nx == 0 || ny == 0 {
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !lx.is_finite()
+        || !ly.is_finite()
+        || !(lx > 0.0 && ly > 0.0)
+        || nx == 0
+        || ny == 0
+    {
         return Err(TensoLythError::Mesh(
-            "rectangle requires lx > 0, ly > 0, nx >= 1, ny >= 1".into(),
+            "rectangle requires finite lx > 0, ly > 0, nx >= 1, ny >= 1".into(),
         ));
     }
     match etype {
@@ -211,6 +218,9 @@ pub fn merge_meshes(meshes: &[Mesh], tol: f64) -> Result<Mesh> {
     if meshes.is_empty() {
         return Err(TensoLythError::Mesh("cannot merge empty mesh list".into()));
     }
+    if !tol.is_finite() || tol < 0.0 {
+        return Err(TensoLythError::Mesh("merge_meshes requires finite tol >= 0".into()));
+    }
     let mut all_coords = Vec::new();
     let mut offsets = Vec::with_capacity(meshes.len());
     for m in meshes {
@@ -239,21 +249,30 @@ pub fn merge_meshes(meshes: &[Mesh], tol: f64) -> Result<Mesh> {
         }
     }
 
+    // Translate relative to the bounding origin so large UTM coordinates do not overflow `i64`.
+    let origin =
+        all_coords.iter().fold([f64::INFINITY; 2], |[ox, oy], c| [ox.min(c[0]), oy.min(c[1])]);
+    let ox = if origin[0].is_finite() { origin[0] } else { 0.0 };
+    let oy = if origin[1].is_finite() { origin[1] } else { 0.0 };
+    let span =
+        all_coords.iter().fold(0.0_f64, |m, c| m.max((c[0] - ox).abs()).max((c[1] - oy).abs()));
     // Spatial hash with 3x3 cell neighborhood search avoids half-integer boundary artifacts.
-    let cell = tol.max(1e-12);
+    let cell = tol.max(1e-12).max(span / 1e15);
     let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let tol2 = tol * tol;
     for (i, c) in all_coords.iter().enumerate() {
-        let gx = (c[0] / cell).floor() as i64;
-        let gy = (c[1] / cell).floor() as i64;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if let Some(list) = buckets.get(&(gx + dx, gy + dy)) {
-                    for &j in list {
-                        let ddx = c[0] - all_coords[j][0];
-                        let ddy = c[1] - all_coords[j][1];
-                        if ddx * ddx + ddy * ddy <= tol2 {
-                            union(&mut parent, i, j);
+        let gx = ((c[0] - ox) / cell).floor() as i64;
+        let gy = ((c[1] - oy) / cell).floor() as i64;
+        for dx in -1_i64..=1 {
+            for dy in -1_i64..=1 {
+                if let (Some(kx), Some(ky)) = (gx.checked_add(dx), gy.checked_add(dy)) {
+                    if let Some(list) = buckets.get(&(kx, ky)) {
+                        for &j in list {
+                            let ddx = c[0] - all_coords[j][0];
+                            let ddy = c[1] - all_coords[j][1];
+                            if ddx * ddx + ddy * ddy <= tol2 {
+                                union(&mut parent, i, j);
+                            }
                         }
                     }
                 }
@@ -315,4 +334,31 @@ pub fn merge_meshes(meshes: &[Mesh], tol: f64) -> Result<Mesh> {
     let mut out = Mesh::new(new_coords, blocks, node_sets, edge_sets);
     out.hanging = hanging;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh_quality;
+
+    #[test]
+    fn merge_meshes_handles_utm_coordinates_and_concave_quad_detection() {
+        let a = rectangle_at(500_000.0, 4_500_000.0, 2.0, 2.0, 2, 2, ElemType::Q4, 1).unwrap();
+        let b = rectangle_at(500_002.0, 4_500_000.0, 2.0, 2.0, 2, 2, ElemType::Q4, 2).unwrap();
+        let merged = merge_meshes(&[a, b], 1e-6).unwrap();
+        assert_eq!(merged.nn(), 15);
+        assert!(merge_meshes(std::slice::from_ref(&merged), -1.0).is_err());
+        assert!(merge_meshes(&[merged], f64::NAN).is_err());
+
+        // Concave quad (arrowhead) must be reported as invalid with reflex max_angle > 180.
+        let concave = Mesh::new(
+            vec![[0.0, 0.0], [2.0, 0.0], [0.5, 0.5], [0.0, 2.0]],
+            vec![ElementBlock::new(ElemType::Q4, vec![0, 1, 2, 3], Some(1), None).unwrap()],
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        let q = mesh_quality(&concave);
+        assert_eq!(q.invalid_elements, 1);
+        assert!(q.max_angle_deg > 180.0, "max_angle_deg={}", q.max_angle_deg);
+    }
 }

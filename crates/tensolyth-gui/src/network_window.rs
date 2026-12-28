@@ -141,16 +141,20 @@ pub fn show_network_window(ctx: &egui::Context, cad: &mut CadState, drawing: &mu
         let existing = drawing.networks.iter().position(|n| n.name == network.name);
         let label = if existing.is_some() { "Update" } else { "Add to the drawing" };
         if ui.button(label).clicked() {
-            let result = drawing.network_joints(network).and_then(|joints| match existing {
-                _ if joints.is_empty() => {
-                    Err(tensolyth_core::TensoLythError::Cad("no joint is in the ground".into()))
-                }
-                Some(i) => {
-                    drawing.networks[i] = network.clone();
-                    Ok(())
-                }
-                None => drawing.add_network(network.clone()),
-            });
+            let result = if network.name.trim().is_empty() {
+                Err(tensolyth_core::TensoLythError::Cad("give the joint network a name".into()))
+            } else {
+                drawing.network_joints(network).and_then(|joints| match existing {
+                    _ if joints.is_empty() => {
+                        Err(tensolyth_core::TensoLythError::Cad("no joint is in the ground".into()))
+                    }
+                    Some(i) => {
+                        drawing.networks[i] = network.clone();
+                        Ok(())
+                    }
+                    None => drawing.add_network(network.clone()),
+                })
+            };
             design.error = result.err().map(|e| e.to_string()).unwrap_or_default();
             if let (true, None, Some(added)) =
                 (design.error.is_empty(), existing, drawing.networks.last())

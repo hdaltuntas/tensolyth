@@ -103,6 +103,8 @@ impl SrfState {
                 o.search_area = model.and_then(bounds);
             } else if !limited {
                 o.search_area = None;
+                self.picking_area = false;
+                self.first_corner = None;
             }
             if let Some([a, b]) = &mut o.search_area {
                 for (v, name) in a.iter_mut().zip(["x1: ", "y1: "]) {

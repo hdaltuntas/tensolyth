@@ -476,3 +476,93 @@ fn audit_fixes_drained_override_barton_liner_suction_and_validation() {
     bad_axi.mesh.coords[0][0] = -0.5;
     assert!(bad_axi.validate().is_err());
 }
+
+#[test]
+fn audit_wave2_constitutive_and_solver_guards() {
+    use tensolyth_fem::build_material;
+    use tensolyth_model::{ConstitutiveParams, Displacement, JointSet, Residual, ResidualStrength};
+
+    // 1. Softening with rankine_at_apex weakens tension cutoff to residual t_r (B04).
+    let mut soft_mc =
+        MaterialSpec::mohr_coulomb("mc", 1e5, 0.25, 100.0, 30.0, 0.0, 20.0).with_rankine_apex(true);
+    soft_mc.residual = Some(Residual {
+        strength: ResidualStrength::MohrCoulomb { c: 20.0, phi: 25.0, psi: 0.0, sig_t: 5.0 },
+        strain: 0.01,
+    });
+    let mat = build_material(&soft_mc, 1e-6).unwrap();
+    let q_soft = vec![0.02]; // past residual strain
+    let out = mat.integrate(&[0.0; 4], &[1e-3, 1e-3, 1e-3, 0.0], &q_soft).unwrap();
+    assert!(out.sig[0] <= 5.0 + 1e-6, "residual tension exceeded t_r=5: {:?}", out.sig);
+
+    // 2. Drucker-Prager apex hardening (h > 0) and apex_stiffness_ratio (B14).
+    let dp = DruckerPrager::new(1e5, 0.3, 0.3, 0.1, 20.0, 500.0).unwrap().with_apex_ratio(1e-6);
+    let out_hydro = dp.integrate(&[0.0; 4], &[0.02, 0.02, 0.02, 0.0], &[0.0]).unwrap();
+    assert!(out_hydro.dep[0][0] > 0.0, "regularized apex tangent must be positive");
+    let out_dev = dp.integrate(&[0.0; 4], &[0.025, 0.02, 0.02, 0.0], &[0.0]).unwrap();
+    assert!(out_dev.sig.iter().all(|v| v.is_finite()) && out_dev.dep[0][0].is_finite());
+    assert!(
+        out_dev.sig[0] > 20.0 / 0.9 && out_dev.dep[0][0] > 0.0,
+        "hardening apex sig/tangent: {:?}, {}",
+        out_dev.sig,
+        out_dev.dep[0][0]
+    );
+
+    // 3. MCC shallow initial_internal uses unclamped p for deviatoric stress (B15).
+    let mcc_spec = MaterialSpec {
+        name: "mcc".into(),
+        params: ConstitutiveParams::ModifiedCamClay {
+            m: 1.0,
+            lam: 0.1,
+            kappa: 0.02,
+            nu: 0.3,
+            e0: 1.0,
+            ocr: 1.0,
+            p_ref: 100.0,
+            p_min: 1.0,
+        },
+        ..MaterialSpec::elastic("mcc", 1e4, 0.3, 18.0)
+    };
+    let mcc = build_material(&mcc_spec, 1e-6).unwrap();
+    let q_shallow = mcc.initial_internal(&[-0.2, -0.2, -0.2, 0.0]);
+    assert!(
+        (q_shallow[1] - 2.0).abs() < 1e-9,
+        "hydrostatic shallow point should stay at 2*p_min=2.0, not inflate pc: {:?}",
+        q_shallow
+    );
+
+    // 4. JointedRock strength_factor under pure hydrostatic compression is > 1.0 (B13).
+    let mut jr = MaterialSpec::mohr_coulomb("jr", 1e6, 0.25, 100.0, 30.0, 0.0, 25.0);
+    jr.joint_sets = vec![JointSet { angle: 30.0, c: 10.0, phi: 20.0, psi: 0.0, sig_t: 0.0 }];
+    let jr_mat = build_material(&jr, 1e-6).unwrap();
+    let sf = jr_mat.strength_factor(&[-500.0, -500.0, -500.0, 0.0], &[0.0, 0.0]).unwrap();
+    assert!(sf >= 9.99, "hydrostatic compression should reach MAX_STRENGTH_FACTOR, got {sf}");
+
+    // 5. UndrainedC -> Drained material_override converts total stress to effective stress (B02).
+    let mesh = rectangle(2.0, 2.0, 1, 1, ElemType::Q4).unwrap();
+    let clay_u = MaterialSpec::mohr_coulomb("cu", 2e4, 0.45, 50.0, 0.0, 0.0, 18.0)
+        .with_drainage(Drainage::UndrainedC, None);
+    let clay_d = MaterialSpec::mohr_coulomb("cd", 2e4, 0.3, 50.0, 25.0, 0.0, 18.0);
+    let water = WaterCondition::piezo(vec![[0.0, 4.0], [2.0, 4.0]]).unwrap();
+    let mut s1 = Stage::new("u");
+    s1.water = water.clone();
+    let mut s2 = Stage::new("d");
+    s2.water = water.clone();
+    s2.material_override.insert(1, "cd".into());
+    let mut m_ud = model(mesh.clone(), clay_u, vec![s1, s2]);
+    m_ud.materials.insert("cd".into(), clay_d);
+    m_ud.initial = InitialStress::k0_field(Some(0.8), None);
+    m_ud.initial.water = water;
+    let res_ud = run_model(&m_ud).unwrap();
+    // Switching to drained under submerged hydrostatic water must preserve equilibrium cleanly.
+    let u_max = res_ud.stages[1].u.iter().map(|u| u[0].hypot(u[1])).fold(0.0, f64::max);
+    assert!(u_max < 1e-4, "spurious displacement on UndrainedC->Drained switch: {u_max}");
+
+    // 6. Gravity initialization skips global model.displacements during init stage (B01).
+    let soil = MaterialSpec::elastic("e", 1e4, 0.3, 18.0);
+    let mut m_g = model(mesh, soil, vec![Stage::new("s1")]);
+    m_g.initial = InitialStress::gravity();
+    m_g.displacements = vec![Displacement { node_set: "top".into(), ux: None, uy: Some(-0.05) }];
+    let res_g = run_model(&m_g).unwrap();
+    let top_uy = res_g.stages[0].u[m_g.mesh.node_sets["top"][0]][1];
+    assert!((top_uy + 0.05).abs() < 1e-6, "expected top uy=-0.05, got {top_uy}");
+}

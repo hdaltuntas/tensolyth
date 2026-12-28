@@ -477,12 +477,13 @@ impl CadState {
                     let dx = b[0] - a[0];
                     let dy = b[1] - a[1];
                     let len = dx.hypot(dy);
-                    if len > 1e-6 {
+                    let mut placed = false;
+                    if len.is_finite() && len > 1e-6 && self.pattern_bolt_len > 1e-6 {
                         let sign = if self.pattern_flip_side { -1.0 } else { 1.0 };
                         let nx = sign * (-dy / len);
                         let ny = sign * (dx / len);
                         let spacing = self.pattern_bolt_spacing.max(0.2);
-                        let n = ((len / spacing).floor() as usize).max(1);
+                        let n = ((len / spacing).floor().clamp(1.0, 500.0)) as usize;
                         let mut axes = Vec::with_capacity(n + 1);
                         for k in 0..=n {
                             let t = (k as f64) / (n as f64);
@@ -493,10 +494,10 @@ impl CadState {
                             ];
                             axes.push((head, anchor));
                         }
-                        self.place_bolts(drawing, "bolts", &axes);
+                        placed = self.place_bolts(drawing, "bolts", &axes);
                     }
                     self.draft_pts.clear();
-                    return true;
+                    return placed;
                 }
                 false
             }

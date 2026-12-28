@@ -279,8 +279,25 @@ fn collect_active_exposed_edges(
     }
 
     // Faces of live interface elements are loaded via interface tractions. Where an element is not
-    // live, a beam face without ground on it is a bare wall.
+    // live, a beam face without ground on it is a bare wall. Also, if a beam has an interface on
+    // only one side (retained side) and the opposite side was excavated, its beam face is bare.
     let beams = active_beam_edges(mesh, active_structures);
+    let mut iface_key_uses: HashMap<(usize, usize), usize> = HashMap::new();
+    for (b, live) in mesh.blocks.iter().zip(&dm.live_interfaces) {
+        if !b.is_interface() || live.is_empty() {
+            continue;
+        }
+        for el in b.conn.chunks(b.nen()) {
+            for face in el.chunks(b.nen() / 2) {
+                let d0 = dm.u_dof[face[0]][0];
+                let d1 = dm.u_dof[face[1]][0];
+                if d0 != usize::MAX && d1 != usize::MAX {
+                    let key = if d0 < d1 { (d0, d1) } else { (d1, d0) };
+                    *iface_key_uses.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+    }
     let mut bare_walls: Vec<(Vec<usize>, [f64; 2])> = Vec::new();
     let mut covered: Vec<(usize, usize)> = Vec::new();
     for (b, live) in mesh.blocks.iter().zip(&dm.live_interfaces) {
@@ -294,6 +311,18 @@ fn collect_active_exposed_edges(
                 let key = if d0 < d1 { (d0, d1) } else { (d1, d0) };
                 if is_live {
                     covered.push(key);
+                    if beam_along(&beams, face)
+                        && !face_map.contains_key(&key)
+                        && iface_key_uses.get(&key).copied().unwrap_or(0) == 1
+                    {
+                        let (a, c) = (mesh.coords[face[0]], mesh.coords[face[1]]);
+                        let side = if f == 0 { 1.0 } else { -1.0 };
+                        let wall_side = [
+                            0.5 * (a[0] + c[0]) - side * (c[1] - a[1]),
+                            0.5 * (a[1] + c[1]) + side * (c[0] - a[0]),
+                        ];
+                        bare_walls.push((face.to_vec(), wall_side));
+                    }
                 } else if beam_along(&beams, face) && !face_map.contains_key(&key) {
                     // The interface normal, left of its first edge, points from face 1 to face 2,
                     // so the wall is behind it for face 1 and ahead of it for face 2.
@@ -355,11 +384,40 @@ pub(crate) fn free_surface_nodes(
     fixities: &[Fixity],
 ) -> BTreeSet<usize> {
     let fixed = fixed_directions(mesh, fixities);
-    let walls = active_beam_edges(mesh, tight);
+    let wall_dofs: std::collections::HashSet<(usize, usize)> = active_beam_edges(mesh, tight)
+        .into_iter()
+        .filter_map(|(a, b)| {
+            let (d0, d1) = (dm.u_dof[a][0], dm.u_dof[b][0]);
+            (d0 != usize::MAX && d1 != usize::MAX).then_some(if d0 < d1 {
+                (d0, d1)
+            } else {
+                (d1, d0)
+            })
+        })
+        .collect();
+    let behind_wall = |edge: &[usize]| {
+        let (d0, d1) = (dm.u_dof[edge[0]][0], dm.u_dof[edge[1]][0]);
+        if d0 == usize::MAX || d1 == usize::MAX {
+            return false;
+        }
+        let key = if d0 < d1 { (d0, d1) } else { (d1, d0) };
+        if wall_dofs.contains(&key) {
+            return true;
+        }
+        if edge.len() == 3 {
+            let dm2 = dm.u_dof[edge[2]][0];
+            if dm2 != usize::MAX {
+                let k1 = if d0 < dm2 { (d0, dm2) } else { (dm2, d0) };
+                let k2 = if dm2 < d1 { (dm2, d1) } else { (d1, dm2) };
+                return wall_dofs.contains(&k1) && wall_dofs.contains(&k2);
+            }
+        }
+        false
+    };
     collect_active_exposed_edges(mesh, dm, active_regions, active_structures)
         .into_iter()
         .map(|(edge, _)| edge)
-        .filter(|edge| !is_far_field(mesh, edge, &fixed) && !beam_along(&walls, edge))
+        .filter(|edge| !is_far_field(mesh, edge, &fixed) && !behind_wall(edge))
         .flatten()
         .collect()
 }

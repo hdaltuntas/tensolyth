@@ -117,10 +117,11 @@ impl ConstitutiveModel for ModifiedCamClay {
     }
 
     fn initial_internal(&self, sig: &Stress4) -> Vec<f64> {
-        let p = (-(sig[0] + sig[1] + sig[2]) / 3.0).max(self.p_min);
-        let s = [sig[0] + p, sig[1] + p, sig[2] + p, sig[3]];
+        let p_raw = -(sig[0] + sig[1] + sig[2]) / 3.0;
+        let s = [sig[0] + p_raw, sig[1] + p_raw, sig[2] + p_raw, sig[3]];
         let j2 = 0.5 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) + s[3] * s[3];
         let q = (3.0 * j2).sqrt();
+        let p = p_raw.max(self.p_min);
         let p_eq = p + (q * q) / (self.m * self.m * p);
         let pc = (self.ocr * p_eq).max(self.p_ref.min(self.p_min * 2.0));
         vec![0.0, pc]

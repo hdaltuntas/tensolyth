@@ -269,15 +269,20 @@ impl Drawing {
                     }
                 }
             };
+            let before = std::mem::take(&mut fixity.node_set);
             if !rest.is_empty() {
-                let before = std::mem::take(&mut fixity.node_set);
                 fixity.node_set = self.add_boundary_group("restraint", rest);
                 for stage in &mut model.stages {
                     if stage.released.contains(&before) {
+                        stage.released.retain(|r| r != &before);
                         stage.released.push(fixity.node_set.clone());
                     }
                 }
                 kept.push(fixity);
+            } else {
+                for stage in &mut model.stages {
+                    stage.released.retain(|r| r != &before);
+                }
             }
         }
         if (ux || uy) && !picked.is_empty() {
@@ -312,6 +317,7 @@ fn referenced_sets(model: &Model) -> HashSet<&str> {
         out.extend(stage.drains.iter().map(|d| d.node_set.as_str()));
         out.extend(stage.sealed.iter().map(String::as_str));
         out.extend(stage.fixities.iter().map(|f| f.node_set.as_str()));
+        out.extend(stage.released.iter().map(String::as_str));
         out.extend(stage.springs.iter().map(|s| s.place.set()));
         out.extend(stage.dynamics.iter().flat_map(|d| d.open_edges()).map(String::as_str));
         of_water(&stage.water, &mut out);

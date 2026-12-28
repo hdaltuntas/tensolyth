@@ -86,10 +86,15 @@ fn find_live_interfaces(
             }
         }
     }
-    let beams: HashSet<(usize, usize)> = active_beam_edges(mesh, active_structures)
+    let mut beams: HashSet<(usize, usize)> = active_beam_edges(mesh, active_structures)
         .into_iter()
         .map(|(a, b)| edge_key(root[a], root[b]))
         .collect();
+    for b in mesh.blocks.iter().filter(|b| b.etype == ElemType::Bar2 && is_active(&b.tag)) {
+        for el in b.conn.chunks(2) {
+            beams.insert(edge_key(root[el[0]], root[el[1]]));
+        }
+    }
 
     // Faces resting on ground or a beam are held for good. The others need a second live interface
     // on the same edge, so drop elements until nothing changes.
@@ -276,7 +281,9 @@ impl DofMap {
         if grounded.contains(&false) {
             let mut held: HashSet<usize> = HashSet::new();
             for b in &mesh.blocks {
-                if !matches!(b.etype, ElemType::Bond4 | ElemType::Tendon3) {
+                if !matches!(b.etype, ElemType::Bond4 | ElemType::Tendon3)
+                    || !b.tag.as_ref().is_some_and(|t| active_structures.contains(t))
+                {
                     continue;
                 }
                 // Two nodes in the ground come before those on the bar.

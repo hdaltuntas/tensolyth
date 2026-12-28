@@ -24,11 +24,16 @@ pub struct ProjectFile {
     /// The window may close without asking again.
     closing: bool,
     title: String,
+    had_saved_results: bool,
 }
 
 impl TensoLythApp {
     pub fn has_unsaved_work(&self) -> bool {
-        self.project.unsaved_results || self.history.revision() != self.project.saved_revision
+        let results_dropped =
+            self.project.had_saved_results && self.result.is_none() && self.srf_result.is_none();
+        self.project.unsaved_results
+            || results_dropped
+            || self.history.revision() != self.project.saved_revision
     }
 
     /// The open project is now the one at `path`, without changes.
@@ -36,6 +41,7 @@ impl TensoLythApp {
         self.project.path = path;
         self.project.saved_revision = self.history.revision();
         self.project.unsaved_results = false;
+        self.project.had_saved_results = self.result.is_some() || self.srf_result.is_some();
     }
 
     pub(crate) fn project_name(&self) -> String {
@@ -105,6 +111,13 @@ impl TensoLythApp {
         };
         self.post_cache.clear_all();
         self.contour.custom.clear();
+        self.results_win.queried_node = None;
+        self.results_win.interpret_playing = false;
+        self.results_win.stop_query_pick();
+        self.results_win.layers.stop_picking();
+        self.results_win.layers.section = None;
+        self.results_win.layers.bolt = None;
+        self.assign.stop();
         self.mesh_from_drawing = bundle.drawing.is_some() && !bundle.drawing_unrelated;
         self.drawing = bundle.drawing.unwrap_or_else(|| Drawing::new(1.0));
         self.mesh_outdated =
@@ -113,8 +126,9 @@ impl TensoLythApp {
         self.result = bundle.result;
         self.srf_result = bundle.srf_result;
         self.srf = SrfState::of(self.srf_result.as_ref());
-        let stages = self.result.as_ref().map_or(0, |r| r.stages.len());
-        self.selected_stage = stages.saturating_sub(1);
+        let model_stages = self.model.as_ref().map_or(0, |m| m.stages.len());
+        let res_stages = self.result.as_ref().map_or(model_stages, |r| r.stages.len());
+        self.selected_stage = res_stages.min(model_stages).saturating_sub(1);
         self.mode =
             if self.model.is_some() { WorkspaceMode::MeshAndResults } else { WorkspaceMode::Cad };
         self.need_fit = true;

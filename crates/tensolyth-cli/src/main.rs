@@ -268,6 +268,7 @@ fn main() {
             if let Some(p) = save {
                 bundle.model = Some(model);
                 bundle.result = Some(result);
+                bundle.srf_result = None;
                 save_project_bundle(&p, &bundle)?;
                 println!("  Saved project -> {}", p.display());
             }
@@ -302,17 +303,22 @@ fn main() {
                     files.write(&model, critical, Some(0))?;
                 }
                 // Only a report or a project needs the stages at full strength.
-                let result = match (&html, &save) {
+                let full_result = match (&html, &save) {
                     (None, None) => return Ok(()),
-                    _ => run_model_with_callbacks(&model, None, |_| {})?,
+                    _ => run_model_with_callbacks(&model, None, |_| {}).ok(),
                 };
                 if let Some(p) = html {
-                    export_html_report(&p, &model, &result, Some(&srf))?;
-                    println!("  Exported HTML Report -> {}", p.display());
+                    if let Some(ref result) = full_result {
+                        export_html_report(&p, &model, result, Some(&srf))?;
+                        println!("  Exported HTML Report -> {}", p.display());
+                    } else if let Some(ref crit) = srf.critical {
+                        export_html_report(&p, &model, crit, Some(&srf))?;
+                        println!("  Exported HTML Report (critical SRF) -> {}", p.display());
+                    }
                 }
                 if let Some(p) = save {
                     bundle.model = Some(model);
-                    bundle.result = Some(result);
+                    bundle.result = full_result;
                     bundle.srf_result = Some(srf);
                     save_project_bundle(&p, &bundle)?;
                     println!("  Saved project -> {}", p.display());

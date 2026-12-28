@@ -159,7 +159,7 @@ fn check_element_lists(model: &Model, st: &StageResult) -> std::result::Result<(
 
 /// Largest member of a project that is read [bytes]. A damaged or malicious file can expand to far
 /// more than its size.
-const LARGEST_MEMBER: u64 = 8 << 30;
+const LARGEST_MEMBER: u64 = 512 << 20;
 
 /// Save a `Model` to pretty JSON.
 pub fn save_model_json(path: &Path, model: &Model) -> Result<()> {
@@ -190,6 +190,11 @@ pub fn save_project_bundle(path: &Path, bundle: &ProjectBundle) -> Result<()> {
         m.validate()?;
         if let Some(ref r) = bundle.result {
             validate_solve_result(m, r)?;
+        }
+        if let Some(ref srf) = bundle.srf_result {
+            if let Some(ref crit) = srf.critical {
+                validate_solve_result(m, crit)?;
+            }
         }
     }
 

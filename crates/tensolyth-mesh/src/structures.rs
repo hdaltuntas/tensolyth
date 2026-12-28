@@ -483,17 +483,36 @@ pub fn insert_joined_interface(
     let mut joined = mesh.clone();
     let mut edges: Vec<Vec<usize>> = Vec::new();
     let mut counts = Vec::with_capacity(parts.len());
+    let mut saved_sets: Vec<(String, Vec<usize>)> = Vec::new();
     for (set, _) in parts {
         let part = mesh.edge_sets.get(*set).ok_or_else(|| {
             TensoLythError::Mesh(format!("insert_joined_interface: unknown edge_set '{set}'"))
         })?;
+        if let Some(nodes) = mesh.node_sets.get(*set) {
+            saved_sets.push(((*set).to_string(), nodes.clone()));
+        }
         counts.push(part.len());
-        edges.extend_from_slice(part);
+        let reverse = match (edges.last(), part.first(), part.last()) {
+            (Some(prev), Some(first), Some(last)) => prev[1] != first[0] && prev[1] == last[1],
+            _ => false,
+        };
+        if reverse {
+            for e in part.iter().rev() {
+                let mut rev = e.clone();
+                rev.swap(0, 1);
+                edges.push(rev);
+            }
+        } else {
+            edges.extend_from_slice(part);
+        }
     }
     joined.edge_sets.insert(JOINED.into(), edges);
 
     let mut out = insert_interface(&joined, JOINED, JOINED, side)?;
     out.edge_sets.remove(JOINED);
+    for (set, nodes) in saved_sets {
+        out.node_sets.insert(set, nodes);
+    }
     let faces = [1, 2].map(|f| {
         let set = format!("{JOINED}:face{f}");
         out.node_sets.remove(&set);

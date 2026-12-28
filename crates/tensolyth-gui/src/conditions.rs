@@ -503,7 +503,14 @@ fn show_dynamics(ui: &mut Ui, st: &mut Stage, edges: &[String], picks: &mut Pick
         }
     });
     if ui.button("+ Watched point").on_hover_text("Its motion is recorded").clicked() {
-        let name = format!("point_{}", d.watch.len() + 1);
+        let mut k = d.watch.len() + 1;
+        let name = loop {
+            let candidate = format!("point_{k}");
+            if !d.watch.iter().any(|w| w.name == candidate) {
+                break candidate;
+            }
+            k += 1;
+        };
         d.watch.push(WatchPoint { name, at: [0.0; 2] });
         changed = true;
     }

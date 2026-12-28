@@ -27,6 +27,7 @@ pub struct DruckerPrager {
     /// Hardening modulus wrt equivalent plastic strain `dk / d(eps_p_bar)`.
     pub h_bar: f64,
     pub d: Tangent4,
+    pub apex_stiffness_ratio: f64,
 }
 
 impl DruckerPrager {
@@ -52,6 +53,11 @@ impl DruckerPrager {
         Self::new(e, nu, 0.0, 0.0, sy / s3, h_uniaxial / s3)
     }
 
+    pub fn with_apex_ratio(mut self, ratio: f64) -> Self {
+        self.apex_stiffness_ratio = ratio.max(0.0);
+        self
+    }
+
     pub fn new(e: f64, nu: f64, alpha: f64, beta: f64, k0: f64, h_bar: f64) -> Result<Self> {
         if !e.is_finite() || e <= 0.0 || !(-1.0 < nu && nu < 0.5) {
             return Err(TensoLythError::Model("DruckerPrager: invalid E or nu".into()));
@@ -67,7 +73,7 @@ impl DruckerPrager {
             )));
         }
         let d = isotropic_elastic_d(e, nu);
-        Ok(Self { e, nu, g, k_bulk, alpha, beta, k0, h_bar, d })
+        Ok(Self { e, nu, g, k_bulk, alpha, beta, k0, h_bar, d, apex_stiffness_ratio: 0.0 })
     }
 }
 
@@ -158,7 +164,7 @@ impl ConstitutiveModel for DruckerPrager {
         // Check if return reaches the apex (rho - G * dgamma <= 0).
         if self.alpha > 1e-14 && rho - self.g * dgamma <= 0.0 {
             let left = k_curr + self.h_bar * rho / (self.g * s3);
-            let p_apex = left.clamp(0.0, k_curr) / (3.0 * self.alpha);
+            let p_apex = left.max(0.0) / (3.0 * self.alpha);
             let sig = [p_apex, p_apex, p_apex, 0.0];
             // Plastic strain increment: dep_p = D^{-1} * (sig_tr - sig).
             let ds =
@@ -171,10 +177,25 @@ impl ConstitutiveModel for DruckerPrager {
                 ds[3] / self.g,
             ];
             let dq = equivalent_plastic_strain_inc(&dep_p);
+            let mut dep = [[0.0; 4]; 4];
+            if self.h_bar != 0.0 && left > 0.0 && rho > 1e-30 {
+                let coeff = self.h_bar / (3.0 * s3 * self.alpha * rho);
+                for i in 0..3 {
+                    for j in 0..4 {
+                        dep[i][j] = coeff * s_dev[j];
+                    }
+                }
+            } else if self.apex_stiffness_ratio > 0.0 {
+                for i in 0..4 {
+                    for j in 0..4 {
+                        dep[i][j] = self.apex_stiffness_ratio * self.d[i][j];
+                    }
+                }
+            }
             return Ok(MaterialOutput {
                 sig,
                 q: vec![ep_bar_old + dq],
-                dep: [[0.0; 4]; 4],
+                dep,
                 flag: PlasticFlag::Apex,
             });
         }

@@ -708,7 +708,11 @@ fn initialize_k0_field(
             let [xg, yg] = geom.gp_xy[idx];
             let p = init_pore[bi][idx];
             let sv_tot = above.stress_at([xg, yg], |slice| {
-                let sp = slice.region.map_or(spec, |r| init_mats[&r]);
+                let sp = match slice.region {
+                    Some(r) => init_mats[&r],
+                    None if model.initial.surface_y.is_none() => return 0.0,
+                    None => spec,
+                };
                 let y = slice.at[1];
                 let rule = slice.region.or(Some(reg)).and_then(|r| init_rules.get(&r));
                 let wet = match (rule, &model.initial.water) {
@@ -913,6 +917,7 @@ where
     }
 
     // Softened regions lose the same share of their stress as of their stiffness.
+    let mut softened_any = false;
     for reg in &active_regions {
         let left = softening(reg);
         let before = match state.prev_active_regions.contains(reg) {
@@ -921,11 +926,15 @@ where
         };
         state.softened.insert(*reg, left);
         if left < before {
+            softened_any = true;
             for (bi, _) in mesh.continuum_blocks().filter(|(_, b)| b.region == Some(*reg)) {
                 state.sig[bi].as_flattened_mut().iter_mut().for_each(|s| *s *= left / before);
                 state.excess_pore[bi].iter_mut().for_each(|p| *p *= left / before);
             }
         }
+    }
+    if softened_any {
+        state.nodal_excess = None;
     }
 
     // Zero stress & excess pore in newly deactivated (excavated) regions, and ensure internal
@@ -940,6 +949,28 @@ where
                 state.excess_pore[bi].fill(0.0);
                 state.flag[bi].fill(PlasticFlag::Elastic);
             } else {
+                let cur_mname =
+                    stage.material_override.get(&reg).unwrap_or(&model.region_material[&reg]);
+                let newly_active = !state.prev_active_regions.contains(&reg);
+                let prev_mname = state.prev_region_mat.get(&reg);
+                let mat_changed = prev_mname.is_some_and(|prev| prev != cur_mname);
+                if !newly_active && mat_changed {
+                    let prev_total = prev_mname
+                        .and_then(|n| model.materials.get(n))
+                        .is_some_and(|m| m.drainage == Drainage::UndrainedC);
+                    let cur_total = region_specs[&reg].drainage == Drainage::UndrainedC;
+                    if prev_total != cur_total {
+                        let sign = if cur_total { -1.0 } else { 1.0 };
+                        for idx in 0..state.sig[bi].len() {
+                            let p_steady = state.last_pore[bi].get(idx).copied().unwrap_or(0.0);
+                            let p_exc = state.excess_pore[bi].get(idx).copied().unwrap_or(0.0);
+                            let p_tot = p_steady + p_exc;
+                            for k in 0..3 {
+                                state.sig[bi][idx][k] += sign * p_tot;
+                            }
+                        }
+                    }
+                }
                 let is_undrained_ab = matches!(
                     region_specs[&reg].drainage,
                     Drainage::UndrainedA | Drainage::UndrainedB
@@ -947,11 +978,6 @@ where
                 if stage.drained || !is_undrained_ab {
                     state.excess_pore[bi].fill(0.0);
                 }
-                let cur_mname =
-                    stage.material_override.get(&reg).unwrap_or(&model.region_material[&reg]);
-                let newly_active = !state.prev_active_regions.contains(&reg);
-                let mat_changed =
-                    state.prev_region_mat.get(&reg).is_some_and(|prev| prev != cur_mname);
                 let materials = &block_materials[&bi];
                 let req_nq = materials.model.n_internal();
                 let per_element = state.q[bi].len() / b.ne().max(1);
@@ -1051,6 +1077,7 @@ where
         let nodes = mesh.node_sets.get(&f.node_set);
         !open.is_empty() && nodes.is_some_and(|nodes| nodes.iter().all(|n| open.contains(n)))
     };
+    let all_supports: Vec<Fixity> = model.supports(stage).cloned().collect();
     let (loosened, supports): (Vec<&Fixity>, Vec<&Fixity>) =
         model.supports(stage).partition(on_open);
     let supports: Vec<Fixity> = supports.into_iter().cloned().collect();
@@ -1201,7 +1228,7 @@ where
             model.analysis,
             &active_regions,
             &active_structures,
-            &supports,
+            &all_supports,
             &stage.water,
             seep_res,
             &interior_map,
@@ -1667,33 +1694,13 @@ where
     let mut stage_bars = init_commit.bars;
     let mut stage_ifaces = init_commit.ifaces;
     let mut stage_limits = init_commit.bond_limits;
-    let mut stage_springs = init_commit.springs;
-    for support in loosened {
-        for &n in mesh.node_sets.get(&support.node_set).into_iter().flatten() {
-            let held = [support.ux, support.uy].map(|h| h || support.roller.is_some());
-            for d in (0..2).filter(|&k| held[k]).map(|k| dm.u_dof[n][k]) {
-                if d != usize::MAX {
-                    f_target[d] = f_base[d];
-                }
-            }
-            if support.rz && dm.rz_dof[n] != usize::MAX {
-                f_target[dm.rz_dof[n]] = f_base[dm.rz_dof[n]];
-            }
-        }
-    }
-
-    // Apply load_split: target force is f_base + load_split * (f_target - f_base).
-    let mut f_stage_target = vec![0.0; ndof];
-    for d in 0..ndof {
-        f_stage_target[d] = f_base[d] + stage.load_split * (f_target[d] - f_base[d]);
-    }
-
     // Collect Dirichlet boundary conditions (fixities + prescribed displacements).
     let mut holds = Holds::default();
     for support in &supports {
         holds.add_support(mesh, &dm, &active_regions, support)?;
     }
-    for disp in model.displacements.iter().chain(&stage.displacements) {
+    let model_disps = if stage_idx == 0 { &[][..] } else { &model.displacements };
+    for disp in model_disps.iter().chain(&stage.displacements) {
         for &nid in mesh.node_sets.get(&disp.node_set).into_iter().flatten() {
             for (k, to) in [disp.ux, disp.uy].into_iter().enumerate() {
                 let d = dm.u_dof[nid];
@@ -1712,6 +1719,28 @@ where
     }
     if let Some(c) = &coupling {
         fixed_map.extend(c.prescribed());
+    }
+
+    let mut stage_springs = init_commit.springs;
+    for support in loosened {
+        for &n in mesh.node_sets.get(&support.node_set).into_iter().flatten() {
+            let held = [support.ux, support.uy].map(|h| h || support.roller.is_some());
+            for d in (0..2).filter(|&k| held[k]).map(|k| dm.u_dof[n][k]) {
+                if d != usize::MAX && !fixed_map.contains_key(&d) {
+                    f_target[d] = f_base[d];
+                }
+            }
+            let rz = dm.rz_dof[n];
+            if support.rz && rz != usize::MAX && !fixed_map.contains_key(&rz) {
+                f_target[rz] = f_base[rz];
+            }
+        }
+    }
+
+    // Apply load_split: target force is f_base + load_split * (f_target - f_base).
+    let mut f_stage_target = vec![0.0; ndof];
+    for d in 0..ndof {
+        f_stage_target[d] = f_base[d] + stage.load_split * (f_target[d] - f_base[d]);
     }
 
     let mut motion = None;
@@ -1934,7 +1963,7 @@ where
         if dm.used_nodes[i] && !dm.scalar_nodes[i] {
             u_out[i] = state.u[i];
             let d = dm.u_dof[i];
-            if d[0] != usize::MAX {
+            if d[0] != usize::MAX && dm.owner_mask[i] {
                 react_out[i] = [react_g[d[0]], react_g[d[1]]];
             }
         }
@@ -2061,12 +2090,20 @@ fn restart_backfilled_interfaces(
             if !live[e] || was_live[e] {
                 continue;
             }
-            let (p0, p1) = (mesh.coords[el[0]], mesh.coords[el[1]]);
-            let len = (p1[0] - p0[0]).hypot(p1[1] - p0[1]).max(1e-15);
-            let t = [(p1[0] - p0[0]) / len, (p1[1] - p0[1]) / len];
             // Integration points sit on the nodes in the order corner, (midside,) corner.
             let order: &[usize] = if n_face == 3 { &[0, 2, 1] } else { &[0, 1] };
-            for (g, &a) in order.iter().enumerate() {
+            let xi_pts: &[f64] = if n_face == 3 { &[-1.0, 0.0, 1.0] } else { &[-1.0, 1.0] };
+            for (g, (&a, &xi)) in order.iter().zip(xi_pts).enumerate() {
+                let (_, dnds) = tensolyth_model::shapes::edge_shape_1d(n_face, xi);
+                let mut tx = 0.0_f64;
+                let mut ty = 0.0_f64;
+                for k in 0..n_face {
+                    let c = mesh.coords[el[k]];
+                    tx += dnds[k] * c[0];
+                    ty += dnds[k] * c[1];
+                }
+                let len = tx.hypot(ty).max(1e-15);
+                let t = [tx / len, ty / len];
                 let moved = |n: usize, k: usize| state.u[n][k] - u_ref[n][k];
                 let rel = [0, 1].map(|k| moved(el[n_face + a], k) - moved(el[a], k));
                 tractions[e * n_face + g] = [0.0, 0.0];

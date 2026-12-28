@@ -392,9 +392,19 @@ impl Column {
                             mass.add(at(a, k), at(b, k), soil.density * nn);
                             stiffness.add(at(a, k), at(b, k), m * bb);
                         }
+                        if c[1][3] != 0.0 {
+                            stiffness.add(at(a, 0), at(b, 1), c[1][3] * bb);
+                            stiffness.add(at(a, 1), at(b, 0), c[1][3] * bb);
+                        }
                         // Shear stress pulls the side up or down, and level stress pushes it.
                         traction.add(at(a, 1), at(b, 0), side * c[3][3] * nb);
                         traction.add(at(a, 0), at(b, 1), side * c[0][1] * nb);
+                        if c[0][3] != 0.0 {
+                            traction.add(at(a, 0), at(b, 0), side * c[0][3] * nb);
+                        }
+                        if c[1][3] != 0.0 {
+                            traction.add(at(a, 1), at(b, 1), side * c[1][3] * nb);
+                        }
                         dashpot.add(at(a, 0), at(b, 0), across * nn);
                         dashpot.add(at(a, 1), at(b, 1), along * nn);
                     }

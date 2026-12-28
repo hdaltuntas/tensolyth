@@ -75,7 +75,7 @@ pub fn show_advanced_law(ui: &mut Ui, params: &mut ConstitutiveParams) -> bool {
             });
             ui.horizontal(|ui| {
                 changed |=
-                    drag(ui, nu, "nu along", 0.01, 0.0..=0.6, "From stress along the layers");
+                    drag(ui, nu, "nu along", 0.01, 0.0..=0.49, "From stress along the layers");
                 changed |= drag(ui, nu_n, "nu across", 0.01, 0.0..=0.6, "From stress across them");
                 let tip = "Direction of the layers, counterclockwise from the x axis";
                 changed |= drag(ui, angle, "Angle [deg]", 1.0, -180.0..=180.0, tip);
@@ -261,7 +261,8 @@ pub fn show_interface_law(ui: &mut Ui, tag: &str, iface: &mut InterfaceSpec) -> 
     if iface.law != before {
         changed = true;
         if iface.law == InterfaceLaw::BartonBandis {
-            let rough = InterfaceSpec::barton_bandis(tag, iface.kn, iface.ks, 8.0, 5e4, 28.0);
+            let ks = if iface.ks > 0.0 { iface.ks } else { iface.kn.max(1e5) * 0.1 };
+            let rough = InterfaceSpec::barton_bandis(tag, iface.kn.max(1.0), ks, 8.0, 5e4, 28.0);
             *iface = InterfaceSpec { impermeable: iface.impermeable, ..rough };
         } else {
             (iface.jrc, iface.jcs) = (0.0, 0.0);

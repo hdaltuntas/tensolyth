@@ -193,7 +193,14 @@ pub fn add_crossing_bolt(
             TensoLythError::Mesh(format!("bolt '{tag}': no ground at {:.2} m", t * length))
         })
     };
-    let head_node = |out: &mut Mesh| head_node.map_or_else(|| ground(out, 0.0, first), Ok);
+    let head_node = |out: &mut Mesh| match head_node {
+        Some(id) if id < out.nn() => Ok(id),
+        Some(id) => Err(TensoLythError::Mesh(format!(
+            "bolt '{tag}': head node {id} is out of range (nn={})",
+            out.nn()
+        ))),
+        None => ground(out, 0.0, first),
+    };
     if kind == CrossingKind::Ends {
         let nodes = [head_node(&mut out)?, ground(&mut out, 1.0, last)?];
         out = add_bar(&out, nodes[0], nodes[1], tag)?;
@@ -204,7 +211,10 @@ pub fn add_crossing_bolt(
     let start = 1.0 - bonded / length;
     let part: Vec<_> = path.iter().filter(|(t, ..)| t[1] > start + 1e-9).copied().collect();
     let whole = start < 1e-9;
-    let mean = (1.0 - start) / part.len() as f64;
+    if !whole && part.is_empty() {
+        return fail("its bonded part is too short for the mesh");
+    }
+    let mean = (1.0 - start) / part.len().max(1) as f64;
     let mut hosts: Vec<usize> = Vec::with_capacity(part.len() + 2);
     hosts.push(if whole { head_node(&mut out)? } else { ground(&mut out, start, part[0])? });
     let mut before = start;
@@ -293,5 +303,16 @@ mod tests {
             let kind = CrossingKind::Tieback { bonded, bond_tag: "a_bond" };
             assert!(add_crossing_bolt(&mesh, [0.5, 2.5], [3.5, 1.5], None, kind, "a").is_err());
         }
+        assert!(add_crossing_bolt(
+            &mesh,
+            [0.5, 2.5],
+            [3.5, 1.5],
+            Some(mesh.nn() + 10),
+            CrossingKind::Ends,
+            "bad_head",
+        )
+        .is_err());
+        let tiny = CrossingKind::Tieback { bonded: 1e-12, bond_tag: "tiny_bond" };
+        assert!(add_crossing_bolt(&mesh, [0.5, 2.5], [3.5, 1.5], None, tiny, "tiny").is_err());
     }
 }
